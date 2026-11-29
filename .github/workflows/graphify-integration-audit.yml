@@ -11,6 +11,10 @@ on:
       - 'backend/app/services/integration_service.py'
       - 'backend/app/services/custom_connector_service.py'
       - 'backend/app/services/openapi_importer_service.py'
+      - 'backend/app/core/integration_disconnect_handler.py'
+      - 'backend/tests/unit/test_integration_disconnect_lifecycle.py'
+      - 'docs/PARWA_INTEGRATION_PLATFORM_DAY2.md'
+      - 'docs/PARWA_INTEGRATION_PLATFORM_DAY3.md'
       - 'backend/app/core/react_tools/custom_connector_client.py'
       - 'backend/app/core/superglue_client.py'
       - 'backend/app/core/superglue_tenant_accounts.py'
@@ -68,6 +72,27 @@ jobs:
             echo
             echo '=== Affected: openapi_importer_service.py ==='
             graphify affected "backend/app/services/openapi_importer_service.py" --depth 3 --graph graphify-out/graph.json
+            echo
+            echo '=== Query: tenant integration disconnect lifecycle and credential shutdown ==='
+            graphify query "integration disconnect_pending revocation_failed credential lookup and hard delete lifecycle" --budget 3000 --graph graphify-out/graph.json
+            echo
+            echo '=== Explain: IntegrationService ==='
+            graphify explain "IntegrationService" --graph graphify-out/graph.json
+            echo
+            echo '=== Explain: api_disconnect_integration ==='
+            graphify explain "api_disconnect_integration" --graph graphify-out/graph.json
+            echo
+            echo '=== Affected: integration_service.py ==='
+            graphify affected "backend/app/services/integration_service.py" --depth 3 --graph graphify-out/graph.json
+            echo
+            echo '=== Affected: integrations.py ==='
+            graphify affected "backend/app/api/integrations.py" --depth 3 --graph graphify-out/graph.json
+            echo
+            echo '=== Affected: superglue_systems.py ==='
+            graphify affected "backend/app/api/superglue_systems.py" --depth 3 --graph graphify-out/graph.json
+            echo
+            echo '=== Affected: integration_disconnect_handler.py ==='
+            graphify affected "backend/app/core/integration_disconnect_handler.py" --depth 3 --graph graphify-out/graph.json
           } 2>&1 | tee graphify-integration-review.txt
           cat graphify-integration-review.txt >> "$GITHUB_STEP_SUMMARY"
 

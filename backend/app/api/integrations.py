@@ -352,50 +352,27 @@ async def api_delete_integration(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MessageResponse:
-    """Delete an integration.
-
-    BC-001: Scoped to user's company_id.
-    Phase 7: Cache is invalidated when integration is disconnected.
-    """
-    # Get integration type before deletion for cache invalidation
-    service = IntegrationService(db)
-    integration = service.get_integration(
+    """Disconnect first; hard deletion is allowed only after confirmed revocation."""
+    result = await api_disconnect_integration(
         integration_id=integration_id,
-        company_id=user.company_id,
+        body=DisconnectIntegrationRequest(reason="user_action"),
+        user=user,
+        db=db,
     )
-    integration_type = integration.integration_type if integration else None
-
-    service.delete_integration(
-        integration_id=integration_id,
-        company_id=user.company_id,
-    )
-
-    # Phase 7: Invalidate all cached data for this integration
-    if integration_type:
-        try:
-            from app.services.integration_cache_service import IntegrationCacheService
-            cache_svc = IntegrationCacheService(company_id=user.company_id)
-            await cache_svc.invalidate_on_disconnect(integration_type)
-        except Exception:
-            pass  # BC-012: Cache invalidation failure must not break deletion
-
-    # Phase 9: Audit log for integration disconnect
-    try:
-        log_audit(
-            company_id=str(user.company_id),
-            actor_id=str(user.id),
-            actor_type=ActorType.USER.value,
-            action=AuditAction.INTEGRATION_DISCONNECT.value,
-            resource_type="integration",
-            resource_id=integration_id,
-            new_value=f"Disconnected {integration_type or 'unknown'}",
-            db=db,
+    if not result.get("success"):
+        raise HTTPException(
+            status_code=409,
+            detail=result.get("error", "Integration could not be safely disconnected."),
         )
-    except Exception:
-        pass  # BC-012: Audit logging must not break the main operation
 
-    return MessageResponse(message="Integration deleted successfully.")
+    # Superglue disconnect removes its Integration row after remote revoke.
+    # A previously disconnected local row may still need final hard deletion.
+    service = IntegrationService(db)
+    if service.get_integration(integration_id, user.company_id):
+        service.delete_integration(integration_id, user.company_id)
+        db.commit()
 
+    return MessageResponse(message="Integration disconnected and removed successfully.")
 
 @router.post(
     "/industry-change-impact",
@@ -543,7 +520,7 @@ def api_integration_health(
             "type": intg_type,
             "name": integration.get("name", ""),
             "status": integration.get("status", "unknown"),
-            "connected": True,
+            "connected": integration.get("status") in ("active", "verified"),
             "last_test_at": integration.get("last_test_at"),
             "last_test_result": integration.get("last_test_result"),
         }
@@ -562,8 +539,9 @@ def api_integration_health(
 
         # Disconnect status
         if disconnect_handler:
-            health_entry["connected"] = disconnect_handler.is_integration_connected(
-                user.company_id, intg_id,
+            health_entry["connected"] = (
+                health_entry["connected"]
+                and disconnect_handler.is_integration_connected(user.company_id, intg_id)
             )
             disconnect_record = disconnect_handler.get_disconnect_status(
                 user.company_id, intg_id,
@@ -602,67 +580,107 @@ async def api_disconnect_integration(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Properly disconnect an integration with full cleanup.
-
-    Phase 10: Performs instant cleanup including:
-    - Stops all pending API calls
-    - Invalidates cached data
-    - Removes rate limit slots
-    - Opens the circuit breaker
-    - Notifies AI pipeline
-
-    BC-001: Scoped to user's company_id.
-    """
-    # Get integration details before disconnect
+    """Disable an integration immediately and report only verified revocation."""
     service = IntegrationService(db)
-    try:
-        integration = service.get_integration(
-            integration_id=integration_id,
-            company_id=user.company_id,
-        )
-        integration_name = integration.integration_type if integration else ""
-    except Exception:
-        integration_name = ""
+    integration = service.begin_disconnect(integration_id, str(user.company_id))
+    if not integration:
+        raise HTTPException(status_code=404, detail="Integration not found")
 
-    # Use the disconnect handler for full cleanup
-    try:
-        from app.core.integration_disconnect_handler import get_integration_disconnect_handler
-        handler = get_integration_disconnect_handler()
-        result = handler.disconnect_integration(
-            company_id=user.company_id,
-            integration_id=integration_id,
-            integration_name=integration_name,
-            reason=body.reason if body else "user_action",
-        )
-    except Exception as exc:
-        result = {
-            "company_id": user.company_id,
+    if integration.get("already_disconnected"):
+        return {
+            "company_id": str(user.company_id),
             "integration_id": integration_id,
-            "success": False,
-            "error": f"Disconnect handler failed: {str(exc)[:200]}",
+            "success": True,
+            "status": "disconnected",
+            "already_disconnected": True,
             "cleanup_steps": [],
         }
 
-    # Update integration status in DB
-    try:
-        service.update_integration_status(
-            integration_id=integration_id,
-            company_id=user.company_id,
-            status="disconnected",
-        )
-    except Exception:
-        pass  # BC-008: Status update failure must not break disconnect
+    # Commit the deny-by-default state before running cleanup or provider I/O.
+    db.commit()
+    reason = body.reason if body else "user_action"
+    result: Dict[str, Any]
 
-    # Phase 7: Invalidate cache
-    if integration_name:
+    if integration.get("is_superglue_managed"):
+        # Reuse the existing Superglue tenant-scoped revocation path. It now
+        # persists disconnect_pending before remote work and only removes the
+        # local connection after provider revocation and local cleanup succeed.
         try:
-            from app.services.integration_cache_service import IntegrationCacheService
-            cache_svc = IntegrationCacheService(company_id=user.company_id)
-            await cache_svc.invalidate_on_disconnect(integration_name)
-        except Exception:
-            pass  # BC-012: Cache invalidation failure must not break disconnect
+            from app.api.superglue_systems import delete_system
 
-    # Audit log
+            remote_result = await delete_system(
+                system_id=integration["type"],
+                user=user,
+                db=db,
+            )
+            result = {
+                "company_id": str(user.company_id),
+                "integration_id": integration_id,
+                "integration_name": integration["type"],
+                "success": bool(remote_result.get("success")),
+                "status": "disconnected" if remote_result.get("success") else "revocation_failed",
+                "cleanup_steps": remote_result.get("cleanup_steps", []),
+            }
+        except Exception:
+            service.mark_disconnect_failed(
+                integration_id, str(user.company_id),
+                "Provider revocation or local cleanup failed; the connection remains disabled.",
+            )
+            db.commit()
+            result = {
+                "company_id": str(user.company_id),
+                "integration_id": integration_id,
+                "integration_name": integration["type"],
+                "success": False,
+                "status": "revocation_failed",
+                "error_code": "REVOCATION_OR_CLEANUP_FAILED",
+                "error": "Provider revocation or local cleanup failed; retry after checking the integration service.",
+                "cleanup_steps": [],
+            }
+    else:
+        # Direct catalogue integrations do not have a provider-neutral revoke
+        # API yet. Disable local use, perform PARWA cleanup, and report the
+        # missing remote-revocation capability honestly instead of saying done.
+        try:
+            from app.core.integration_disconnect_handler import get_integration_disconnect_handler
+
+            cleanup = get_integration_disconnect_handler().disconnect_integration(
+                company_id=str(user.company_id),
+                integration_id=integration_id,
+                integration_name=integration["type"],
+                reason=reason,
+            )
+        except Exception:
+            cleanup = {"success": False, "cleanup_steps": []}
+
+        error = (
+            "Local use is disabled, but automated provider revocation is not supported "
+            "for this connection. Revoke its credential with the provider before deleting it."
+        )
+        service.mark_disconnect_failed(integration_id, str(user.company_id), error)
+        db.commit()
+        result = {
+            "company_id": str(user.company_id),
+            "integration_id": integration_id,
+            "integration_name": integration["type"],
+            "success": False,
+            "status": "revocation_failed",
+            "error_code": "REMOTE_REVOCATION_UNSUPPORTED",
+            "error": error,
+            "local_access_disabled": True,
+            "cleanup_steps": cleanup.get("cleanup_steps", []),
+        }
+
+    # Invalidate tenant cache whether revocation succeeded or failed. A pending
+    # or failed connection must never continue serving cached provider data.
+    try:
+        from app.services.integration_cache_service import IntegrationCacheService
+
+        cache_svc = IntegrationCacheService(company_id=user.company_id)
+        await cache_svc.invalidate_on_disconnect(integration["type"])
+    except Exception:
+        pass
+
     try:
         log_audit(
             company_id=str(user.company_id),
@@ -671,11 +689,13 @@ async def api_disconnect_integration(
             action=AuditAction.INTEGRATION_DISCONNECT.value,
             resource_type="integration",
             resource_id=integration_id,
-            new_value=f"Disconnected {integration_name or 'unknown'}: {body.reason if body else 'user_action'}",
+            new_value=(
+                f"{result.get('status')}: {integration['type']}: {reason}"
+            ),
             db=db,
         )
     except Exception:
-        pass  # BC-012: Audit logging must not break the main operation
+        pass
 
     return result
 

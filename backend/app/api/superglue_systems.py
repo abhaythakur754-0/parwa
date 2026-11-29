@@ -488,7 +488,7 @@ async def delete_system(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Disconnect a system (delete from Superglue + remove MCPConnection if CRM)."""
+    """Revoke the tenant connection before removing its local records."""
     tenant_id = str(user.company_id)
     integration = db.query(Integration).filter(
         Integration.company_id == tenant_id,
@@ -497,43 +497,89 @@ async def delete_system(
     if not integration:
         raise HTTPException(status_code=404, detail="Integration not found")
 
+    # Disable credential lookup before starting local cleanup or the remote call.
+    integration.status = "disconnect_pending"
+    integration.error_message = None
+    db.commit()
+
+    try:
+        from app.core.integration_disconnect_handler import get_integration_disconnect_handler
+
+        cleanup = get_integration_disconnect_handler().disconnect_integration(
+            company_id=tenant_id,
+            integration_id=integration.id,
+            integration_name=system_id,
+            reason="user_action",
+        )
+    except Exception:
+        cleanup = {"success": False, "cleanup_steps": []}
+
+    if not cleanup.get("success"):
+        integration.status = "revocation_failed"
+        integration.error_message = "Local disconnect cleanup failed; provider revocation was not attempted."
+        db.commit()
+        raise HTTPException(status_code=502, detail="Local cleanup failed; the integration remains disabled.")
+
     is_shared = system_id in {item["id"] for item in POPULAR_SYSTEMS if item["id"] != "custom"}
-    result = (
+    remote_result = (
         await superglue_client.delete_tenant_credentials(system_id, tenant_id)
         if is_shared
         else await superglue_client.delete_system(system_id, tenant_id=tenant_id)
     )
-    if not result.get("success"):
-        raise HTTPException(
-            status_code=502,
-            detail=result.get("error", "Could not revoke integration credentials"),
-        )
+    if not remote_result.get("success"):
+        integration.status = "revocation_failed"
+        integration.error_message = "Remote provider revocation failed; the integration remains disabled."
+        db.commit()
+        raise HTTPException(status_code=502, detail="Provider revocation failed; the integration remains disabled.")
 
     integration_name = integration.name
-    db.delete(integration)
-    db.commit()
+    try:
+        # Keep related local rows and the Integration record in one transaction.
+        if system_id in CRM_SYSTEM_IDS:
+            mcp = db.query(MCPConnection).filter(
+                MCPConnection.company_id == tenant_id,
+                MCPConnection.name.like(f"%({system_id})"),
+            ).first()
+            if mcp:
+                db.delete(mcp)
 
-    # Also remove the MCPConnection record if this was a CRM
-    if system_id in CRM_SYSTEM_IDS:
-        mcp = db.query(MCPConnection).filter(
-            MCPConnection.company_id == tenant_id,
-            MCPConnection.name.like(f"%({system_id})"),
+        if system_id in DATABASE_SYSTEM_IDS:
+            db_conn = db.query(DBConnection).filter(
+                DBConnection.company_id == tenant_id,
+                DBConnection.name == integration_name,
+            ).first()
+            if db_conn:
+                db.delete(db_conn)
+
+        db.delete(integration)
+        db.commit()
+    except Exception:
+        db.rollback()
+        # The remote side is already revoked, but the local cleanup did not
+        # complete. Re-query and keep the record unusable for safe reconciliation.
+        remaining = db.query(Integration).filter(
+            Integration.company_id == tenant_id,
+            Integration.integration_type == system_id,
         ).first()
-        if mcp:
-            db.delete(mcp)
+        if remaining:
+            remaining.status = "revocation_failed"
+            remaining.error_message = "Remote access was revoked, but local cleanup failed; manual reconciliation is required."
             db.commit()
+        raise HTTPException(status_code=502, detail="Remote access was revoked, but local cleanup failed.")
 
-    # Also remove the DBConnection record if this was a database
-    if system_id in DATABASE_SYSTEM_IDS:
-        db_conn = db.query(DBConnection).filter(
-            DBConnection.company_id == tenant_id,
-            DBConnection.name == integration_name,
-        ).first()
-        if db_conn:
-            db.delete(db_conn)
-            db.commit()
+    try:
+        from app.services.integration_cache_service import IntegrationCacheService
 
-    return {"success": True}
+        cache_svc = IntegrationCacheService(company_id=tenant_id)
+        await cache_svc.invalidate_on_disconnect(system_id)
+    except Exception:
+        pass
+
+    return {
+        "success": True,
+        "status": "disconnected",
+        "cleanup_steps": cleanup.get("cleanup_steps", []),
+    }
 
 
 # ── Verify endpoint ────────────────────────────────────────────────────

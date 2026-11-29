@@ -40,6 +40,8 @@ STATUS_PENDING = "pending"
 STATUS_ACTIVE = "active"
 STATUS_ERROR = "error"
 STATUS_DISCONNECTED = "disconnected"
+STATUS_DISCONNECT_PENDING = "disconnect_pending"
+STATUS_REVOCATION_FAILED = "revocation_failed"
 STATUS_CONNECTED = "connected"
 STATUS_VERIFIED = "verified"
 CONNECTED_STATUSES = (STATUS_ACTIVE, STATUS_VERIFIED)
@@ -157,6 +159,70 @@ class IntegrationService:
 
         return self._to_dict(integration, mask_credentials=True)
 
+    def begin_disconnect(self, integration_id: str, company_id: str) -> Optional[Dict[str, Any]]:
+        """Disable credential use before attempting local cleanup or provider revocation."""
+        integration = self._get_integration_row(integration_id, company_id)
+        if not integration:
+            return None
+
+        if integration.status == STATUS_DISCONNECTED:
+            return {
+                "id": integration.id,
+                "type": integration.integration_type,
+                "name": integration.name,
+                "status": STATUS_DISCONNECTED,
+                "already_disconnected": True,
+                "is_superglue_managed": False,
+            }
+
+        settings = self._parse_json(integration.settings) or {}
+        integration.status = STATUS_DISCONNECT_PENDING
+        integration.error_message = None
+        integration.updated_at = datetime.now(timezone.utc)
+        self.db.flush()
+
+        return {
+            "id": integration.id,
+            "type": integration.integration_type,
+            "name": integration.name,
+            "status": STATUS_DISCONNECT_PENDING,
+            "already_disconnected": False,
+            # Superglue-created rows persist auth_type in their settings metadata.
+            # Direct catalogue connections do not, and have no generic revoke API.
+            "is_superglue_managed": bool(settings.get("auth_type")),
+        }
+
+    def mark_disconnect_failed(
+        self, integration_id: str, company_id: str, error_message: str,
+    ) -> bool:
+        """Keep a failed disconnect disabled and available for a safe retry."""
+        integration = self._get_integration_row(integration_id, company_id)
+        if not integration:
+            return False
+        if integration.status not in (STATUS_DISCONNECT_PENDING, STATUS_REVOCATION_FAILED):
+            raise ValidationError(message="Integration is not in a disconnecting state.")
+
+        integration.status = STATUS_REVOCATION_FAILED
+        integration.error_message = str(error_message)[:500]
+        integration.updated_at = datetime.now(timezone.utc)
+        self.db.flush()
+        return True
+
+    def mark_disconnected(self, integration_id: str, company_id: str) -> bool:
+        """Complete a disconnect only after remote revocation and local cleanup succeed."""
+        integration = self._get_integration_row(integration_id, company_id)
+        if not integration:
+            return False
+        if integration.status != STATUS_DISCONNECT_PENDING:
+            raise ValidationError(message="Integration must be disconnect_pending before completion.")
+
+        integration.status = STATUS_DISCONNECTED
+        integration.credentials_encrypted = None
+        integration.error_message = None
+        integration.updated_at = datetime.now(timezone.utc)
+        self.db.flush()
+        return True
+
     def test_integration(
         self,
         integration_id: str,
@@ -174,6 +240,14 @@ class IntegrationService:
             raise ValidationError(
                 message="Integration not found.",
                 details={"integration_id": integration_id},
+            )
+
+        if integration.status in (STATUS_DISCONNECT_PENDING, STATUS_REVOCATION_FAILED, STATUS_DISCONNECTED):
+            raise ValidationError(
+                message=(
+                    "This integration is disconnecting or disconnected. "
+                    "Reconnect it with fresh credentials first."
+                )
             )
 
         config = self._load_credentials(integration) or {}
@@ -256,6 +330,10 @@ class IntegrationService:
                 message="Integration not found.",
                 details={"integration_id": integration_id},
             )
+        if integration.status != STATUS_DISCONNECTED or integration.credentials_encrypted:
+            raise ValidationError(
+                message="Integration must be fully disconnected and credentials cleared before deletion."
+            )
 
         self.db.delete(integration)
         self.db.flush()
@@ -263,6 +341,15 @@ class IntegrationService:
         logger.info("integration_deleted id=%s company=%s", integration_id, company_id)
 
         return True
+
+    def _get_integration_row(self, integration_id: str, company_id: str) -> Optional[Integration]:
+        """Load a single integration while enforcing tenant ownership."""
+        return self.db.query(Integration).filter(
+            and_(
+                Integration.id == integration_id,
+                Integration.company_id == company_id,
+            )
+        ).first()
 
     def get_active_integrations(self, company_id: str) -> List[Dict[str, Any]]:
         """Get all connected, verified, or active integrations for a company."""
