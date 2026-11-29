@@ -73,9 +73,9 @@ def upgrade() -> None:
         bind.execute(sa.text("CREATE SCHEMA IF NOT EXISTS app"))
         bind.execute(sa.text("""
             CREATE OR REPLACE FUNCTION app.current_tenant_id()
-            RETURNS TEXT AS $
+            RETURNS TEXT AS $$
                 SELECT NULLIF(current_setting('app.current_tenant_id', true), '')::TEXT;
-            $ LANGUAGE SQL STABLE;
+            $$ LANGUAGE SQL STABLE;
         """))
 
         bind.execute(sa.text(f"ALTER TABLE {TABLE} ENABLE ROW LEVEL SECURITY"))
