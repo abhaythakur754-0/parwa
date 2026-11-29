@@ -1,0 +1,82 @@
+name: Graphify Integration Review
+
+on:
+  push:
+    branches:
+      - two
+    paths:
+      - '.github/workflows/graphify-integration-audit.yml'
+      - 'backend/app/api/integrations.py'
+      - 'backend/app/api/superglue_systems.py'
+      - 'backend/app/services/integration_service.py'
+      - 'backend/app/services/custom_connector_service.py'
+      - 'backend/app/services/openapi_importer_service.py'
+      - 'backend/app/core/react_tools/custom_connector_client.py'
+      - 'backend/app/core/superglue_client.py'
+      - 'backend/app/core/superglue_tenant_accounts.py'
+      - 'backend/database/models/integration.py'
+      - 'docs/PARWA_INTEGRATION_PLATFORM_DAY1.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graphify-integration-review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  graphify-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout branch two
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install the repository's Graphify version
+        run: python -m pip install --disable-pip-version-check 'graphifyy==0.9.17'
+
+      - name: Build current code graph
+        run: |
+          graphify update . --force
+          test -s graphify-out/graph.json
+          ls -lh graphify-out/graph.json
+
+      - name: Query integration architecture and impact
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo '=== Query: custom connector credential and outbound request paths ==='
+            graphify query "custom connector credential encryption, storage and runtime callers" --budget 3000 --graph graphify-out/graph.json
+            echo
+            echo '=== Explain: CustomConnectorService ==='
+            graphify explain "CustomConnectorService" --graph graphify-out/graph.json
+            echo
+            echo '=== Explain: OpenAPIImporterService ==='
+            graphify explain "OpenAPIImporterService" --graph graphify-out/graph.json
+            echo
+            echo '=== Affected: custom_connector_service.py ==='
+            graphify affected "backend/app/services/custom_connector_service.py" --depth 3 --graph graphify-out/graph.json
+            echo
+            echo '=== Affected: custom_connector_client.py ==='
+            graphify affected "backend/app/core/react_tools/custom_connector_client.py" --depth 3 --graph graphify-out/graph.json
+            echo
+            echo '=== Affected: openapi_importer_service.py ==='
+            graphify affected "backend/app/services/openapi_importer_service.py" --depth 3 --graph graphify-out/graph.json
+          } 2>&1 | tee graphify-integration-review.txt
+          cat graphify-integration-review.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload graph and review output
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphify-integration-review-${{ github.sha }}
+          path: |
+            graphify-out/graph.json
+            graphify-integration-review.txt
+          if-no-files-found: error
+          retention-days: 7
