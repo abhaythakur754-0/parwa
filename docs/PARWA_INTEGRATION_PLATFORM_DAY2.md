@@ -26,7 +26,10 @@
 - The webhook post_public_https_url interface remains compatible with its existing caller.
 - New and updated auth configs are encrypted through the existing shared token-encryption helper. Both existing credential columns store ciphertext.
 - Legacy plaintext JSON values are detected only when the value is not a Fernet token. On first trusted read, the value is re-encrypted into both columns. Unreadable ciphertext fails closed.
-- Runtime action paths cannot set a new scheme or authority, include a query or fragment, contain backslashes, or escape the connector base path with parent-directory segments. Path parameters are URL-encoded.
+- Runtime action paths cannot set a new scheme or authority, include a query or fragment, contain backslashes, or escape the connector base path with parent-directory segments, including encoded parent segments. Path parameters are URL-encoded.
+- A connector's test endpoint must resolve to the same public HTTPS host and port as its configured base URL. Auth headers are never sent to a different test host or to URLs with query strings.
+- Linked Integration lookups in both the management service and runtime also require the connector's company_id, preventing a cross-tenant relationship from migrating or loading another tenant's credential row.
+- Both custom-connector and general integration API config responses recursively mask secret-like fields, including access keys and nested Authorization/private-key values.
 - Runtime errors log action/status/type only; upstream response bodies are not written to logs.
 
 ## 3. Files changed
@@ -34,6 +37,7 @@
 - backend/app/security/outbound_url.py
 - backend/app/security/custom_connector_credentials.py (new)
 - backend/app/services/custom_connector_service.py
+- backend/app/services/integration_service.py
 - backend/app/core/react_tools/custom_connector_client.py
 - backend/app/services/openapi_importer_service.py
 - backend/tests/unit/test_custom_connector_security.py (new)
@@ -43,16 +47,18 @@
 | Entry point | Required behavior |
 |---|---|
 | Create/update custom connector | Reject non-HTTPS, private/local/metadata destinations and non-443 ports |
-| Test connector | Pinned public HTTPS GET, no redirects, bounded response |
-| Execute custom action | Safe host-preserving path join, pinned public HTTPS, no redirects, bounded response |
-| Import OpenAPI by URL | Pinned public HTTPS GET, no redirects, 2 MiB response cap |
+| Test connector | Pinned public HTTPS GET to the connector's own host only; no redirects; bounded response |
+| Execute custom action | Tenant-matched connector lookup, safe host-preserving path join, pinned public HTTPS, no redirects, bounded response |
+| Import OpenAPI by URL | Pinned public HTTPS GET, no redirects, query strings rejected, 2 MiB response cap |
 | Store auth config | Fernet encryption at rest in both existing credential columns |
 | Read legacy auth config | One-time lazy migration to ciphertext; invalid ciphertext blocks execution |
+| Return auth config | Recursively mask secret-like fields in both integration APIs |
 
 ## 5. Verification and rollout limits
 
 - The pre-change Graphify workflow completed successfully on branch two; its artifact and depth-3 impact report were reviewed before application edits.
-- Post-change Graphify and the existing repository CI workflows are triggered by the source commit. Their final status must be recorded after completion.
+- Post-change Graphify and the existing repository CI workflows are triggered for the current branch state. Their final status must be recorded after completion.
+- The final branch comparison shows seven Day 2 files changed from the Day 1 baseline. The default main branch was not modified.
 - No production database rows are bulk-migrated by this code change alone. Each legacy connector migrates when first read by service/runtime logic. Backups and encryption-key availability must be confirmed before rollout.
 - No live provider credential, CRM Analyser, Superglue call, or customer data was used for these checks.
 - Port 443 is intentionally the supported outbound port for custom connectors in this phase. Supporting additional ports requires an explicit allowlist decision and regression tests.
