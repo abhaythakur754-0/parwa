@@ -137,7 +137,7 @@ def _list_connectors(company_id: str) -> list:
             for conn in connectors_orm:
                 integration = (
                     db.query(Integration)
-                    .filter(Integration.id == conn.integration_id)
+                    .filter(Integration.id == conn.integration_id, Integration.company_id == company_id)
                     .first()
                 )
                 if not integration:
