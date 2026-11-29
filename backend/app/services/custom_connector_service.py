@@ -15,13 +15,15 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
-import httpx
 from sqlalchemy.orm import Session
 from sqlalchemy import and_
 
 from app.exceptions import ValidationError
 from app.logger import get_logger
+from app.security.custom_connector_credentials import decrypt_auth_config, encrypt_auth_config
+from app.security.outbound_url import request_public_https_url, validate_public_https_url
 from database.models.integration import Integration, RESTConnector
 
 logger = get_logger("custom_connector_service")
@@ -79,12 +81,18 @@ class CustomConnectorService:
                 details={"valid_types": sorted(VALID_AUTH_TYPES)},
             )
 
-        # Validate base URL
-        if not base_url or not base_url.startswith(("http://", "https://")):
-            raise ValidationError(
-                message="Base URL must start with http:// or https://",
-                details={"base_url": base_url},
-            )
+        # Custom connectors may call only public HTTPS services on port 443.
+        try:
+            base_url = validate_public_https_url(base_url, allowed_ports=(443,))
+            if urlsplit(base_url).query:
+                raise ValueError("Connector base URL must not contain a query string")
+        except ValueError as exc:
+            raise ValidationError(message=str(exc), details={}) from exc
+
+        try:
+            encrypted_auth_config = encrypt_auth_config(auth_config)
+        except Exception as exc:
+            raise ValidationError(message="Connector credentials could not be encrypted", details={}) from exc
 
         # Validate and cap actions
         if not actions:
@@ -135,7 +143,7 @@ class CustomConnectorService:
             integration_type=f"custom_{source}",
             name=name,
             status=status,
-            credentials_encrypted=json.dumps(auth_config),
+            credentials_encrypted=encrypted_auth_config,
             settings=json.dumps({
                 "base_url": base_url,
                 "auth_type": auth_type,
@@ -156,7 +164,7 @@ class CustomConnectorService:
             integration_id=integration.id,
             base_url=base_url.rstrip("/"),
             auth_type=auth_type,
-            auth_config_encrypted=json.dumps(auth_config),
+            auth_config_encrypted=encrypted_auth_config,
             headers=json.dumps(self._build_default_headers(auth_type)),
             is_active=True,
             created_at=datetime.now(timezone.utc),
@@ -267,7 +275,13 @@ class CustomConnectorService:
         if "name" in updates:
             integration.name = updates["name"]
         if "base_url" in updates:
-            connector.base_url = updates["base_url"].rstrip("/")
+            try:
+                updated_base_url = validate_public_https_url(updates["base_url"], allowed_ports=(443,))
+                if urlsplit(updated_base_url).query:
+                    raise ValueError("Connector base URL must not contain a query string")
+            except ValueError as exc:
+                raise ValidationError(message=str(exc), details={}) from exc
+            connector.base_url = updated_base_url.rstrip("/")
         if "auth_type" in updates:
             if updates["auth_type"] not in VALID_AUTH_TYPES:
                 raise ValidationError(
@@ -276,8 +290,12 @@ class CustomConnectorService:
                 )
             connector.auth_type = updates["auth_type"]
         if "auth_config" in updates:
-            connector.auth_config_encrypted = json.dumps(updates["auth_config"])
-            integration.credentials_encrypted = json.dumps(updates["auth_config"])
+            try:
+                encrypted_auth_config = encrypt_auth_config(updates["auth_config"])
+            except Exception as exc:
+                raise ValidationError(message="Connector credentials could not be encrypted", details={}) from exc
+            connector.auth_config_encrypted = encrypted_auth_config
+            integration.credentials_encrypted = encrypted_auth_config
         if "actions" in updates:
             if len(updates["actions"]) > MAX_ACTIONS_PER_CONNECTOR:
                 updates["actions"] = updates["actions"][:MAX_ACTIONS_PER_CONNECTOR]
@@ -354,7 +372,7 @@ class CustomConnectorService:
                 details={"connector_id": connector_id},
             )
 
-        auth_config = json.loads(connector.auth_config_encrypted) if connector.auth_config_encrypted else {}
+        auth_config = self._read_auth_config(connector, integration)
         settings = json.loads(integration.settings) if integration.settings else {}
         test_url = settings.get("test_endpoint") or f"{connector.base_url}/health"
 
@@ -387,29 +405,27 @@ class CustomConnectorService:
         auth_config: Dict[str, Any],
         test_url: str,
     ) -> Dict[str, Any]:
-        """Test a custom connector by making an HTTP request.
-
-        Per D6: Pre-written HTTP test call — NO AI tokens spent.
-        """
+        """Test a connector through the shared pinned, size-limited HTTPS policy."""
         headers = self._build_auth_headers(auth_type, auth_config)
-
         try:
-            with httpx.Client(timeout=10.0) as client:
-                response = client.get(test_url, headers=headers)
-
-                if 200 <= response.status_code < 300:
-                    return {"success": True, "message": f"Connected to {base_url}"}
-                elif response.status_code in (401, 403):
-                    return {"success": False, "message": f"Authentication failed (HTTP {response.status_code})"}
-                else:
-                    return {"success": False, "message": f"API returned HTTP {response.status_code}"}
-
-        except httpx.TimeoutException:
-            return {"success": False, "message": f"Connection timed out"}
-        except httpx.ConnectError:
-            return {"success": False, "message": f"Could not connect to {base_url}"}
-        except Exception as e:
-            return {"success": False, "message": f"Connection failed: {str(e)[:200]}"}
+            status, _response_headers, _response_body = request_public_https_url(
+                "GET",
+                test_url,
+                headers=headers,
+                timeout=10.0,
+                max_response_bytes=65536,
+            )
+            if 200 <= status < 300:
+                return {"success": True, "message": f"Connected to {base_url}"}
+            if status in (401, 403):
+                return {"success": False, "message": f"Authentication failed (HTTP {status})"}
+            return {"success": False, "message": f"API returned HTTP {status}"}
+        except ValueError:
+            return {"success": False, "message": "Connector URL is not an allowed public HTTPS destination"}
+        except TimeoutError:
+            return {"success": False, "message": "Connection timed out"}
+        except Exception:
+            return {"success": False, "message": "Connection failed"}
 
     def _build_auth_headers(self, auth_type: str, auth_config: Dict[str, Any]) -> Dict[str, str]:
         """Build HTTP headers based on auth type and config."""
@@ -455,6 +471,23 @@ class CustomConnectorService:
             headers["X-API-Key"] = "{api_key}"
         return headers
 
+    def _read_auth_config(self, connector: RESTConnector, integration: Integration) -> Dict[str, Any]:
+        """Read connector credentials and self-heal legacy plaintext rows."""
+        try:
+            config, is_legacy = decrypt_auth_config(connector.auth_config_encrypted)
+        except ValueError as exc:
+            raise ValidationError(message="Connector credentials could not be read", details={}) from exc
+
+        if is_legacy:
+            try:
+                encrypted = encrypt_auth_config(config)
+            except Exception as exc:
+                raise ValidationError(message="Connector credentials could not be encrypted", details={}) from exc
+            connector.auth_config_encrypted = encrypted
+            integration.credentials_encrypted = encrypted
+            self.db.flush()
+        return config
+
     def _to_dict(
         self,
         integration: Integration,
@@ -462,7 +495,7 @@ class CustomConnectorService:
         actions: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """Convert Integration + RESTConnector to response dict."""
-        auth_config = json.loads(connector.auth_config_encrypted) if connector.auth_config_encrypted else {}
+        auth_config = self._read_auth_config(connector, integration)
         settings = json.loads(integration.settings) if integration.settings else {}
 
         return {
