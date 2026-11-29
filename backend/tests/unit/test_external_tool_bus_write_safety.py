@@ -163,3 +163,38 @@ async def test_provider_adapter_ambiguity_reaches_canonical_tool_result(monkeypa
 
     assert result.success is False
     assert result.outcome_ambiguous is True
+
+
+
+@pytest.mark.asyncio
+async def test_aws_ses_server_error_is_reported_as_ambiguous_write(monkeypatch):
+    import sys
+    from types import ModuleType
+    from app.core.providers.email_ses import SESEmailProvider
+
+    class FakeClientError(Exception):
+        response = {
+            "Error": {"Code": "ServiceUnavailable", "Message": "temporary failure"},
+            "ResponseMetadata": {"HTTPStatusCode": 503},
+        }
+
+    class FakeSESClient:
+        def send_email(self, **_kwargs):
+            raise FakeClientError("service unavailable")
+
+    boto3_module = ModuleType("boto3")
+    boto3_module.client = lambda *_args, **_kwargs: FakeSESClient()
+    botocore_module = ModuleType("botocore")
+    exceptions_module = ModuleType("botocore.exceptions")
+    exceptions_module.ClientError = FakeClientError
+    monkeypatch.setitem(sys.modules, "boto3", boto3_module)
+    monkeypatch.setitem(sys.modules, "botocore", botocore_module)
+    monkeypatch.setitem(sys.modules, "botocore.exceptions", exceptions_module)
+
+    provider = SESEmailProvider()
+    result = await provider.send_email(
+        "customer@example.test", "Subject", "Body", from_email="sender@example.test",
+    )
+
+    assert result.success is False
+    assert result.outcome_ambiguous is True

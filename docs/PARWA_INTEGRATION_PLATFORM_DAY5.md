@@ -23,6 +23,7 @@ Day 5 extends the existing integration architecture rather than introducing a se
 - A provider-path exception no longer falls through to a second environment-variable send path.
 - Tenant DB-backed credentials can be used even when process-level environment credentials are absent.
 - ProviderResult and ToolResult expose outcome_ambiguous. Provider timeouts and HTTP 5xx responses are not reported as definite non-execution.
+- AWS SES SDK support is declared in backend requirements, and SES server-side send errors are classified as ambiguous when delivery may already have been accepted.
 - Outbound webhook failures also expose ambiguous outcomes for timeouts and server errors.
 
 ### Superglue async operations

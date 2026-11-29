@@ -232,7 +232,11 @@ class SESEmailProvider(EmailProvider):
         except ClientError as exc:
             code = exc.response["Error"]["Code"]
             msg = exc.response["Error"]["Message"]
-            return ProviderResult.fail(f"AWS SES error ({code}): {msg}")
+            status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            return ProviderResult.fail(
+                f"AWS SES error ({code}): {msg}",
+                outcome_ambiguous=bool(status_code and status_code >= 500),
+            )
         except Exception as exc:
             logger.exception("Error sending email via AWS SES")
-            return ProviderResult.fail(f"Unexpected error: {exc}")
+            return ProviderResult.fail(f"Unexpected error: {exc}", outcome_ambiguous=True)

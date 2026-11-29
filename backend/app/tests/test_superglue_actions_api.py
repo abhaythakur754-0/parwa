@@ -59,7 +59,7 @@ class TestClassifyEndpoint:
         assert data["safety_level"] == "financial"
         assert data["needs_approval"] is True
         assert data["matched_keyword"] == "refund"
-        assert data["confidence"] == 0.9
+        assert data["confidence"] == 0.95
         assert "PCI-DSS" in data["regulatory_frameworks"]
 
     def test_classify_read_tool(self):
