@@ -160,3 +160,94 @@ def test_action_path_cannot_override_host_or_escape_base():
 
 def test_path_parameters_are_url_encoded():
     assert _substitute_path("/orders/{order_id}", {"order_id": "a/b"}) == "/orders/a%2Fb"
+
+
+def test_connector_test_endpoint_cannot_send_credentials_to_another_host(monkeypatch):
+    from app.services import custom_connector_service
+
+    service = custom_connector_service.CustomConnectorService(db=None)
+    requests = []
+    monkeypatch.setattr(
+        custom_connector_service,
+        "validate_public_https_url",
+        lambda url, allowed_ports=None: url,
+    )
+    monkeypatch.setattr(
+        custom_connector_service,
+        "request_public_https_url",
+        lambda *args, **kwargs: requests.append((args, kwargs)) or (200, {}, "ok"),
+    )
+
+    result = service._test_connector_connection(
+        "https://api.example.com",
+        "bearer",
+        {"api_key": "must-not-leak"},
+        "https://attacker.example/collect",
+    )
+
+    assert result["success"] is False
+    assert requests == []
+
+
+def test_connector_test_endpoint_can_use_same_provider_host(monkeypatch):
+    from app.services import custom_connector_service
+
+    service = custom_connector_service.CustomConnectorService(db=None)
+    requests = []
+    monkeypatch.setattr(
+        custom_connector_service,
+        "validate_public_https_url",
+        lambda url, allowed_ports=None: url,
+    )
+    monkeypatch.setattr(
+        custom_connector_service,
+        "request_public_https_url",
+        lambda *args, **kwargs: requests.append((args, kwargs)) or (204, {}, ""),
+    )
+
+    result = service._test_connector_connection(
+        "https://api.example.com/v1",
+        "bearer",
+        {"api_key": "provider-key"},
+        "https://api.example.com/health",
+    )
+
+    assert result["success"] is True
+    assert len(requests) == 1
+
+
+def test_openapi_url_import_uses_safe_request_and_rejects_query_strings(monkeypatch):
+    from app.services import openapi_importer_service
+
+    requests = []
+    spec = {
+        "openapi": "3.0.0",
+        "info": {"title": "Example API", "version": "1.0"},
+        "servers": [{"url": "https://api.example.com/v1"}],
+        "paths": {"/items": {"get": {"responses": {"200": {"description": "OK"}}}}},
+    }
+
+    monkeypatch.setattr(
+        openapi_importer_service,
+        "request_public_https_url",
+        lambda method, url, **kwargs: (
+            requests.append((method, url, kwargs))
+            or (200, {"content-type": "application/json"}, json.dumps(spec))
+        ),
+    )
+
+    importer = openapi_importer_service.OpenAPIImporterService()
+    result = importer.import_from_url("https://api.example.com/openapi.json")
+
+    assert result["name"] == "Example API"
+    assert requests[0][0] == "GET"
+    assert requests[0][2]["max_response_bytes"] == 2 * 1024 * 1024
+
+    with pytest.raises(ValueError, match="query parameters"):
+        importer.import_from_url("https://api.example.com/openapi.json?token=secret")
+    assert len(requests) == 1
+
+
+def test_action_path_rejects_encoded_parent_segments():
+    with pytest.raises(ValueError):
+        _build_action_url("https://api.example.com/v1", "/%252e%252e/admin")
