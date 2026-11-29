@@ -1143,7 +1143,7 @@ async def test_system(
             IntegrationService.record_test_result(integration, works, message, tested_at)
             integration.updated_at = datetime.now(timezone.utc)
             db.commit()
-            if system_id in CRM_SYSTEM_IDS or (integration.settings or {}).get("is_crm"):
+            if system_id in CRM_SYSTEM_IDS or (IntegrationService._parse_json(integration.settings) or {}).get("is_crm"):
                 _set_mcp_connection_status(db, integration, system_id, "connected" if works else "error")
         return TestResponse(
             system_id=system_id,
@@ -1208,7 +1208,7 @@ async def test_system(
         IntegrationService.record_test_result(integration, False, message, tested_at)
         integration.updated_at = datetime.now(timezone.utc)
         db.commit()
-        if system_id in CRM_SYSTEM_IDS or (integration.settings or {}).get("is_crm"):
+        if system_id in CRM_SYSTEM_IDS or (IntegrationService._parse_json(integration.settings) or {}).get("is_crm"):
             _set_mcp_connection_status(db, integration, system_id, "error")
 
     return TestResponse(

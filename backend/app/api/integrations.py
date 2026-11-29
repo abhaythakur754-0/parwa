@@ -594,6 +594,9 @@ def api_integration_health(
             )
             if disconnect_record:
                 health_entry["disconnect_record"] = disconnect_record
+        if not health_entry["connected"] and current_status in ("active", "verified"):
+            health_entry["authentication_state"] = "disabled"
+            health_entry["health_state"] = "degraded"
 
         result["integrations"][intg_id] = health_entry
 
