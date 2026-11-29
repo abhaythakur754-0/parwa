@@ -76,7 +76,9 @@ logger = logging.getLogger("alembic.env")
 
 _database_url = os.environ.get("DATABASE_URL", "")
 if _database_url:
-    config.set_main_option("sqlalchemy.url", _database_url)
+    # ConfigParser treats "%" as interpolation syntax. Escape it when storing
+    # URL-encoded credentials; ConfigParser restores it when reading the option.
+    config.set_main_option("sqlalchemy.url", _database_url.replace("%", "%%"))
 else:
     ini_url = config.get_main_option("sqlalchemy.url") or ""
     if not ini_url or ini_url.strip() == "":
