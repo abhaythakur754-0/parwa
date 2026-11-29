@@ -482,13 +482,13 @@ async def get_system(
     )
 
 
-@router.delete("/systems/{system_id}")
-async def delete_system(
+async def _revoke_tenant_integration(
     system_id: str,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    user: User,
+    db: Session,
+    preserve_integration: bool = False,
 ) -> Dict[str, Any]:
-    """Revoke the tenant connection before removing its local records."""
+    """Revoke provider access and clean tenant rows before reporting disconnect."""
     tenant_id = str(user.company_id)
     integration = db.query(Integration).filter(
         Integration.company_id == tenant_id,
@@ -534,7 +534,7 @@ async def delete_system(
 
     integration_name = integration.name
     try:
-        # Keep related local rows and the Integration record in one transaction.
+        # Remove tenant-owned auxiliary records in the same transaction.
         if system_id in CRM_SYSTEM_IDS:
             mcp = db.query(MCPConnection).filter(
                 MCPConnection.company_id == tenant_id,
@@ -551,12 +551,20 @@ async def delete_system(
             if db_conn:
                 db.delete(db_conn)
 
-        db.delete(integration)
+        if preserve_integration:
+            # POST disconnect keeps a durable, credential-free disconnected row.
+            integration.status = "disconnected"
+            integration.credentials_encrypted = None
+            integration.error_message = None
+            integration.updated_at = datetime.now(timezone.utc)
+        else:
+            # DELETE removes the integration only after provider revocation.
+            db.delete(integration)
         db.commit()
     except Exception:
         db.rollback()
         # The remote side is already revoked, but the local cleanup did not
-        # complete. Re-query and keep the record unusable for safe reconciliation.
+        # complete. Keep the row disabled for manual reconciliation.
         remaining = db.query(Integration).filter(
             Integration.company_id == tenant_id,
             Integration.integration_type == system_id,
@@ -578,9 +586,24 @@ async def delete_system(
     return {
         "success": True,
         "status": "disconnected",
+        "integration_id": integration.id if preserve_integration else None,
         "cleanup_steps": cleanup.get("cleanup_steps", []),
     }
 
+
+@router.delete("/systems/{system_id}")
+async def delete_system(
+    system_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Revoke provider access and remove local records only after success."""
+    return await _revoke_tenant_integration(
+        system_id=system_id,
+        user=user,
+        db=db,
+        preserve_integration=False,
+    )
 
 # ── Verify endpoint ────────────────────────────────────────────────────
 

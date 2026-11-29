@@ -291,6 +291,12 @@ class IntegrationService:
                 details={"integration_id": integration_id},
             )
 
+        if integration.status in (STATUS_DISCONNECT_PENDING, STATUS_REVOCATION_FAILED, STATUS_DISCONNECTED):
+            if "status" in updates or "credentials_encrypted" in updates:
+                raise ValidationError(
+                    message="Reconnect with fresh credentials instead of changing a disconnecting integration."
+                )
+
         allowed_fields = {"name", "status", "credentials_encrypted", "settings", "error_message"}
         for field, value in updates.items():
             if field in allowed_fields:

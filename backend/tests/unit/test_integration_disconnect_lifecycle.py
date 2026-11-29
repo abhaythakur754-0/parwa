@@ -134,6 +134,30 @@ def test_hard_delete_succeeds_after_verified_disconnect():
     assert db.deleted is row
 
 
+
+
+def test_failed_disconnect_cannot_be_reactivated_or_recredentialed_by_update():
+    row = _integration(status=STATUS_REVOCATION_FAILED)
+    service = IntegrationService(_DB(row))
+
+    with pytest.raises(ValidationError):
+        service.update_integration(
+            row.id,
+            row.company_id,
+            {"status": STATUS_ACTIVE},
+        )
+
+    with pytest.raises(ValidationError):
+        service.update_integration(
+            row.id,
+            row.company_id,
+            {"credentials_encrypted": {"api_key": "new-key"}},
+        )
+
+    assert row.status == STATUS_REVOCATION_FAILED
+    assert row.credentials_encrypted == "encrypted-secret"
+
+
 def test_disconnected_or_failed_integrations_cannot_be_retested_to_active():
     row = _integration(status=STATUS_REVOCATION_FAILED)
     service = IntegrationService(_DB(row))

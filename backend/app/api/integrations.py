@@ -606,12 +606,13 @@ async def api_disconnect_integration(
         # persists disconnect_pending before remote work and only removes the
         # local connection after provider revocation and local cleanup succeed.
         try:
-            from app.api.superglue_systems import delete_system
+            from app.api.superglue_systems import _revoke_tenant_integration
 
-            remote_result = await delete_system(
+            remote_result = await _revoke_tenant_integration(
                 system_id=integration["type"],
                 user=user,
                 db=db,
+                preserve_integration=True,
             )
             result = {
                 "company_id": str(user.company_id),

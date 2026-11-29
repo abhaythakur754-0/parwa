@@ -22,10 +22,10 @@
 - `active` / `verified` are the only states that qualify for internal credential lookup.
 - A disconnect request first persists `disconnect_pending`, immediately preventing new credential lookups.
 - Failed local cleanup or remote revoke persists `revocation_failed`; encrypted credentials remain stored for a controlled retry but cannot be retrieved by normal active-integration lookup.
-- `disconnected` can be set only from `disconnect_pending`, after the caller has confirmed remote revoke and local cleanup.
+- `disconnected` can be set only from `disconnect_pending`, after the caller has confirmed remote revoke and local cleanup. POST disconnect keeps this durable state; DELETE can then remove the empty row.
 - Credential ciphertext is cleared on the verified `disconnected` transition.
 - Hard deletion is rejected unless the row is already `disconnected` and its credential field is empty.
-- Superglue-managed connections reuse the existing tenant service-account delete path. Remote failure does not delete the local integration row.
+- Superglue-managed connections reuse the tenant-scoped remote revoke operation. POST disconnect retains a credential-free `disconnected` row; DELETE removes it only after verified revocation and related-row cleanup.
 - Direct catalogue integrations do not yet have a provider-neutral revoke contract. PARWA disables local execution and returns `REMOTE_REVOCATION_UNSUPPORTED`; it does not claim remote revocation or allow hard deletion.
 
 ## 3. Important implementation boundary
@@ -47,4 +47,4 @@ This day does not invent generic OAuth revocation URLs or assume that deleting a
 - Graphify is required for the updated integration lifecycle paths.
 - No real provider key, CRM Analyser request, customer data, or live mutating provider operation is used in CI.
 
-**Day 3 sign-off:** pending the final CI and Graphify runs for the exact Day 3 commit.
+**Day 3 sign-off:** lifecycle semantics corrected after review; rerun full CI and Graphify against the final commit before sign-off.
