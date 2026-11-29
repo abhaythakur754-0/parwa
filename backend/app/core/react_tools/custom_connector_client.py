@@ -178,7 +178,9 @@ def _build_action_url(base_url: str, path: str) -> str:
     """Join an action path without allowing an authority override or traversal."""
     parsed_base = urlsplit(base_url)
     parsed_path = urlsplit(path)
-    decoded_path = unquote(parsed_path.path)
+    decoded_path = parsed_path.path
+    for _ in range(3):
+        decoded_path = unquote(decoded_path)
     if (
         not parsed_base.scheme
         or not parsed_base.netloc
