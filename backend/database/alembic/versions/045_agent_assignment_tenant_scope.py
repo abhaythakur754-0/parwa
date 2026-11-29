@@ -40,9 +40,8 @@ def upgrade() -> None:
     if bind.dialect.name == "postgresql":
         bind.execute(sa.text(
             "ALTER TABLE alembic_version "
-            "ALTER COLUMN version_num TYPE VARCHAR(128)"
+            "ALTER COLUMN version_num TYPE VARCHAR(255)"
         ))
-
     inspector = sa.inspect(bind)
     if not inspector.has_table(TABLE):
         raise RuntimeError(f"Expected {TABLE} table before applying tenant scope")
