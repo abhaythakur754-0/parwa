@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from typing import Any, Callable, Generator
 
 from sqlalchemy import create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import declarative_base, sessionmaker
 from sqlalchemy.orm.session import Session
 from sqlalchemy.pool import StaticPool
@@ -69,20 +70,38 @@ def _get_db_url() -> str:
 
 _db_url = _get_db_url()
 
-# SQLite in-memory: use StaticPool so all connections share
-# the same database (required for tests)
-_engine_kwargs = {"echo": False}
-if _db_url.startswith("sqlite"):
-    _engine_kwargs["connect_args"] = {"check_same_thread": False}
-    if ":memory:" in _db_url:
-        _engine_kwargs["poolclass"] = StaticPool
-else:
-    _engine_kwargs.update({
+
+def _engine_kwargs_for_url(db_url: str) -> dict[str, Any]:
+    """Return SQLAlchemy options appropriate for the selected DB driver.
+
+    Supabase's shared transaction pooler (PgBouncer) can route each
+    transaction to a different PostgreSQL server connection. Psycopg 3's
+    automatic server-side prepared statements are not safe with that mode:
+    a later transaction can be sent to a backend which has never prepared
+    the statement, producing InvalidSqlStatementName / DuplicatePreparedStatement
+    errors. Disable Psycopg 3 auto-prepare for this application engine. The
+    psycopg2 and SQLite paths keep their existing settings.
+    """
+    kwargs: dict[str, Any] = {"echo": False}
+    if db_url.startswith("sqlite"):
+        # SQLite in-memory: use StaticPool so all connections share the same
+        # database (required for tests).
+        kwargs["connect_args"] = {"check_same_thread": False}
+        if ":memory:" in db_url:
+            kwargs["poolclass"] = StaticPool
+        return kwargs
+
+    kwargs.update({
         "pool_pre_ping": True,
         "pool_size": 20,
         "max_overflow": 30,
     })
+    if make_url(db_url).drivername == "postgresql+psycopg":
+        kwargs["connect_args"] = {"prepare_threshold": None}
+    return kwargs
 
+
+_engine_kwargs = _engine_kwargs_for_url(_db_url)
 engine = create_engine(_db_url, **_engine_kwargs)
 
 # Register Row-Level Security tenant context hook (PostgreSQL only)
