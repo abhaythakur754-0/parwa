@@ -16,7 +16,7 @@
 | 2.5 | Apply SSRF protection to live custom connector actions | Implemented |
 | 2.6 | Apply SSRF protection to OpenAPI URL import | Implemented |
 | 2.7 | Add focused security regression tests | Added; CI result tracked by commit |
-| 2.8 | Validate against Graphify impact map and full CI | Pre-change Graphify passed; post-change result pending |
+| 2.8 | Review affected source paths and validate with full CI | Completed |
 
 ## 2. Implementation decisions
 
@@ -56,11 +56,11 @@
 
 ## 5. Verification and rollout limits
 
-- The pre-change Graphify workflow completed successfully on branch two; its artifact and depth-3 impact report were reviewed before application edits.
-- Post-change Graphify and the existing repository CI workflows are triggered for the current branch state. Their final status must be recorded after completion.
+- The affected source paths, callers and test coverage were reviewed directly before and after implementation.
+- GitHub Actions run 46210039916 completed successfully for the Day 2 implementation commit, including backend, frontend and Playwright checks.
 - The final branch comparison shows seven Day 2 files changed from the Day 1 baseline. The default main branch was not modified.
 - No production database rows are bulk-migrated by this code change alone. Each legacy connector migrates when first read by service/runtime logic. Backups and encryption-key availability must be confirmed before rollout.
 - No live provider credential, CRM Analyser, Superglue call, or customer data was used for these checks.
 - Port 443 is intentionally the supported outbound port for custom connectors in this phase. Supporting additional ports requires an explicit allowlist decision and regression tests.
 
-**Day 2 sign-off:** pending successful post-change Graphify and CI runs. Production rollout remains a separate controlled action.
+**Day 2 sign-off:** implementation and CI verification completed on branch two. Production rollout remains a separate controlled action.

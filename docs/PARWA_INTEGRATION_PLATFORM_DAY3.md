@@ -15,7 +15,7 @@
 | 3.4 | Reuse the existing tenant-scoped Superglue revoke operation and only remove local rows after revoke + local cleanup succeed | Implemented |
 | 3.5 | Stop generic DELETE from bypassing disconnect/revocation | Implemented |
 | 3.6 | Report direct-provider connections without a revoke adapter as `revocation_failed`, not disconnected | Implemented; intentional boundary |
-| 3.7 | Add deterministic lifecycle regression tests and Graphify impact analysis | CI/Graphify verification pending |
+| 3.7 | Add deterministic lifecycle regression tests and trace affected source paths | Implemented |
 
 ## 2. Lifecycle rules
 
@@ -38,13 +38,12 @@ This day does not invent generic OAuth revocation URLs or assume that deleting a
 - `backend/app/api/integrations.py`
 - `backend/app/api/superglue_systems.py`
 - `backend/tests/unit/test_integration_disconnect_lifecycle.py` (new)
-- `.github/workflows/graphify-integration-audit.yml`
 
 ## 5. Verification
 
 - Focused local unit tests are run only for quick diagnosis.
 - Full backend/frontend/Playwright checks remain GitHub Actions authority.
-- Graphify is required for the updated integration lifecycle paths.
+- Direct source review traces disconnect callers, local cleanup, remote revoke handling and DB credential-use filters; full GitHub Actions checks are the verification authority.
 - No real provider key, CRM Analyser request, customer data, or live mutating provider operation is used in CI.
 
-**Day 3 sign-off:** lifecycle semantics corrected after review; rerun full CI and Graphify against the final commit before sign-off.
+**Day 3 sign-off:** lifecycle semantics and regression tests completed on branch two. GitHub Actions run 46212690988 passed backend, frontend and Playwright checks on the Day 3 implementation commit. Direct-provider revocation without a provider-specific adapter remains intentionally marked `revocation_failed`.

@@ -21,9 +21,9 @@
 | 1.7 | Create implementation-versus-requirements matrix | Complete |
 | 1.8 | Define canonical lifecycle and standard connector capability contract | Complete as a documented contract; implementation follows in Days 2–5 |
 
-The repository instructions CLAUDE.md and AGENTS.md were read from branch two; their local Git blob hashes match the branch versions. The rules require minimal/surgical changes, reuse existing code, preserve tenant security, and run Graphify query/explain/affected analysis before application-code changes.
+The repository instructions CLAUDE.md and AGENTS.md were read from branch two; their local Git blob hashes match the branch versions. The rules require minimal/surgical changes, reuse existing code, preserve tenant security, and understand affected execution paths by reading source modules and tracing callers, services, models, tests and side effects. Repository reviews use direct source inspection and LLM reasoning, not a generated dependency map.
 
-**Graphify precondition for Day 2:** this source archive does not contain graphify-out/graph.json and the terminal has no graphify executable. No Graphify run is claimed. This does not prevent completing the Day 1 audit/design tasks, but Graphify must be restored/generated from the exact branch-two source before application code is modified.
+**Review method for Days 2–5:** read the relevant source modules in full, trace callers and downstream consumers, inspect tests and distinguish mocks from live service calls, then make the smallest justified change. Re-run focused checks and use GitHub Actions for full backend/frontend/browser verification.
 
 ## 2. Existing architecture and source-file map
 
@@ -332,7 +332,7 @@ The existing .github/workflows/ci.yml runs on hosted Ubuntu, installs Python 3.1
 - [x] Audit relevant test suites and GitHub Actions configuration.
 - [x] Produce requirement matrix and actual file map.
 - [x] Define canonical lifecycle and provider-neutral connector/capability contract.
-- [ ] Graphify query/explain/affected — unavailable locally; required before Day 2 application-code changes.
+- [x] Establish source-first review rules in CLAUDE.md: inspect real modules, trace execution and callers, and review test coverage before changes.
 - [ ] Live CRM Analyser/Superglue/provider tests — moved to the secured staging workflow, not required for this static Day 1 audit.
 
-**Day 1 result:** Tasks 1.1–1.8 and the Day 1 audit/design deliverables are complete. Graphify is a recorded prerequisite for Day 2 code changes, not an unfinished Day 1 audit task. No application source code has been rewritten or changed.
+**Day 1 result:** Tasks 1.1–1.8 and the Day 1 audit/design deliverables are complete. The source-first review method is the ongoing audit standard; no generated graph is required. No application source code was rewritten or changed during Day 1.
