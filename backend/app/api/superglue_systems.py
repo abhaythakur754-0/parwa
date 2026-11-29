@@ -492,6 +492,8 @@ async def _revoke_tenant_integration(
 ) -> Dict[str, Any]:
     """Revoke provider access and clean tenant rows before reporting disconnect."""
     tenant_id = str(user.company_id)
+    from app.services.integration_service import IntegrationService
+
     integration = db.query(Integration).filter(
         Integration.company_id == tenant_id,
         Integration.integration_type == system_id,
@@ -502,6 +504,9 @@ async def _revoke_tenant_integration(
     # Disable credential lookup before starting local cleanup or the remote call.
     integration.status = "disconnect_pending"
     integration.error_message = None
+    IntegrationService.set_database_connection_status(
+        db, tenant_id, integration.name, "disconnect_pending"
+    )
     db.commit()
 
     try:
@@ -519,6 +524,9 @@ async def _revoke_tenant_integration(
     if not cleanup.get("success"):
         integration.status = "revocation_failed"
         integration.error_message = "Local disconnect cleanup failed; provider revocation was not attempted."
+        IntegrationService.set_database_connection_status(
+            db, tenant_id, integration.name, "revocation_failed"
+        )
         db.commit()
         raise HTTPException(status_code=502, detail="Local cleanup failed; the integration remains disabled.")
 
@@ -531,6 +539,9 @@ async def _revoke_tenant_integration(
     if not remote_result.get("success"):
         integration.status = "revocation_failed"
         integration.error_message = "Remote provider revocation failed; the integration remains disabled."
+        IntegrationService.set_database_connection_status(
+            db, tenant_id, integration.name, "revocation_failed"
+        )
         db.commit()
         raise HTTPException(status_code=502, detail="Provider revocation failed; the integration remains disabled.")
 
@@ -574,6 +585,9 @@ async def _revoke_tenant_integration(
         if remaining:
             remaining.status = "revocation_failed"
             remaining.error_message = "Remote access was revoked, but local cleanup failed; manual reconciliation is required."
+            IntegrationService.set_database_connection_status(
+                db, tenant_id, integration_name, "revocation_failed"
+            )
             db.commit()
         raise HTTPException(status_code=502, detail="Remote access was revoked, but local cleanup failed.")
 

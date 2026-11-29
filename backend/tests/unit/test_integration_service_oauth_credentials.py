@@ -166,3 +166,28 @@ def test_health_check_timestamp_is_only_set_by_an_explicit_test():
     assert result["last_test_at"] == tested_at.isoformat()
     assert result["last_test_result"] == "Credentials accepted"
     assert result["last_test_success"] is True
+
+
+
+def test_disconnect_state_also_disables_the_tenant_database_context():
+    from datetime import timezone
+
+    row = SimpleNamespace(
+        company_id="tenant-1",
+        name="Warehouse",
+        status="verified",
+        updated_at=None,
+    )
+    db = _DB(row)
+
+    assert IntegrationService.set_database_connection_status(
+        db, "tenant-1", "Warehouse", "disconnect_pending"
+    )
+    assert row.status == "disconnect_pending"
+    assert row.updated_at is not None
+    assert row.updated_at.tzinfo == timezone.utc
+
+    assert IntegrationService.set_database_connection_status(
+        db, "tenant-1", "Warehouse", "revocation_failed"
+    )
+    assert row.status == "revocation_failed"

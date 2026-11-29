@@ -703,6 +703,10 @@ async def api_disconnect_integration(
         raise HTTPException(status_code=404, detail="Integration not found")
 
     if integration.get("already_disconnected"):
+        IntegrationService.set_database_connection_status(
+            db, str(user.company_id), integration["name"], "disconnected"
+        )
+        db.commit()
         return {
             "company_id": str(user.company_id),
             "integration_id": integration_id,
@@ -712,6 +716,10 @@ async def api_disconnect_integration(
             "cleanup_steps": [],
         }
 
+    # Hide cached database metadata from pipeline context before remote provider I/O.
+    IntegrationService.set_database_connection_status(
+        db, str(user.company_id), integration["name"], "disconnect_pending"
+    )
     # Commit the deny-by-default state before running cleanup or provider I/O.
     db.commit()
     reason = body.reason if body else "user_action"
@@ -742,6 +750,9 @@ async def api_disconnect_integration(
             service.mark_disconnect_failed(
                 integration_id, str(user.company_id),
                 "Provider revocation or local cleanup failed; the connection remains disabled.",
+            )
+            IntegrationService.set_database_connection_status(
+                db, str(user.company_id), integration["name"], "revocation_failed"
             )
             db.commit()
             result = {
@@ -775,6 +786,9 @@ async def api_disconnect_integration(
             "for this connection. Revoke its credential with the provider before deleting it."
         )
         service.mark_disconnect_failed(integration_id, str(user.company_id), error)
+        IntegrationService.set_database_connection_status(
+            db, str(user.company_id), integration["name"], "revocation_failed"
+        )
         db.commit()
         result = {
             "company_id": str(user.company_id),

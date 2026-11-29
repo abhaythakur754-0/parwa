@@ -192,6 +192,27 @@ class IntegrationService:
             "is_superglue_managed": bool(settings.get("auth_type")),
         }
 
+    @staticmethod
+    def set_database_connection_status(
+        db: Session,
+        company_id: str,
+        integration_name: str,
+        status: str,
+    ) -> bool:
+        """Keep a tenant's discovered database out of agent context while disconnecting."""
+        from database.models.integration import DBConnection
+
+        connection = db.query(DBConnection).filter(
+            DBConnection.company_id == str(company_id),
+            DBConnection.name == integration_name,
+        ).first()
+        if not connection:
+            return False
+
+        connection.status = status
+        connection.updated_at = datetime.now(timezone.utc)
+        return True
+
     def mark_disconnect_failed(
         self, integration_id: str, company_id: str, error_message: str,
     ) -> bool:
