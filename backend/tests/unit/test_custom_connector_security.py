@@ -319,3 +319,27 @@ def test_connector_lookup_scopes_linked_integration_to_same_tenant(monkeypatch):
     assert result["id"] == "integration-a"
     assert any("rest_connectors.company_id" in str(item) for item in db.queries[0].filters)
     assert any("integrations.company_id" in str(item) for item in db.queries[1].filters)
+
+
+
+def test_custom_connector_and_integrations_api_masks_nested_access_keys():
+    from app.services.custom_connector_service import CustomConnectorService
+    from app.services.integration_service import _mask_config as mask_integration_config
+
+    config = {
+        "region": "ap-south-1",
+        "access_key_id": "AKIA123456789",
+        "nested": {
+            "Authorization": "Bearer secret-token",
+            "items": [{"privateKey": "private-key-value"}],
+        },
+    }
+
+    custom_masked = CustomConnectorService._mask_config(config)
+    integration_masked = mask_integration_config(config)
+
+    for masked in (custom_masked, integration_masked):
+        assert masked["region"] == "ap-south-1"
+        assert masked["access_key_id"] == "AKIA****"
+        assert masked["nested"]["Authorization"] == "Bear****"
+        assert masked["nested"]["items"][0]["privateKey"] == "priv****"
