@@ -251,3 +251,71 @@ def test_openapi_url_import_uses_safe_request_and_rejects_query_strings(monkeypa
 def test_action_path_rejects_encoded_parent_segments():
     with pytest.raises(ValueError):
         _build_action_url("https://api.example.com/v1", "/%252e%252e/admin")
+
+
+
+def test_connector_lookup_scopes_linked_integration_to_same_tenant(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import custom_connector_service
+    from database.models.integration import Integration, RESTConnector
+
+    connector = SimpleNamespace(
+        id="connector-a",
+        integration_id="integration-a",
+        company_id="tenant-a",
+        base_url="https://api.example.com",
+        auth_type="bearer",
+        auth_config_encrypted="encrypted",
+        created_at=None,
+        updated_at=None,
+        is_active=True,
+    )
+    integration = SimpleNamespace(
+        id="integration-a",
+        company_id="tenant-a",
+        integration_type="custom",
+        name="Example",
+        status="active",
+        settings="{}",
+        error_message=None,
+        created_at=None,
+        updated_at=None,
+    )
+
+    class FakeQuery:
+        def __init__(self, model):
+            self.model = model
+            self.filters = []
+
+        def filter(self, *criteria):
+            self.filters.extend(criteria)
+            return self
+
+        def first(self):
+            return connector if self.model is RESTConnector else integration
+
+    class FakeDB:
+        def __init__(self):
+            self.queries = []
+
+        def query(self, model):
+            query = FakeQuery(model)
+            self.queries.append(query)
+            return query
+
+    db = FakeDB()
+    monkeypatch.setattr(
+        custom_connector_service,
+        "decrypt_auth_config",
+        lambda _value: ({}, False),
+    )
+
+    result = custom_connector_service.CustomConnectorService(db).get_connector(
+        "connector-a",
+        "tenant-a",
+    )
+
+    assert result["id"] == "integration-a"
+    assert any("rest_connectors.company_id" in str(item) for item in db.queries[0].filters)
+    assert any("integrations.company_id" in str(item) for item in db.queries[1].filters)
