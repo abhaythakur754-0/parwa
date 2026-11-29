@@ -103,3 +103,39 @@ def test_schema_persistence_removes_sample_rows_and_values():
     assert safe["tables"][0]["columns"] == [{"name": "email", "type": "text"}]
     assert "sample_rows" not in safe["tables"][0]
     assert "private@example.com" not in str(safe)
+
+
+
+def test_schema_fingerprint_ignores_analysis_timestamp_but_tracks_structure():
+    from app.core.schema_metadata import schema_fingerprint
+
+    first = {"analyzed_at": "2026-01-01", "tables": [{"name": "orders", "columns": [{"name": "id", "type": "uuid"}]}]}
+    later = {**first, "analyzed_at": "2026-01-02"}
+    changed = {"analyzed_at": "2026-01-02", "tables": [{"name": "orders", "columns": [{"name": "id", "type": "text"}]}]}
+    assert schema_fingerprint(first) == schema_fingerprint(later)
+    assert schema_fingerprint(first) != schema_fingerprint(changed)
+
+
+def test_business_data_map_groups_entities_without_assigning_source_of_truth():
+    from app.core.schema_metadata import build_business_data_map
+
+    result = build_business_data_map([{
+        "id": "db-1",
+        "name": "Production DB",
+        "integration_type": "postgresql",
+        "schema_analysis": {
+            "schema_version": 2,
+            "schema_hash": "abc",
+            "tables": [
+                {"name": "customers", "columns": [{"name": "id", "type": "uuid"}]},
+                {"name": "orders", "columns": [{"name": "total", "type": "numeric"}]},
+                {"name": "private_table", "columns": [{"name": "email", "type": "text"}]},
+            ],
+        },
+    }])
+    assert result["entities"]["customers"]["sources"][0]["object_name"] == "customers"
+    assert result["entities"]["orders"]["sources"][0]["fields"][0]["name"] == "total"
+    assert result["entities"]["customers"]["source_of_truth"] is None
+    assert result["entities"]["customers"]["source_of_truth_status"] == "unassigned"
+    assert result["unmapped_objects"][0]["object_name"] == "private_table"
+    assert "email" not in str(result)

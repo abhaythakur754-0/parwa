@@ -22,6 +22,7 @@ BC-001: All operations scoped to authenticated user's company_id (tenant isolati
 
 import asyncio
 import json
+import hashlib
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -1322,6 +1323,29 @@ async def _discover_db_schema_for_connection(
         # Store structural metadata only. Sample rows and values belong in
         # live Superglue tool results, not a long-lived schema cache.
         safe_schema = _sanitize_schema_metadata(schema)
+        from app.core.schema_metadata import schema_fingerprint
+
+        fingerprint = schema_fingerprint(safe_schema)
+        previous_schema = _sanitize_schema_metadata(db_conn.schema_analysis or {})
+        previous_hash = (
+            db_conn.schema_analysis and
+            json.loads(db_conn.schema_analysis).get("schema_hash")
+            if isinstance(db_conn.schema_analysis, str) else None
+        )
+        previous_version = (
+            json.loads(db_conn.schema_analysis).get("schema_version", 0)
+            if isinstance(db_conn.schema_analysis, str) else 0
+        )
+        changed = bool(previous_hash and previous_hash != fingerprint)
+        safe_schema["schema_hash"] = fingerprint
+        safe_schema["schema_version"] = (int(previous_version or 0) + 1) if changed else max(int(previous_version or 0), 1)
+        safe_schema["analyzed_at"] = datetime.now(timezone.utc).isoformat()
+        if changed or not previous_hash:
+            safe_schema["schema_changed_at"] = safe_schema["analyzed_at"]
+        elif isinstance(db_conn.schema_analysis, str):
+            prior = json.loads(db_conn.schema_analysis)
+            if prior.get("schema_changed_at"):
+                safe_schema["schema_changed_at"] = prior["schema_changed_at"]
         db_conn.schema_analysis = json.dumps(safe_schema)
         db_conn.status = "verified"
         db_conn.updated_at = datetime.now(timezone.utc)

@@ -1,6 +1,9 @@
 """Privacy-preserving database schema metadata normalization."""
 
-from typing import Any, Dict
+import hashlib
+import json
+import re
+from typing import Any, Dict, Iterable
 
 
 def sanitize_schema_metadata(schema: Any) -> Dict[str, Any]:
@@ -75,3 +78,74 @@ def sanitize_schema_metadata(schema: Any) -> Dict[str, Any]:
                 if relationship.get(key) is not None
             })
     return safe
+
+
+
+def schema_fingerprint(schema: Dict[str, Any]) -> str:
+    """Hash structural metadata only; timestamps and summaries do not version a schema."""
+    structural = {
+        key: schema.get(key)
+        for key in ("database_type", "db_type", "tables", "collections", "schemas", "relationships")
+        if key in schema
+    }
+    payload = json.dumps(structural, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+_ENTITY_ALIASES = {
+    "customers": {"customer", "customers", "contact", "contacts", "client", "clients", "account", "accounts"},
+    "tickets": {"ticket", "tickets", "case", "cases", "conversation", "conversations"},
+    "orders": {"order", "orders", "purchase", "purchases"},
+    "payments": {"payment", "payments", "transaction", "transactions", "invoice", "invoices"},
+    "products": {"product", "products", "item", "items", "inventory", "inventories"},
+}
+
+
+def build_business_data_map(connections: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """Build a privacy-safe map from discovered structure; never guess source of truth."""
+    entities: Dict[str, Dict[str, Any]] = {
+        key: {"source_of_truth": None, "source_of_truth_status": "unassigned", "sources": []}
+        for key in _ENTITY_ALIASES
+    }
+    unmapped = []
+    for connection in connections:
+        schema = connection.get("schema_analysis") or {}
+        if isinstance(schema, str):
+            try:
+                schema = json.loads(schema)
+            except (TypeError, ValueError):
+                schema = {}
+        if not isinstance(schema, dict):
+            continue
+        for collection_key in ("tables", "collections"):
+            for item in schema.get(collection_key, []) if isinstance(schema.get(collection_key), list) else []:
+                if isinstance(item, str):
+                    item = {"name": item}
+                if not isinstance(item, dict):
+                    continue
+                object_name = str(item.get("name") or "unknown")[:200]
+                normalized = re.sub(r"[^a-z0-9]+", "_", object_name.lower()).strip("_")
+                category = next((key for key, aliases in _ENTITY_ALIASES.items()
+                                 if normalized in aliases or normalized.rstrip("s") in aliases), None)
+                source = {
+                    "connection_id": str(connection.get("id") or ""),
+                    "connection_name": str(connection.get("name") or "")[:255],
+                    "integration_type": str(connection.get("integration_type") or "")[:100],
+                    "object_name": object_name,
+                    "fields": [
+                        {"name": str(col.get("name") or "")[:200], "type": str(col.get("type") or "unknown")[:100]}
+                        for col in (item.get("columns") or item.get("fields") or [])
+                        if isinstance(col, dict)
+                    ][:100],
+                    "schema_version": schema.get("schema_version"),
+                    "schema_hash": schema.get("schema_hash"),
+                }
+                if category:
+                    entities[category]["sources"].append(source)
+                else:
+                    unmapped.append(source)
+    return {
+        "entities": entities,
+        "unmapped_objects": unmapped,
+        "source_of_truth_policy": "Unassigned until explicitly verified by the tenant; discovery alone does not establish authority.",
+    }

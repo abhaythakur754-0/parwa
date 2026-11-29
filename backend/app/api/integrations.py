@@ -28,6 +28,7 @@ from app.services.audit_service import log_audit, AuditAction, ActorType
 from app.services.integration_service import IntegrationService
 from database.base import get_db
 from database.models.core import User
+from database.models.integration import DBConnection
 
 router = APIRouter(prefix="/api/integrations", tags=["Integrations"])
 
@@ -559,10 +560,61 @@ def api_integration_health(
     except Exception:
         result["circuit_breaker_health"] = {"status": "unknown"}
 
-    # Add provider statuses
-    result["providers"] = provider_status
+    # Database schema discovery is evidence of a successful read at discovery time,
+    # not proof that every provider capability is currently available.
+    db_connections = db.query(DBConnection).filter(
+        DBConnection.company_id == str(user.company_id)
+    ).all()
+    result["database_connections"] = []
+    for db_connection in db_connections:
+        try:
+            schema = __import__("json").loads(db_connection.schema_analysis or "{}")
+        except (TypeError, ValueError):
+            schema = {}
+        result["database_connections"].append({
+            "id": db_connection.id,
+            "name": db_connection.name,
+            "database_type": db_connection.db_type,
+            "status": db_connection.status,
+            "schema_version": schema.get("schema_version"),
+            "schema_hash": schema.get("schema_hash"),
+            "schema_analyzed_at": schema.get("analyzed_at"),
+            "schema_changed_at": schema.get("schema_changed_at"),
+            "capabilities": {
+                "read": "verified_at_discovery" if db_connection.status == "verified" and schema else "not_verified",
+                "write": "unsupported_read_only" if db_connection.is_readonly else "not_probed",
+            },
+        })
 
+    # Provider connection status is not a read/write capability probe.
+    result["providers"] = provider_status
     return result
+
+
+@router.get("/data-map", response_model=Dict[str, Any])
+def api_business_data_map(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Return a tenant-scoped, metadata-only map of discovered business entities."""
+    from app.core.schema_metadata import build_business_data_map
+
+    connections = db.query(DBConnection).filter(
+        DBConnection.company_id == str(user.company_id)
+    ).all()
+    return {
+        "company_id": str(user.company_id),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        **build_business_data_map([
+            {
+                "id": connection.id,
+                "name": connection.name,
+                "integration_type": connection.db_type,
+                "schema_analysis": connection.schema_analysis,
+            }
+            for connection in connections
+        ]),
+    }
 
 
 class DisconnectIntegrationRequest(BaseModel):
