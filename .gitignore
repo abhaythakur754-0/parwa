@@ -25,9 +25,6 @@ backend/parwa_core/target/
 .next/
 out/
 
-# Graphify (knowledge graph — regenerable)
-graphify-out/
-graphify-env/
 
 # Test / coverage
 .coverage
