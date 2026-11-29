@@ -262,7 +262,7 @@ class StripeProvider(PaymentProvider):
             )
 
         except httpx.TimeoutException:
-            return ProviderResult.fail("Stripe refund request timed out")
+            return ProviderResult.fail("Stripe refund request timed out", outcome_ambiguous=True)
         except Exception as exc:
             logger.exception("Error creating Stripe refund")
-            return ProviderResult.fail(f"Unexpected error: {exc}")
+            return ProviderResult.fail(f"Unexpected error: {exc}", outcome_ambiguous=True)

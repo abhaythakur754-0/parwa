@@ -9,6 +9,7 @@ Endpoints:
 - POST   /api/superglue/actions/persist     — Classify AND persist to DB
 - GET    /api/superglue/actions/{tool_id}   — Get one classification
 - PATCH  /api/superglue/actions/{tool_id}/override — Toggle approval_required_override
+- GET    /api/superglue/actions/executions — Tenant-scoped durable Agent execution history
 
 BC-001: All queries scoped to authenticated user's company_id.
 BC-008: Every endpoint wrapped in try/except.
@@ -17,7 +18,7 @@ BC-008: Every endpoint wrapped in try/except.
 import json
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -100,6 +101,11 @@ def persist_classification(
     user: User = Depends(get_current_user),
 ):
     """Classify AND persist a tool's safety classification. BC-001."""
+    if db is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Database unavailable; safety classification was not persisted",
+        )
     try:
         result = classify_and_persist(
             company_id=str(getattr(user, 'company_id', '')),
@@ -110,99 +116,62 @@ def persist_classification(
             db_session=db,
         )
         return PersistClassificationResponse(**result)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        raise HTTPException(status_code=500, detail="Unable to persist safety classification")
 
 
 @router.get("/executions")
 def list_tool_executions(
-    request: Request,
     limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    """List recent SuperGlue tool executions for the authenticated company.
+    """List the authenticated tenant's durable Agent tool execution ledger.
 
-    Read-only audit view of superglue_call_queue (BC-001: scoped to the
-    user's company_id). Shows what tools RAN, with what input, and whether
-    they succeeded — so tenants can verify actions were really executed
-    instead of trusting the AI's word.
-    R-01: Requires JWT authentication via get_current_user.
+    Completed executions remain visible after transient recovery queue rows are
+    deleted. Raw or encrypted input payloads and provider error bodies are never
+    returned by this endpoint. BC-001: every query is scoped to the company.
     """
+    if db is None:
+        return JSONResponse(
+            status_code=503,
+            content={"error": {"code": "DATABASE_UNAVAILABLE", "message": "Execution history is unavailable", "details": None}},
+        )
     try:
-        from database.models.core import SuperglueCallQueue
+        from database.models.core import TicketToolExecution
 
-        def _get_db(_request: Request):
-            try:
-                from database.base import get_db
-                return next(get_db())
-            except Exception:
-                from database.base import SessionLocal
-                return SessionLocal()
-
-        db = _get_db(request)
         company_id = str(getattr(current_user, "company_id", ""))
         rows = (
-            db.query(SuperglueCallQueue)
-            .filter(SuperglueCallQueue.company_id == company_id)
-            .order_by(SuperglueCallQueue.created_at.desc())
+            db.query(TicketToolExecution)
+            .filter(TicketToolExecution.company_id == company_id)
+            .order_by(TicketToolExecution.created_at.desc())
             .limit(limit)
             .all()
         )
         return [
             {
-                "id": r.id,
-                "tool_id": r.tool_id,
-                "ticket_id": r.ticket_id,
-                "agent_id": r.agent_id,
-                "status": r.status,
-                "input_data": r.input_data,
-                "error_message": r.error_message,
-                "created_at": r.created_at.isoformat() if r.created_at else None,
-                "completed_at": r.completed_at.isoformat() if r.completed_at else None,
+                "idempotency_key": row.idempotency_key,
+                "ticket_id": row.ticket_id,
+                "tool_id": row.tool_id,
+                "action": row.action,
+                "status": row.status,
+                "error_summary": (
+                    "Provider outcome requires manual reconciliation"
+                    if row.status == "ambiguous"
+                    else "Operation failed; inspect tenant integration logs"
+                    if row.status == "failed"
+                    else None
+                ),
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+                "executed_at": row.executed_at.isoformat() if row.executed_at else None,
             }
-            for r in rows
+            for row in rows
         ]
-    except Exception as e:
+    except Exception:
         return JSONResponse(
             status_code=500,
-            content={"error": {"code": "INTERNAL_ERROR", "message": str(e)[:200], "details": None}},
+            content={"error": {"code": "INTERNAL_ERROR", "message": "Unable to load execution history", "details": None}},
         )
 
 
-@router.get("/{tool_id}", response_model=ActionSafetyResponse)
-def get_action(
-    tool_id: str,
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    """Get safety classification for a specific tool. BC-001."""
-    try:
-        row = get_classification(str(getattr(user, 'company_id', '')), tool_id, db_session=db)
-        if not row:
-            raise HTTPException(status_code=404, detail="Classification not found")
-        return _row_to_response(row)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
-
-@router.patch("/{tool_id}/override", response_model=ActionSafetyResponse)
-def override_approval(
-    tool_id: str,
-    body: OverrideRequest,
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    """Toggle approval_required_override for a tool. BC-001."""
-    try:
-        row = toggle_override(
-            str(getattr(user, 'company_id', '')), tool_id, body.approval_required_override, db_session=db,
-        )
-        if not row:
-            raise HTTPException(status_code=404, detail="Classification not found")
-        return _row_to_response(row)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))

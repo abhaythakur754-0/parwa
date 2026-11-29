@@ -70,8 +70,8 @@ def classify_and_persist(
                 )
                 db_session.commit()
             except Exception:
-                if db_session:
-                    db_session.rollback()
+                db_session.rollback()
+                raise
 
         return {
             "id": record["id"],
@@ -82,11 +82,14 @@ def classify_and_persist(
             "regulatory_frameworks": frameworks,
             "is_active": True,
         }
-    except Exception:
+    except Exception as exc:
+        if db_session is not None:
+            raise RuntimeError("Safety classification could not be persisted") from exc
         return {
             "id": "", "tool_id": tool_id, "tool_name": tool_name,
-            "safety_level": "read", "needs_approval": False,
-            "regulatory_frameworks": [], "is_active": True,
+            "safety_level": ActionSafetyLevel.DESTRUCTIVE.value,
+            "needs_approval": True,
+            "regulatory_frameworks": [], "is_active": False,
         }
 
 

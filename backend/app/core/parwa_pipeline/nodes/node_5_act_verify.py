@@ -2471,10 +2471,12 @@ async def _execute_with_idempotency(
                     "already_executed": True,
                     "execution_status": "completed",
                 }
-            message = (
-                "previous_attempt_failed" if status == "failed"
-                else "execution_in_progress"
-            )
+            if status == "ambiguous":
+                message = "previous_attempt_ambiguous_manual_reconciliation_required"
+            elif status == "failed":
+                message = "previous_attempt_failed"
+            else:
+                message = "execution_in_progress"
             logger.warning(
                 "IDEMPOTENCY_BLOCK tenant=%s ticket=%s tool=%s status=%s",
                 str(tenant_id)[:12], str(ticket_id)[:24], str(tool_id)[:40], status,
@@ -2530,7 +2532,12 @@ async def _execute_with_idempotency(
     except Exception as exc:
         result = {"success": False, "error": str(exc)[:200]}
 
-    final_status = "completed" if result.get("success") is True else "failed"
+    if result.get("success") is True:
+        final_status = "completed"
+    elif result.get("outcome_ambiguous") is True:
+        final_status = "ambiguous"
+    else:
+        final_status = "failed"
     update_db = SessionLocal()
     try:
         if getattr(update_db, "bind", None) and update_db.bind.dialect.name == "postgresql":

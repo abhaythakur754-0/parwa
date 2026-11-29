@@ -1,0 +1,165 @@
+"""External write operations must not be replayed after ambiguous failures."""
+
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from app.core.channel_permissions import Channel
+from app.core.external_tool_bus import ExternalToolBus, ToolResult
+
+
+def _ready_bus(monkeypatch, *, db=None):
+    bus = ExternalToolBus(db=db)
+    monkeypatch.setattr(bus, "is_channel_allowed", lambda *_args: True)
+    monkeypatch.setattr(bus, "_check_circuit_breaker", lambda *_args: None)
+    monkeypatch.setattr(bus, "_check_rate_limit", lambda *_args: None)
+    monkeypatch.setattr(bus, "_record_failure", lambda *_args: None)
+    monkeypatch.setattr(bus, "_record_success", lambda *_args: None)
+    return bus
+
+
+@pytest.mark.asyncio
+async def test_retry_call_does_not_replay_mutation_by_default(monkeypatch):
+    bus = _ready_bus(monkeypatch)
+    call_count = 0
+
+    async def timed_out_write():
+        nonlocal call_count
+        call_count += 1
+        raise httpx.ReadTimeout("response timed out after request")
+
+    with pytest.raises(httpx.ReadTimeout):
+        await bus._retry_call(
+            timed_out_write, "twilio", "tenant-1", max_retries=3,
+        )
+
+    assert call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_retry_call_requires_explicit_replay_safety(monkeypatch):
+    bus = _ready_bus(monkeypatch)
+    call_count = 0
+
+    async def retryable_read():
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise httpx.ReadTimeout("temporary read timeout")
+        return "ok"
+
+    monkeypatch.setattr("app.core.external_tool_bus.asyncio.sleep", AsyncMock())
+    result = await bus._retry_call(
+        retryable_read, "provider", "tenant-1", max_retries=1, retry_safe=True,
+    )
+
+    assert result == "ok"
+    assert call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_sms_provider_timeout_does_not_fall_back_to_second_send(monkeypatch):
+    bus = _ready_bus(monkeypatch, db=object())
+    monkeypatch.setattr(bus, "is_channel_configured", lambda _channel: False)
+    monkeypatch.setattr(
+        bus, "_send_sms_via_provider",
+        AsyncMock(side_effect=httpx.ReadTimeout("provider response timed out")),
+    )
+    env_send = AsyncMock()
+    monkeypatch.setattr(bus, "_send_sms_via_env", env_send)
+
+    result = await bus.send_sms("parwa", "tenant-1", "+15551234567", "hello")
+
+    assert result.success is False
+    assert result.outcome_ambiguous is True
+    assert env_send.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_email_provider_timeout_does_not_fall_back_to_second_send(monkeypatch):
+    bus = _ready_bus(monkeypatch, db=object())
+    monkeypatch.setattr(bus, "is_channel_configured", lambda _channel: False)
+    monkeypatch.setattr(
+        bus, "_send_email_via_provider",
+        AsyncMock(side_effect=httpx.ReadTimeout("provider response timed out")),
+    )
+    env_send = AsyncMock()
+    monkeypatch.setattr(bus, "_send_email_via_env", env_send)
+
+    result = await bus.send_email(
+        "parwa", "tenant-1", "customer@example.test", "Subject", "Body",
+    )
+
+    assert result.success is False
+    assert result.outcome_ambiguous is True
+    assert env_send.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_database_provider_can_be_used_without_global_environment_credentials(monkeypatch):
+    bus = _ready_bus(monkeypatch, db=object())
+    monkeypatch.setattr(bus, "is_channel_configured", lambda _channel: False)
+    db_result = ToolResult(
+        success=True, channel=Channel.SMS, provider="twilio", message_id="SM123",
+    )
+    provider_send = AsyncMock(return_value=db_result)
+    monkeypatch.setattr(bus, "_send_sms_via_provider", provider_send)
+    env_send = AsyncMock()
+    monkeypatch.setattr(bus, "_send_sms_via_env", env_send)
+
+    result = await bus.send_sms("parwa", "tenant-1", "+15551234567", "hello")
+
+    assert result is db_result
+    provider_send.assert_awaited_once()
+    env_send.assert_not_awaited()
+
+
+def test_tool_result_serializes_ambiguous_outcome():
+    result = ToolResult(
+        success=False,
+        channel=Channel.EMAIL,
+        outcome_ambiguous=True,
+        error="Check provider delivery status before retrying.",
+    )
+
+    assert result.to_dict()["outcome_ambiguous"] is True
+
+
+def test_provider_result_marks_server_errors_as_ambiguous():
+    from app.core.providers.base_provider import ProviderResult
+
+    result = ProviderResult.fail(
+        "Provider returned a server error",
+        data={"status_code": 503},
+    )
+
+    assert result.outcome_ambiguous is True
+    assert result.to_dict()["outcome_ambiguous"] is True
+
+
+@pytest.mark.asyncio
+async def test_provider_adapter_ambiguity_reaches_canonical_tool_result(monkeypatch):
+    from app.core.providers import ProviderFactory
+    from app.core.providers.base_provider import ProviderResult
+
+    bus = _ready_bus(monkeypatch, db=object())
+
+    class Provider:
+        async def send_sms(self, **_kwargs):
+            return ProviderResult.fail(
+                "Twilio SMS request timed out", outcome_ambiguous=True,
+            )
+
+    monkeypatch.setattr(
+        ProviderFactory,
+        "create_from_config",
+        AsyncMock(return_value=Provider()),
+    )
+
+    result = await bus._send_sms_via_provider(
+        "tenant-1", "+15551234567", "hello",
+    )
+
+    assert result.success is False
+    assert result.outcome_ambiguous is True

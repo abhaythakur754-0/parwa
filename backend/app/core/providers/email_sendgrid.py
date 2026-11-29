@@ -179,7 +179,7 @@ class SendGridProvider(EmailProvider):
             )
 
         except httpx.TimeoutException:
-            return ProviderResult.fail("SendGrid send request timed out")
+            return ProviderResult.fail("SendGrid send request timed out", outcome_ambiguous=True)
         except Exception as exc:
             logger.exception("Error sending email via SendGrid")
-            return ProviderResult.fail(f"Unexpected error: {exc}")
+            return ProviderResult.fail(f"Unexpected error: {exc}", outcome_ambiguous=True)

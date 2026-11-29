@@ -208,7 +208,7 @@ class VonageProvider(SMSProvider):
             )
 
         except httpx.TimeoutException:
-            return ProviderResult.fail("Vonage SMS request timed out")
+            return ProviderResult.fail("Vonage SMS request timed out", outcome_ambiguous=True)
         except Exception as exc:
             logger.exception("Error sending SMS via Vonage")
-            return ProviderResult.fail(f"Unexpected error: {exc}")
+            return ProviderResult.fail(f"Unexpected error: {exc}", outcome_ambiguous=True)

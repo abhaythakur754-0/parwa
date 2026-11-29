@@ -185,7 +185,7 @@ class TwilioProvider(SMSProvider):
             )
 
         except httpx.TimeoutException:
-            return ProviderResult.fail("Twilio SMS request timed out")
+            return ProviderResult.fail("Twilio SMS request timed out", outcome_ambiguous=True)
         except Exception as exc:
             logger.exception("Error sending SMS via Twilio")
-            return ProviderResult.fail(f"Unexpected error: {exc}")
+            return ProviderResult.fail(f"Unexpected error: {exc}", outcome_ambiguous=True)

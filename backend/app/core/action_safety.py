@@ -4,7 +4,7 @@ Safety classifier for Superglue tool actions.
 Keyword-based classification — zero LLM cost. Used by the approval gate
 to decide whether a tool action requires human approval.
 
-BC-008: classify_action never crashes; returns READ on any error.
+BC-008: classify_action never crashes; classification errors return DESTRUCTIVE and require review.
 """
 
 from __future__ import annotations

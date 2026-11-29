@@ -1,0 +1,124 @@
+name: External Integration Sandbox
+
+on:
+  workflow_dispatch:
+    inputs:
+      require_provider_sandbox:
+        description: "Fail unless at least one provider sandbox credential set is configured and verified"
+        type: boolean
+        required: true
+        default: false
+      run_mutating_e2e:
+        description: "Run full CRM Analyser / Builder / Superglue E2E against reserved demo tenants (creates test tools and data)"
+        type: boolean
+        required: true
+        default: false
+      confirm_demo_tenants:
+        description: "I confirm acme-payments-demo and gadgethub-demo are approved sandbox tenants for this run"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  integration-sandbox:
+    if: github.ref == 'refs/heads/two'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Checkout selected branch
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run read-only CRM Analyser, Builder and Superglue health checks
+        if: ${{ inputs.run_mutating_e2e != true }}
+        env:
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          SUPERGLUE_LLM_API_KEY: ${{ secrets.SUPERGLUE_LLM_API_KEY }}
+          BUILDER_API_URL: ${{ secrets.BUILDER_API_URL }}
+          BUILDER_API_KEY: ${{ secrets.BUILDER_API_KEY }}
+          CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
+          CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
+        run: |
+          set -eu
+          missing=""
+          for name in SUPERGLUE_API_URL SUPERGLUE_AUTH_TOKEN BUILDER_API_URL BUILDER_API_KEY CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
+            eval "value=\${$name:-}"
+            if [ -z "$value" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "SKIP: live CRM/Builder/Superglue health check; missing repository secrets:$missing"
+            exit 0
+          fi
+          python scripts/production_e2e_test.py --phase 0
+
+      - name: Verify provider sandbox connectivity (read-only)
+        env:
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+          SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
+          AWS_SES_ACCESS_KEY_ID: ${{ secrets.AWS_SES_ACCESS_KEY_ID }}
+          AWS_SES_SECRET_ACCESS_KEY: ${{ secrets.AWS_SES_SECRET_ACCESS_KEY }}
+          AWS_SES_REGION: ${{ secrets.AWS_SES_REGION }}
+          MAILGUN_API_KEY: ${{ secrets.MAILGUN_API_KEY }}
+          MAILGUN_DOMAIN: ${{ secrets.MAILGUN_DOMAIN }}
+          POSTMARK_SERVER_TOKEN: ${{ secrets.POSTMARK_SERVER_TOKEN }}
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          VONAGE_API_KEY: ${{ secrets.VONAGE_API_KEY }}
+          VONAGE_API_SECRET: ${{ secrets.VONAGE_API_SECRET }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+        run: |
+          set -eu
+          if [ "${{ inputs.require_provider_sandbox }}" = "true" ]; then
+            python backend/scripts/provider_sandbox_smoke.py --require-one
+          else
+            python backend/scripts/provider_sandbox_smoke.py
+          fi
+
+      - name: Reject unconfirmed mutating sandbox run
+        if: ${{ inputs.run_mutating_e2e == true && inputs.confirm_demo_tenants != true }}
+        run: |
+          echo "Refusing to mutate demo tenants without explicit confirmation."
+          exit 1
+
+      - name: Run full mutating CRM Analyser / Builder / Superglue E2E
+        if: ${{ inputs.run_mutating_e2e == true && inputs.confirm_demo_tenants == true }}
+        env:
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          SUPERGLUE_LLM_API_KEY: ${{ secrets.SUPERGLUE_LLM_API_KEY }}
+          BUILDER_API_URL: ${{ secrets.BUILDER_API_URL }}
+          BUILDER_API_KEY: ${{ secrets.BUILDER_API_KEY }}
+          CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
+          CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
+          PARWA_E2E_ALLOW_MUTATIONS: "true"
+        run: |
+          set -eu
+          for name in SUPERGLUE_API_URL SUPERGLUE_AUTH_TOKEN SUPERGLUE_LLM_API_KEY BUILDER_API_URL BUILDER_API_KEY CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
+            eval "value=\${$name:-}"
+            if [ -z "$value" ]; then echo "Missing required secret: $name"; exit 1; fi
+          done
+          python scripts/production_e2e_test.py
+
+      - name: Upload external integration reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: external-integration-sandbox-${{ github.run_id }}
+          path: scripts/out/*.json
+          if-no-files-found: ignore
+          retention-days: 14

@@ -53,11 +53,13 @@ class ProviderResult:
         success: Whether the operation completed without errors.
         message: Human-readable summary (useful for UI display).
         data: Optional structured payload returned by the provider API.
+        outcome_ambiguous: The provider may have accepted a write before the response was lost.
     """
 
     success: bool
     message: str
     data: Optional[Dict[str, Any]] = field(default=None)
+    outcome_ambiguous: bool = False
 
     # Convenience helpers ---------------------------------------------------
 
@@ -67,9 +69,22 @@ class ProviderResult:
         return cls(success=True, message=message, data=data)
 
     @classmethod
-    def fail(cls, message: str = "Failed", data: Optional[Dict[str, Any]] = None) -> "ProviderResult":
-        """Create a failure result."""
-        return cls(success=False, message=message, data=data)
+    def fail(
+        cls,
+        message: str = "Failed",
+        data: Optional[Dict[str, Any]] = None,
+        outcome_ambiguous: Optional[bool] = None,
+    ) -> "ProviderResult":
+        """Create a failure result and classify uncertain provider outcomes."""
+        if outcome_ambiguous is None:
+            status_code = (data or {}).get("status_code")
+            outcome_ambiguous = isinstance(status_code, int) and status_code >= 500
+        return cls(
+            success=False,
+            message=message,
+            data=data,
+            outcome_ambiguous=bool(outcome_ambiguous),
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialise to a plain dict (safe for JSON responses)."""
@@ -77,6 +92,7 @@ class ProviderResult:
             "success": self.success,
             "message": self.message,
             "data": self.data,
+            "outcome_ambiguous": self.outcome_ambiguous,
         }
 
 

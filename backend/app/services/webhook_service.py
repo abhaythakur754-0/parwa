@@ -16,6 +16,7 @@ import logging
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from database.base import SessionLocal
 
@@ -31,12 +32,12 @@ MAX_ERROR_MESSAGE_LENGTH = 500
 def _validate_company_id(company_id: str) -> bool:
     """Validate company_id format (BC-001).
 
-    Must be non-empty, max 128 chars, no control characters.
+    Must be non-empty, max 36 chars, no control characters.
     """
     if not company_id or not isinstance(company_id, str):
         return False
     company_id = company_id.strip()
-    if not company_id or len(company_id) > 128:
+    if not company_id or len(company_id) > 36:
         return False
     if any(ord(c) < 32 for c in company_id):
         return False
@@ -58,12 +59,12 @@ def _validate_provider(provider: str) -> bool:
 def _validate_event_type(event_type: str) -> bool:
     """Validate event_type format.
 
-    Must be non-empty, max 200 chars, no control characters.
+    Must be non-empty, max 100 chars, no control characters.
     """
     if not event_type or not isinstance(event_type, str):
         return False
     event_type = event_type.strip()
-    if not event_type or len(event_type) > 200:
+    if not event_type or len(event_type) > 100:
         return False
     if any(ord(c) < 32 for c in event_type):
         return False
@@ -125,8 +126,8 @@ def process_webhook(
 ) -> dict:
     """Process an incoming webhook event.
 
-    Idempotency: If (provider, event_id) already exists and
-    status is not 'pending', returns the existing record.
+    Idempotency: If (company_id, provider, event_id) already exists,
+    returns the existing record regardless of processing status.
 
     Flow:
         1. Validate company_id (BC-001)
@@ -152,7 +153,7 @@ def process_webhook(
     if not _validate_company_id(company_id):
         raise ValueError(
             "Invalid company_id: must be non-empty, "
-            "max 128 chars, no control characters"
+            "max 36 chars, no control characters"
         )
 
     if not _validate_provider(provider):
@@ -161,27 +162,34 @@ def process_webhook(
             f"paddle, twilio, shopify, brevo"
         )
 
-    if not event_id or not isinstance(event_id, str):
+    if (
+        not event_id
+        or not isinstance(event_id, str)
+        or len(event_id) > 255
+        or any(ord(char) < 32 for char in event_id)
+    ):
         raise ValueError(
-            "event_id is required and must be a string"
+            "event_id is required, must be a string of at most 255 characters, "
+            "and cannot contain control characters"
         )
 
     if not _validate_event_type(event_type):
         raise ValueError(
-            "event_type must be non-empty, max 200 chars, "
+            "event_type must be non-empty, max 100 chars, "
             "no control characters"
         )
 
+    from database.models.webhook_event import WebhookEvent
+
+    normalized_company_id = company_id.strip()
+    normalized_provider = provider.strip().lower()
     db: Session = SessionLocal()
     try:
-        from database.models.webhook_event import WebhookEvent
-
-        # FIX L30: Idempotency check — return existing
-        # regardless of status (including 'pending').
-        # Previous code fell through for pending events,
-        # causing IntegrityError on duplicate INSERT.
+        # Idempotency is tenant-scoped: provider event IDs are not assumed to
+        # be globally unique across separately connected provider accounts.
         existing = db.query(WebhookEvent).filter_by(
-            provider=provider,
+            company_id=normalized_company_id,
+            provider=normalized_provider,
             event_id=event_id,
         ).first()
 
@@ -194,8 +202,8 @@ def process_webhook(
 
         # Create new webhook event
         record = WebhookEvent(
-            company_id=company_id.strip(),
-            provider=provider,
+            company_id=normalized_company_id,
+            provider=normalized_provider,
             event_id=event_id,
             event_type=event_type,
             payload=payload,
@@ -207,7 +215,7 @@ def process_webhook(
 
         # Dispatch to Celery (non-blocking)
         _dispatch_celery_task(
-            company_id, record.id, provider,
+            normalized_company_id, record.id, normalized_provider,
         )
 
         return {
@@ -217,6 +225,21 @@ def process_webhook(
         }
     except ValueError:
         db.rollback()
+        raise
+    except IntegrityError:
+        # Concurrent duplicate delivery: resolve the winner within this tenant.
+        db.rollback()
+        existing = db.query(WebhookEvent).filter_by(
+            company_id=normalized_company_id,
+            provider=normalized_provider,
+            event_id=event_id,
+        ).first()
+        if existing:
+            return {
+                "id": existing.id,
+                "status": existing.status,
+                "duplicate": True,
+            }
         raise
     except Exception:
         db.rollback()

@@ -1,0 +1,51 @@
+"""The provider sandbox smoke script must skip absent credentials safely."""
+
+import argparse
+import asyncio
+import importlib.util
+import sys
+from pathlib import Path
+
+
+def _load_script():
+    path = Path(__file__).resolve().parents[2] / "scripts" / "provider_sandbox_smoke.py"
+    spec = importlib.util.spec_from_file_location("provider_sandbox_smoke", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _clear_provider_credentials(monkeypatch):
+    names = (
+        "BREVO_API_KEY", "SENDGRID_API_KEY", "AWS_SES_ACCESS_KEY_ID",
+        "AWS_SES_SECRET_ACCESS_KEY", "AWS_SES_REGION", "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY", "AWS_REGION", "AWS_DEFAULT_REGION",
+        "MAILGUN_API_KEY", "MAILGUN_DOMAIN", "POSTMARK_SERVER_TOKEN",
+        "POSTMARK_API_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN",
+        "VONAGE_API_KEY", "VONAGE_API_SECRET", "STRIPE_SECRET_KEY", "STRIPE_API_KEY",
+    )
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_no_provider_credentials_skip_without_live_requests(monkeypatch, capsys):
+    script = _load_script()
+    _clear_provider_credentials(monkeypatch)
+
+    result = asyncio.run(script._main(argparse.Namespace(provider=None, require_one=False)))
+
+    assert result == 0
+    output = capsys.readouterr().out
+    assert "Provider sandbox summary: 0/0" in output
+    assert "SKIP brevo" in output
+    assert "PASS" not in output
+
+
+def test_require_one_provider_fails_when_no_sandbox_credentials(monkeypatch):
+    script = _load_script()
+    _clear_provider_credentials(monkeypatch)
+
+    result = asyncio.run(script._main(argparse.Namespace(provider=None, require_one=True)))
+
+    assert result == 2

@@ -510,13 +510,27 @@ async def execute_tool(
             # Async accepted — run started but not yet complete. Poll for result.
             if status == "running" and run_id:
                 logger.info("superglue tool %s running async, polling run_id=%s", tool_id, run_id)
-                return await _poll_run_status(run_id, tool_id=tool_id, tenant_id=tenant_id)
+                polled_result = await _poll_run_status(
+                    run_id, tool_id=tool_id, tenant_id=tenant_id
+                )
+                if polled_result.get("success") is True:
+                    _delete_superglue_call_row(_call_id, tenant_id)
+                elif not polled_result.get("outcome_ambiguous", False):
+                    _mark_superglue_call_failed(
+                        _call_id,
+                        str(polled_result.get("error") or "Superglue run failed")[:200],
+                        tenant_id,
+                    )
+                return polled_result
 
-            # Failed or unknown
+            # Failed or unknown — retain a terminal failure record for audit.
+            failure_message = result.get("error") or f"Superglue returned status: {status}"
+            if _call_persisted:
+                _mark_superglue_call_failed(_call_id, str(failure_message)[:200], tenant_id)
             return {
                 "success": False,
                 "data": result.get("data"),
-                "error": result.get("error") or f"Superglue returned status: {status}",
+                "error": failure_message,
                 "run_id": run_id,
                 "step_results": [
                     {
@@ -531,11 +545,17 @@ async def execute_tool(
 
         # ── FAILURE: mark in DB for audit (don't delete — keep for recovery) ──
         if _call_persisted:
-            _mark_superglue_call_failed(_call_id, f"HTTP {res.status_code}", tenant_id)
+            _mark_superglue_call_failed(
+                _call_id,
+                f"HTTP {res.status_code}",
+                tenant_id,
+                status="ambiguous" if res.status_code >= 500 else "failed",
+            )
         return {
             "success": False,
             "error": f"Superglue returned HTTP {res.status_code}",
             "tool_id": tool_id,
+            "outcome_ambiguous": res.status_code >= 500,
         }
 
     except Exception as exc:
@@ -607,8 +627,15 @@ def _sync_ticket_tool_execution_status(
     )
 
 
-def _mark_superglue_call_failed(call_id: str, error: str, tenant_id: Optional[str] = None) -> None:
-    """Mark a Superglue call as failed (kept in DB for audit + recovery)."""
+def _mark_superglue_call_failed(
+    call_id: str,
+    error: str,
+    tenant_id: Optional[str] = None,
+    status: str = "failed",
+) -> None:
+    """Persist a terminal failed/ambiguous Superglue call outcome."""
+    if status not in {"failed", "ambiguous"}:
+        raise ValueError("Superglue call terminal status must be failed or ambiguous")
     try:
         from database.base import SessionLocal
         from database.models.core import SuperglueCallQueue
@@ -623,7 +650,7 @@ def _mark_superglue_call_failed(call_id: str, error: str, tenant_id: Optional[st
                 query = query.filter(SuperglueCallQueue.company_id == tenant_id)
             row = query.first()
             if row:
-                row.status = "failed"
+                row.status = status
                 row.error_message = error[:500]
                 row.completed_at = datetime.now(timezone.utc)
                 _db.commit()
@@ -731,13 +758,13 @@ async def recover_stuck_superglue_calls() -> None:
                     # write could double-refund or duplicate a CRM comment. Only
                     # read-only calls are safe to replay automatically.
                     if not _can_safely_recover_tool_call(row.safety_level):
-                        row.status = "failed"
+                        row.status = "ambiguous"
                         row.error_message = (
                             "Interrupted write has an ambiguous outcome; manual reconciliation required"
                         )
                         row.completed_at = datetime.now(timezone.utc)
                         _sync_ticket_tool_execution_status(
-                            _db, row.company_id, row.idempotency_key, "failed",
+                            _db, row.company_id, row.idempotency_key, "ambiguous",
                             row.error_message,
                         )
                         _db.commit()
@@ -906,7 +933,13 @@ async def _poll_run_status(run_id: str, tool_id: str = "", tenant_id: Optional[s
     # execute request, never supplied by a user; use the server admin key only
     # to retrieve that single run's completion result.
     if not url or not admin_token:
-        return {"success": False, "error": "Superglue run status is unavailable", "run_id": run_id, "tool_id": tool_id}
+        return {
+            "success": False,
+            "error": "Superglue run status is unavailable",
+            "run_id": run_id,
+            "tool_id": tool_id,
+            "outcome_ambiguous": True,
+        }
     token = admin_token
 
     import asyncio
@@ -968,6 +1001,7 @@ async def _poll_run_status(run_id: str, tool_id: str = "", tenant_id: Optional[s
         "error": f"Superglue run {run_id} did not complete within {max_polls * interval:.0f}s",
         "run_id": run_id,
         "tool_id": tool_id,
+        "outcome_ambiguous": True,
     }
 
 

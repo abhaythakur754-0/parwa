@@ -4,7 +4,7 @@ Unit tests for app/api/superglue_actions.py
 Covers:
 - POST /api/superglue/actions/classify — ephemeral classification
 - GET /api/superglue/actions/ — list (no DB = empty)
-- POST /api/superglue/actions/persist — classify + persist (no DB = safe default)
+- POST /api/superglue/actions/persist — persistence failures are not reported as success
 - GET /api/superglue/actions/{tool_id} — get one (no DB = 404)
 - PATCH /api/superglue/actions/{tool_id}/override — toggle (no DB = 404)
 
@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from types import SimpleNamespace
 
 
 # Import the router module directly, bypassing app.api.__init__
@@ -39,6 +40,10 @@ router = _sg_actions.router
 def _make_client():
     app = FastAPI()
     app.include_router(router)
+    app.dependency_overrides[_sg_actions.get_current_user] = lambda: SimpleNamespace(
+        company_id="tenant-a"
+    )
+    app.dependency_overrides[_sg_actions.get_db] = lambda: None
     return TestClient(app)
 
 
@@ -132,14 +137,67 @@ class TestOverrideEndpoint:
 
 
 class TestPersistEndpoint:
-    def test_persist_no_db(self):
+    def test_persist_without_database_does_not_claim_success(self):
         client = _make_client()
         resp = client.post("/api/superglue/actions/persist", json={
             "tool_id": "refund-tool-1",
             "tool_name": "Process Refund",
             "tool_description": "Refunds a customer",
         })
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["safety_level"] == "financial"
-        assert data["needs_approval"] is True
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == (
+            "Database unavailable; safety classification was not persisted"
+        )
+
+
+class TestExecutionHistoryEndpoint:
+    def test_execution_history_uses_durable_tenant_ledger_without_payloads(self):
+        from types import SimpleNamespace
+        from database.models.core import TicketToolExecution
+
+        row = SimpleNamespace(
+            idempotency_key="tenant-a:ticket-1:update-contact",
+            ticket_id="ticket-1",
+            tool_id="update-contact",
+            action="update_contact",
+            status="completed",
+            error_message="token=must-not-be-returned",
+            created_at=None,
+            executed_at=None,
+            input_data="must-not-be-returned",
+        )
+
+        class Query:
+            def __init__(self):
+                self.filters = []
+
+            def filter(self, condition):
+                self.filters.append(condition)
+                return self
+
+            def order_by(self, *_args):
+                return self
+
+            def limit(self, _limit):
+                return self
+
+            def all(self):
+                return [row]
+
+        class DB:
+            def query(self, model):
+                assert model is TicketToolExecution
+                self.query_obj = Query()
+                return self.query_obj
+
+        db = DB()
+        result = _sg_actions.list_tool_executions(
+            limit=10, db=db, current_user=SimpleNamespace(company_id="tenant-a"),
+        )
+
+        assert result[0]["status"] == "completed"
+        assert result[0]["idempotency_key"] == row.idempotency_key
+        assert "input_data" not in result[0]
+        assert "error_message" not in result[0]
+        assert "must-not-be-returned" not in str(result)
+        assert "ticket_tool_executions.company_id" in str(db.query_obj.filters[0])

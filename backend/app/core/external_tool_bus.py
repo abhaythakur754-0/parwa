@@ -71,6 +71,7 @@ class ToolResult:
     message_id: str = ""
     data: dict[str, Any] = field(default_factory=dict)
     error: str = ""
+    outcome_ambiguous: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -80,6 +81,7 @@ class ToolResult:
             "message_id": self.message_id,
             "data": self.data,
             "error": self.error,
+            "outcome_ambiguous": self.outcome_ambiguous,
         }
 
 
@@ -278,7 +280,7 @@ class ExternalToolBus:
             return rate_limited
 
         # Provider check
-        if not self.is_channel_configured(Channel.SMS):
+        if not self.is_channel_configured(Channel.SMS) and not self._db:
             cfg = self._providers[Channel.SMS]
             self._record_failure(integration_name)
             return ToolResult(
@@ -296,21 +298,47 @@ class ExternalToolBus:
                 return result
         except Exception as exc:
             logger.warning("sms_provider_failed: %s", str(exc)[:200])
+            self._record_failure(integration_name)
+            ambiguous = self._is_transient_error(exc)
+            return ToolResult(
+                success=False,
+                channel=Channel.SMS,
+                provider="twilio",
+                error=(
+                    "SMS outcome is unknown; check provider delivery status before retrying."
+                    if ambiguous else f"SMS provider operation failed: {str(exc)[:200]}"
+                ),
+                outcome_ambiguous=ambiguous,
+            )
 
         # Last-resort fallback: env-var-based direct Twilio call
-        try:
-            result = await self._retry_call(
-                lambda: self._send_sms_via_env(to, body),
-                integration_name, company_id,
-            )
-            return result
-        except Exception as exc:
-            logger.error("sms_send_failed: to=%s err=%s", to, str(exc)[:200])
+        if not self.is_channel_configured(Channel.SMS):
+            cfg = self._providers[Channel.SMS]
+            self._record_failure(integration_name)
             return ToolResult(
                 success=False,
                 channel=Channel.SMS,
                 provider="twilio_sms",
-                error=f"SMS send failed: {str(exc)[:200]}",
+                error=f"SMS not configured. Missing env vars: {', '.join(cfg.missing_env_vars)}",
+            )
+        try:
+            result = await self._retry_call(
+                lambda: self._send_sms_via_env(to, body),
+                integration_name, company_id, retry_safe=False,
+            )
+            return result
+        except Exception as exc:
+            logger.error("sms_send_failed: to=%s err=%s", to, str(exc)[:200])
+            ambiguous = self._is_transient_error(exc)
+            return ToolResult(
+                success=False,
+                channel=Channel.SMS,
+                provider="twilio_sms",
+                error=(
+                    "SMS outcome is unknown; check provider delivery status before retrying."
+                    if ambiguous else f"SMS send failed: {str(exc)[:200]}"
+                ),
+                outcome_ambiguous=ambiguous,
             )
 
     async def _send_sms_via_provider(
@@ -326,8 +354,12 @@ class ExternalToolBus:
             provider = await ProviderFactory.create_from_config(
                 db=self._db, company_id=company_id, category="sms", provider_type="twilio",
             )
-            result = await provider.send_sms(to=to, message=body)
-            if result.success:
+        except (KeyError, ValueError):
+            # No DB config found — fall through to env-var path.
+            return None
+
+        result = await provider.send_sms(to=to, message=body)
+        if result.success:
                 return ToolResult(
                     success=True,
                     channel=Channel.SMS,
@@ -335,15 +367,13 @@ class ExternalToolBus:
                     message_id=(result.data or {}).get("sid", ""),
                     data=result.data or {},
                 )
-            return ToolResult(
-                success=False,
-                channel=Channel.SMS,
-                provider="twilio",
-                error=result.message,
-            )
-        except (KeyError, ValueError):
-            # No DB config found — fall through to env-var path
-            return None
+        return ToolResult(
+            success=False,
+            channel=Channel.SMS,
+            provider="twilio",
+            error=result.message,
+            outcome_ambiguous=getattr(result, "outcome_ambiguous", False),
+        )
 
     async def _send_sms_via_env(self, to: str, body: str) -> ToolResult:
         """Last-resort fallback: send SMS using environment variables directly."""
@@ -387,6 +417,7 @@ class ExternalToolBus:
                     channel=Channel.SMS,
                     provider="twilio_sms",
                     error=f"Twilio API error {resp.status_code}: {resp_data.get('message', 'Unknown')}",
+                    outcome_ambiguous=resp.status_code >= 500,
                 )
 
     # ── Email ───────────────────────────────────────────────────
@@ -439,7 +470,7 @@ class ExternalToolBus:
             return rate_limited
 
         # Provider check
-        if not self.is_channel_configured(Channel.EMAIL):
+        if not self.is_channel_configured(Channel.EMAIL) and not self._db:
             cfg = self._providers[Channel.EMAIL]
             self._record_failure(integration_name)
             return ToolResult(
@@ -462,23 +493,49 @@ class ExternalToolBus:
                 return result
         except Exception as exc:
             logger.warning("email_provider_failed: %s", str(exc)[:200])
+            self._record_failure(integration_name)
+            ambiguous = self._is_transient_error(exc)
+            return ToolResult(
+                success=False,
+                channel=Channel.EMAIL,
+                provider="brevo",
+                error=(
+                    "Email outcome is unknown; check provider delivery status before retrying."
+                    if ambiguous else f"Email provider operation failed: {str(exc)[:200]}"
+                ),
+                outcome_ambiguous=ambiguous,
+            )
 
         # Last-resort fallback: env-var-based direct Brevo call
+        if not self.is_channel_configured(Channel.EMAIL):
+            cfg = self._providers[Channel.EMAIL]
+            self._record_failure(integration_name)
+            return ToolResult(
+                success=False,
+                channel=Channel.EMAIL,
+                provider="brevo",
+                error=f"Email not configured. Missing: {', '.join(cfg.missing_env_vars)}",
+            )
         try:
             result = await self._retry_call(
                 lambda: self._send_email_via_env(
                     recipients, subject, body, html_body, cc, bcc,
                 ),
-                integration_name, company_id,
+                integration_name, company_id, retry_safe=False,
             )
             return result
         except Exception as exc:
             logger.error("email_send_failed: %s", str(exc)[:200])
+            ambiguous = self._is_transient_error(exc)
             return ToolResult(
                 success=False,
                 channel=Channel.EMAIL,
                 provider="brevo",
-                error=f"Email send failed: {str(exc)[:200]}",
+                error=(
+                    "Email outcome is unknown; check provider delivery status before retrying."
+                    if ambiguous else f"Email send failed: {str(exc)[:200]}"
+                ),
+                outcome_ambiguous=ambiguous,
             )
 
     async def _send_email_via_provider(
@@ -501,12 +558,16 @@ class ExternalToolBus:
             provider = await ProviderFactory.create_from_config(
                 db=self._db, company_id=company_id, category="email", provider_type="brevo",
             )
-            result = await provider.send_email(
-                to=", ".join(recipients),
-                subject=subject,
-                body=html_body or body,
-            )
-            if result.success:
+        except (KeyError, ValueError):
+            # No DB config found — fall through to env-var path.
+            return None
+
+        result = await provider.send_email(
+            to=", ".join(recipients),
+            subject=subject,
+            body=html_body or body,
+        )
+        if result.success:
                 return ToolResult(
                     success=True,
                     channel=Channel.EMAIL,
@@ -514,14 +575,13 @@ class ExternalToolBus:
                     message_id=(result.data or {}).get("messageId", ""),
                     data=result.data or {},
                 )
-            return ToolResult(
-                success=False,
-                channel=Channel.EMAIL,
-                provider="brevo",
-                error=result.message,
-            )
-        except (KeyError, ValueError):
-            return None
+        return ToolResult(
+            success=False,
+            channel=Channel.EMAIL,
+            provider="brevo",
+            error=result.message,
+            outcome_ambiguous=getattr(result, "outcome_ambiguous", False),
+        )
 
     async def _send_email_via_env(
         self,
@@ -584,6 +644,7 @@ class ExternalToolBus:
                     channel=Channel.EMAIL,
                     provider="brevo",
                     error=f"Brevo API error {resp.status_code}: {resp.text[:200]}",
+                    outcome_ambiguous=resp.status_code >= 500,
                 )
 
     # ── Voice ───────────────────────────────────────────────────
@@ -642,21 +703,38 @@ class ExternalToolBus:
                 return result
         except Exception as exc:
             logger.warning("voice_provider_failed: %s", str(exc)[:200])
+            self._record_failure(integration_name)
+            ambiguous = self._is_transient_error(exc)
+            return ToolResult(
+                success=False,
+                channel=Channel.VOICE,
+                provider="twilio_voice",
+                error=(
+                    "Voice call outcome is unknown; check provider call status before retrying."
+                    if ambiguous else f"Voice provider operation failed: {str(exc)[:200]}"
+                ),
+                outcome_ambiguous=ambiguous,
+            )
 
         # Last-resort fallback: env-var-based direct Twilio call
         try:
             result = await self._retry_call(
                 lambda: self._make_call_via_env(to, message, variant),
-                integration_name, company_id,
+                integration_name, company_id, retry_safe=False,
             )
             return result
         except Exception as exc:
             logger.error("voice_call_failed: to=%s err=%s", to, str(exc)[:200])
+            ambiguous = self._is_transient_error(exc)
             return ToolResult(
                 success=False,
                 channel=Channel.VOICE,
                 provider="twilio_voice",
-                error=f"Voice call failed: {str(exc)[:200]}",
+                error=(
+                    "Voice call outcome is unknown; check provider call status before retrying."
+                    if ambiguous else f"Voice call failed: {str(exc)[:200]}"
+                ),
+                outcome_ambiguous=ambiguous,
             )
 
     async def _make_call_via_provider(
@@ -736,6 +814,7 @@ class ExternalToolBus:
                     channel=Channel.VOICE,
                     provider="twilio_voice",
                     error=f"Twilio call error {resp.status_code}: {resp_data.get('message', 'Unknown')}",
+                    outcome_ambiguous=resp.status_code >= 500,
                 )
 
     # ── Chat ────────────────────────────────────────────────────
@@ -920,6 +999,7 @@ class ExternalToolBus:
                         "status_code": resp.status_code,
                         "url": url,
                     },
+                    outcome_ambiguous=resp.status_code >= 500,
                 )
         except Exception as exc:
             self._record_failure(integration_name)
@@ -928,6 +1008,7 @@ class ExternalToolBus:
                 channel=Channel.WEBHOOK,
                 provider="http_webhook",
                 error=f"Webhook failed: {str(exc)[:200]}",
+                outcome_ambiguous=self._is_transient_error(exc),
             )
 
     # ── Convenience: Send Notification ──────────────────────────
@@ -1067,11 +1148,14 @@ class ExternalToolBus:
         integration_name: str,
         company_id: str,
         max_retries: int = 3,
+        retry_safe: bool = False,
     ) -> Any:
-        """Retry an external call with exponential backoff for transient errors.
+        """Retry only operations explicitly declared safe to replay.
 
-        Only retries on transient errors (429, timeouts, connection errors).
-        Non-transient errors are raised immediately.
+        A timeout from a write may mean the provider accepted the request but
+        PARWA never received the response. Mutating calls therefore default to
+        one attempt; callers must opt in only when the operation is read-only
+        or the provider guarantees idempotency for the supplied request key.
         """
         for attempt in range(max_retries + 1):
             try:
@@ -1080,7 +1164,7 @@ class ExternalToolBus:
                 return result
             except Exception as exc:
                 is_transient = self._is_transient_error(exc)
-                if not is_transient or attempt == max_retries:
+                if not retry_safe or not is_transient or attempt == max_retries:
                     self._record_failure(integration_name)
                     raise
                 backoff = min(2 ** attempt, 8)  # 1s, 2s, 4s max
