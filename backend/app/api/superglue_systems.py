@@ -22,7 +22,6 @@ BC-001: All operations scoped to authenticated user's company_id (tenant isolati
 
 import asyncio
 import json
-import hashlib
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -1326,16 +1325,12 @@ async def _discover_db_schema_for_connection(
         from app.core.schema_metadata import schema_fingerprint
 
         fingerprint = schema_fingerprint(safe_schema)
-        previous_schema = _sanitize_schema_metadata(db_conn.schema_analysis or {})
-        previous_hash = (
-            db_conn.schema_analysis and
-            json.loads(db_conn.schema_analysis).get("schema_hash")
-            if isinstance(db_conn.schema_analysis, str) else None
-        )
-        previous_version = (
-            json.loads(db_conn.schema_analysis).get("schema_version", 0)
-            if isinstance(db_conn.schema_analysis, str) else 0
-        )
+        try:
+            previous_schema = json.loads(db_conn.schema_analysis or "{}")
+        except (TypeError, ValueError):
+            previous_schema = {}
+        previous_hash = previous_schema.get("schema_hash")
+        previous_version = previous_schema.get("schema_version", 0)
         changed = bool(previous_hash and previous_hash != fingerprint)
         safe_schema["schema_hash"] = fingerprint
         safe_schema["schema_version"] = (int(previous_version or 0) + 1) if changed else max(int(previous_version or 0), 1)

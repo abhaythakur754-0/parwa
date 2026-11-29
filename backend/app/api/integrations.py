@@ -14,6 +14,7 @@ BC-001: All operations scoped to authenticated user's company_id.
 """
 
 import uuid
+import json
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -568,7 +569,7 @@ def api_integration_health(
     result["database_connections"] = []
     for db_connection in db_connections:
         try:
-            schema = __import__("json").loads(db_connection.schema_analysis or "{}")
+            schema = json.loads(db_connection.schema_analysis or "{}")
         except (TypeError, ValueError):
             schema = {}
         result["database_connections"].append({
