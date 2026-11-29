@@ -408,6 +408,19 @@ class CustomConnectorService:
         """Test a connector through the shared pinned, size-limited HTTPS policy."""
         headers = self._build_auth_headers(auth_type, auth_config)
         try:
+            base_parts = urlsplit(validate_public_https_url(base_url, allowed_ports=(443,)))
+            test_parts = urlsplit(validate_public_https_url(test_url, allowed_ports=(443,)))
+            same_host = (
+                (base_parts.hostname or "").rstrip(".").lower()
+                == (test_parts.hostname or "").rstrip(".").lower()
+                and (base_parts.port or 443) == (test_parts.port or 443)
+            )
+            if not same_host or test_parts.query or test_parts.fragment:
+                return {
+                    "success": False,
+                    "message": "Test endpoint must use the connector's public HTTPS host without query parameters",
+                }
+
             status, _response_headers, _response_body = request_public_https_url(
                 "GET",
                 test_url,
