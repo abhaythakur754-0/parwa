@@ -202,7 +202,7 @@ class CustomConnectorService:
         for connector in connectors:
             integration = (
                 self.db.query(Integration)
-                .filter(Integration.id == connector.integration_id)
+                .filter(Integration.id == connector.integration_id, Integration.company_id == company_id)
                 .first()
             )
             if not integration:
@@ -229,7 +229,7 @@ class CustomConnectorService:
 
         integration = (
             self.db.query(Integration)
-            .filter(Integration.id == connector.integration_id)
+            .filter(Integration.id == connector.integration_id, Integration.company_id == company_id)
             .first()
         )
         if not integration:
@@ -262,7 +262,7 @@ class CustomConnectorService:
 
         integration = (
             self.db.query(Integration)
-            .filter(Integration.id == connector.integration_id)
+            .filter(Integration.id == connector.integration_id, Integration.company_id == company_id)
             .first()
         )
         if not integration:
@@ -330,7 +330,7 @@ class CustomConnectorService:
         # Delete integration (cascades to RESTConnector via FK)
         integration = (
             self.db.query(Integration)
-            .filter(Integration.id == connector.integration_id)
+            .filter(Integration.id == connector.integration_id, Integration.company_id == company_id)
             .first()
         )
         if integration:
@@ -363,7 +363,7 @@ class CustomConnectorService:
 
         integration = (
             self.db.query(Integration)
-            .filter(Integration.id == connector.integration_id)
+            .filter(Integration.id == connector.integration_id, Integration.company_id == company_id)
             .first()
         )
         if not integration:
