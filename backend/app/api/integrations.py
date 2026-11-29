@@ -560,11 +560,13 @@ def api_integration_health(
         health_entry["authentication_state"] = authentication_state
         health_entry["last_test_success"] = test_success
         health_entry["capabilities"] = {
-            "read": (
+            "connection": (
                 "verified_at_last_test" if test_success is True
                 else "failed_at_last_test" if test_success is False
                 else "not_probed"
             ),
+            # Credential/connectivity tests are not proof of a specific read or write operation.
+            "read": "not_probed",
             "write": "not_probed",
         }
         breaker = health_entry["circuit_breaker"]
