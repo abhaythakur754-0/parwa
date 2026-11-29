@@ -1,7 +1,7 @@
-"""Validation for user-configured outbound webhook destinations.
+"""SSRF-safe outbound HTTPS for user-configured integration destinations.
 
-These URLs are fetched by the Parwa server, so they must not target local,
-private, link-local, reserved, or cloud metadata addresses.
+Destinations are DNS-checked and connections are pinned to the checked IP.
+Redirects and ambient proxy settings are deliberately not followed.
 """
 import http.client
 import ipaddress
@@ -17,12 +17,17 @@ _BLOCKED_HOSTS = {
 }
 
 
-def _resolve_public_destination(value: str):
+def _resolve_public_destination(value: str, allowed_ports=None):
     """Parse a public HTTPS destination and return its vetted IP addresses."""
     if not isinstance(value, str) or not value.strip():
-        raise ValueError("Webhook URL is required")
+        raise ValueError("HTTPS URL is required")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value) or "\\" in value:
+        raise ValueError("HTTPS URL contains invalid characters")
 
-    parsed = urlsplit(value.strip())
+    try:
+        parsed = urlsplit(value.strip())
+    except ValueError as exc:
+        raise ValueError("HTTPS URL is malformed") from exc
     if parsed.scheme.lower() != "https":
         raise ValueError("Webhook URL must use HTTPS")
     if not parsed.hostname or parsed.username or parsed.password:
@@ -42,7 +47,9 @@ def _resolve_public_destination(value: str):
         if not 1 <= port <= 65535:
             raise ValueError("Webhook URL has an invalid port")
     except ValueError as exc:
-        raise ValueError("Webhook URL has an invalid port") from exc
+        raise ValueError("HTTPS URL has an invalid port") from exc
+    if allowed_ports is not None and port not in set(allowed_ports):
+        raise ValueError("HTTPS URL port is not allowed")
 
     try:
         try:
@@ -65,9 +72,9 @@ def _resolve_public_destination(value: str):
     return parsed, host, port, addresses
 
 
-def validate_public_https_url(value: str) -> str:
+def validate_public_https_url(value: str, allowed_ports=None) -> str:
     """Return a normalized public HTTPS URL or raise ValueError."""
-    parsed, _host, _port, _addresses = _resolve_public_destination(value)
+    parsed, _host, _port, _addresses = _resolve_public_destination(value, allowed_ports)
     return parsed.geturl()
 
 
@@ -100,20 +107,29 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
             raise
 
 
-def post_public_https_url(
+def request_public_https_url(
+    method: str,
     value: str,
-    payload: str,
-    headers: dict[str, str],
+    headers: dict[str, str] | None = None,
+    payload: str | bytes | None = None,
     timeout: float = 10.0,
-) -> tuple[int, str]:
-    """POST to a validated HTTPS URL while pinning the DNS result.
+    max_response_bytes: int = 1_048_576,
+    allowed_ports=(443,),
+) -> tuple[int, dict[str, str], str]:
+    """Make one pinned HTTPS request to a public destination.
 
-    DNS is resolved and checked once per delivery, and the socket connects to
-    that exact vetted IP. TLS SNI and certificate verification still use the
-    original hostname. Redirects and ambient proxy environment variables are
-    not involved.
+    DNS answers are checked immediately before connecting and each socket
+    connects to the exact checked IP. TLS verification still uses the original
+    hostname. Redirects, proxy environment variables and unsafe ports are not
+    followed. Response bodies are bounded before being returned.
     """
-    parsed, host, port, addresses = _resolve_public_destination(value)
+    method = method.upper()
+    if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}:
+        raise ValueError("HTTP method is not allowed")
+    if max_response_bytes < 1:
+        raise ValueError("Response limit must be positive")
+
+    parsed, host, port, addresses = _resolve_public_destination(value, allowed_ports)
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
@@ -122,10 +138,19 @@ def post_public_https_url(
     if port != 443:
         host_header = f"{host_header}:{port}"
 
-    request_headers = dict(headers)
+    blocked_headers = {
+        "host", "connection", "proxy-connection", "proxy-authorization",
+        "content-length", "transfer-encoding", "upgrade",
+    }
+    request_headers = {
+        name: value for name, value in (headers or {}).items()
+        if name.lower() not in blocked_headers
+    }
     request_headers["Host"] = host_header
     request_headers["Connection"] = "close"
+    request_headers["Accept-Encoding"] = "identity"
 
+    body = payload.encode("utf-8") if isinstance(payload, str) else payload
     last_error = None
     for address in addresses:
         connection = _PinnedHTTPSConnection(
@@ -135,18 +160,44 @@ def post_public_https_url(
             timeout=timeout,
         )
         try:
-            connection.request(
-                "POST",
-                path,
-                body=payload.encode("utf-8"),
-                headers=request_headers,
-            )
+            connection.request(method, path, body=body, headers=request_headers)
             response = connection.getresponse()
-            response_body = response.read(65536).decode("utf-8", errors="replace")
-            return response.status, response_body
+            response_body = response.read(max_response_bytes + 1)
+            if len(response_body) > max_response_bytes:
+                raise ValueError("HTTPS response exceeded the configured size limit")
+            response_headers = (
+                {name.lower(): value for name, value in response.getheaders()}
+                if hasattr(response, "getheaders") else {}
+            )
+            return (
+                response.status,
+                response_headers,
+                response_body.decode("utf-8", errors="replace"),
+            )
+        except ValueError:
+            raise
         except Exception as exc:
             last_error = exc
         finally:
             connection.close()
 
-    raise RuntimeError("Webhook destination connection failed") from last_error
+    raise RuntimeError("HTTPS destination connection failed") from last_error
+
+
+def post_public_https_url(
+    value: str,
+    payload: str,
+    headers: dict[str, str],
+    timeout: float = 10.0,
+) -> tuple[int, str]:
+    """POST to a public HTTPS URL using the existing webhook interface."""
+    status, _response_headers, response_body = request_public_https_url(
+        "POST",
+        value,
+        headers=headers,
+        payload=payload,
+        timeout=timeout,
+        max_response_bytes=65536,
+        allowed_ports=None,
+    )
+    return status, response_body
