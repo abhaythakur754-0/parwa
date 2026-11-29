@@ -253,22 +253,26 @@ class IntegrationService:
         config = self._load_credentials(integration) or {}
         result = self._test_credentials(integration.integration_type, config)
 
-        # Update status on the integration record
-        new_status = STATUS_ACTIVE if result.get("success") else STATUS_ERROR
+        # Record only the explicit probe as test evidence; ordinary updates are not tests.
+        tested_at = datetime.now(timezone.utc)
+        success = bool(result.get("success"))
+        message = result.get("message", "Test not performed")
+        new_status = STATUS_ACTIVE if success else STATUS_ERROR
         integration.status = new_status
-        integration.error_message = None if result.get("success") else result.get("message")
-        integration.updated_at = datetime.now(timezone.utc)
+        integration.error_message = None if success else message
+        self.record_test_result(integration, success, message, tested_at)
+        integration.updated_at = tested_at
         self.db.flush()
 
         logger.info("integration_tested id=%s company=%s success=%s",
-                     integration_id, company_id, result.get("success"))
+                     integration_id, company_id, success)
 
         return {
             "integration_id": integration_id,
-            "success": result.get("success", False),
-            "message": result.get("message", "Test not performed"),
+            "success": success,
+            "message": message,
             "status": new_status,
-            "tested_at": datetime.now(timezone.utc).isoformat(),
+            "tested_at": tested_at.isoformat(),
         }
 
     def update_integration(
@@ -569,6 +573,7 @@ class IntegrationService:
         """Convert Integration ORM object to dict."""
         config = self._load_credentials(integration) or {}
         settings = self._parse_json(integration.settings) or {}
+        health_check = settings.get("health_check") or {}
 
         if mask_credentials and config:
             config = _mask_config(config)
@@ -581,8 +586,9 @@ class IntegrationService:
             "status": integration.status,
             "config": config,
             "settings": settings,
-            "last_test_at": integration.updated_at.isoformat() if integration.updated_at else None,
-            "last_test_result": integration.error_message,
+            "last_test_at": health_check.get("tested_at"),
+            "last_test_result": health_check.get("message"),
+            "last_test_success": health_check.get("success"),
             "last_sync": integration.last_sync.isoformat() if integration.last_sync else None,
             "error_message": integration.error_message,
             "created_at": integration.created_at.isoformat() if integration.created_at else None,
@@ -590,14 +596,10 @@ class IntegrationService:
         }
 
     @staticmethod
-    def _parse_json(text_field: Optional[str]) -> Optional[Dict[str, Any]]:
-        """Parse legacy JSON or decrypt Fernet-encrypted integration credentials.
-
-        Older IntegrationService rows store JSON directly. Superglue-created
-        rows store the serialized credentials encrypted with token_encryption.
-        Support both formats so all internal integration consumers use the
-        same tenant-scoped credential lookup.
-        """
+    def _parse_json(text_field: Any) -> Optional[Dict[str, Any]]:
+        """Parse legacy JSON, dict settings, or Fernet-encrypted integration credentials."""
+        if isinstance(text_field, dict):
+            return text_field
         if not text_field:
             return None
         try:
@@ -605,16 +607,31 @@ class IntegrationService:
             return value if isinstance(value, dict) else None
         except (json.JSONDecodeError, TypeError):
             pass
-
         try:
             from shared.utils.token_encryption import decrypt_token
-
             decrypted = decrypt_token(text_field)
             value = json.loads(decrypted) if decrypted else None
             return value if isinstance(value, dict) else None
         except Exception:
             logger.warning("integration_credentials_decrypt_failed")
             return None
+
+    @staticmethod
+    def record_test_result(
+        integration: Integration,
+        success: bool,
+        message: str,
+        tested_at: Optional[datetime | str] = None,
+    ) -> None:
+        """Persist the timestamp and outcome of an actual authenticated health check."""
+        timestamp = tested_at.isoformat() if isinstance(tested_at, datetime) else tested_at
+        settings = IntegrationService._parse_json(integration.settings) or {}
+        settings["health_check"] = {
+            "tested_at": timestamp or datetime.now(timezone.utc).isoformat(),
+            "success": bool(success),
+            "message": str(message or "")[:500],
+        }
+        integration.settings = json.dumps(settings)
 
 
 # ── Module-level Helper Functions ───────────────────────────────────

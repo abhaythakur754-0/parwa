@@ -980,6 +980,8 @@ async def test_system(
             tested_at=datetime.now(timezone.utc).isoformat(),
             message="Integration is not connected for this tenant",
         )
+    from app.services.integration_service import IntegrationService
+    tested_at = datetime.now(timezone.utc).isoformat()
     is_shared = system_id in {item["id"] for item in POPULAR_SYSTEMS if item["id"] != "custom"}
 
     # 1. Get the shared provider definition or tenant-namespaced custom system.
@@ -988,11 +990,16 @@ async def test_system(
         tenant_id=tenant_id,
     )
     if not sg_result.get("success"):
+        message = f"System not found in Superglue: {sg_result.get('error', 'unknown')}"
+        integration.status = "error"
+        integration.error_message = message[:500]
+        IntegrationService.record_test_result(integration, False, message, tested_at)
+        db.commit()
         return TestResponse(
             system_id=system_id,
             works=False,
-            tested_at=datetime.now(timezone.utc).isoformat(),
-            message=f"System not found in Superglue: {sg_result.get('error', 'unknown')}",
+            tested_at=tested_at,
+            message=message,
         )
 
     data = sg_result.get("data", {})
@@ -1004,9 +1011,15 @@ async def test_system(
             tenant_id=tenant_id,
         )
         works = oauth_status.get("success") is True and oauth_status.get("connected") is True
+        message = (
+            "OAuth account authorized and securely connected"
+            if works else oauth_status.get("error") or "Complete provider authorization to verify this integration"
+        )
         if integration:
             integration.status = "verified" if works else "pending_oauth"
-            integration.error_message = None if works else oauth_status.get("error")
+            integration.error_message = None if works else message[:500]
+            IntegrationService.record_test_result(integration, works, message, tested_at)
+            integration.updated_at = datetime.now(timezone.utc)
         if works:
             mcp_connection = db.query(MCPConnection).filter(
                 MCPConnection.company_id == tenant_id,
@@ -1019,21 +1032,15 @@ async def test_system(
             system_id=system_id,
             works=works,
             status_code=200 if works else None,
-            tested_at=datetime.now(timezone.utc).isoformat(),
-            message=(
-                "OAuth account authorized and securely connected"
-                if works else oauth_status.get("error") or "Complete provider authorization to verify this integration"
-            ),
+            tested_at=tested_at,
+            message=message,
         )
 
     # Prefer the locally encrypted credentials; Superglue may redact secrets
     # when returning a system object.
-    from app.services.integration_service import IntegrationService
     credentials = IntegrationService._parse_json(
         integration.credentials_encrypted if integration else None
     ) or {}
-
-    tested_at = datetime.now(timezone.utc).isoformat()
 
     # ── DATABASE TEST: require real schema discovery ──
     if system_id in DATABASE_SYSTEM_IDS:
@@ -1043,11 +1050,16 @@ async def test_system(
         ).first() if integration else None
 
         if not db_conn:
+            message = "Database connection record not found for this tenant"
+            integration.status = "error"
+            integration.error_message = message
+            IntegrationService.record_test_result(integration, False, message, tested_at)
+            db.commit()
             return TestResponse(
                 system_id=system_id,
                 works=False,
                 tested_at=tested_at,
-                message="Database connection record not found for this tenant",
+                message=message,
             )
 
         discovery = await _discover_db_schema_for_connection(
@@ -1055,15 +1067,21 @@ async def test_system(
         )
         schema = discovery.get("schema") or {}
         works = bool(discovery.get("success"))
+        message = (
+            "Database reachable; schema discovery completed"
+            if works else f"Database schema discovery failed: {discovery.get('error', 'unknown error')}"
+        )
+        integration.status = "verified" if works else "error"
+        integration.error_message = None if works else message[:500]
+        IntegrationService.record_test_result(integration, works, message, tested_at)
+        integration.updated_at = datetime.now(timezone.utc)
+        db.commit()
         return TestResponse(
             system_id=system_id,
             works=works,
             status_code=200 if works else None,
             tested_at=tested_at,
-            message=(
-                f"Database reachable; discovered {len(schema.get('tables', []))} tables"
-                if works else f"Database schema discovery failed: {discovery.get('error', 'unknown error')}"
-            ),
+            message=message,
             sample_data={"db_type": db_conn.db_type, "schema_ready": works},
         )
 
@@ -1119,8 +1137,11 @@ async def test_system(
         works = bool(test_result.get("success"))
         if integration:
             integration.last_sync = datetime.now(timezone.utc)
+            message = str(test_result.get("message", "Provider test failed"))
             integration.status = "verified" if works else "error"
-            integration.error_message = None if works else str(test_result.get("message", "Provider test failed"))[:500]
+            integration.error_message = None if works else message[:500]
+            IntegrationService.record_test_result(integration, works, message, tested_at)
+            integration.updated_at = datetime.now(timezone.utc)
             db.commit()
             if system_id in CRM_SYSTEM_IDS or (integration.settings or {}).get("is_crm"):
                 _set_mcp_connection_status(db, integration, system_id, "connected" if works else "error")
@@ -1137,7 +1158,13 @@ async def test_system(
     if system_id == "zoho":
         token = credentials.get("access_token") or credentials.get("api_key")
         if not token:
-            return TestResponse(system_id=system_id, works=False, tested_at=tested_at, message="Zoho access token is missing")
+            message = "Zoho access token is missing"
+            integration.status = "error"
+            integration.error_message = message
+            IntegrationService.record_test_result(integration, False, message, tested_at)
+            integration.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            return TestResponse(system_id=system_id, works=False, tested_at=tested_at, message=message)
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.get(
@@ -1147,16 +1174,25 @@ async def test_system(
             works = resp.status_code == 200
             if integration:
                 integration.status = "verified" if works else "error"
-                integration.error_message = None if works else f"Zoho returned HTTP {resp.status_code}"
+                message = "Connected to Zoho CRM" if works else f"Zoho authentication failed (HTTP {resp.status_code})"
+                integration.error_message = None if works else message
+                IntegrationService.record_test_result(integration, works, message, tested_at)
+                integration.updated_at = datetime.now(timezone.utc)
                 db.commit()
                 _set_mcp_connection_status(db, integration, system_id, "connected" if works else "error")
             return TestResponse(
                 system_id=system_id, works=works, status_code=resp.status_code,
                 tested_at=tested_at,
-                message="Connected to Zoho CRM" if works else f"Zoho authentication failed (HTTP {resp.status_code})",
+                message=message,
             )
         except Exception as exc:
-            return TestResponse(system_id=system_id, works=False, tested_at=tested_at, message=f"Zoho test failed: {str(exc)[:150]}")
+            message = f"Zoho test failed: {str(exc)[:150]}"
+            integration.status = "error"
+            integration.error_message = message[:500]
+            IntegrationService.record_test_result(integration, False, message, tested_at)
+            integration.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            return TestResponse(system_id=system_id, works=False, tested_at=tested_at, message=message)
 
     # Unknown/custom providers must not be marked verified by a root URL
     # returning HTTP 200. Require a provider-specific health-check definition
@@ -1166,8 +1202,11 @@ async def test_system(
         Integration.integration_type == system_id,
     ).first()
     if integration:
+        message = "No provider-specific authenticated health check is configured"
         integration.status = "error"
-        integration.error_message = "No provider-specific authenticated health check is configured"
+        integration.error_message = message
+        IntegrationService.record_test_result(integration, False, message, tested_at)
+        integration.updated_at = datetime.now(timezone.utc)
         db.commit()
         if system_id in CRM_SYSTEM_IDS or (integration.settings or {}).get("is_crm"):
             _set_mcp_connection_status(db, integration, system_id, "error")

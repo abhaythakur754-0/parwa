@@ -129,7 +129,11 @@ def test_business_data_map_groups_entities_without_assigning_source_of_truth():
             "tables": [
                 {"name": "customers", "columns": [{"name": "id", "type": "uuid"}]},
                 {"name": "orders", "columns": [{"name": "total", "type": "numeric"}]},
-                {"name": "private_table", "columns": [{"name": "email", "type": "text"}]},
+                {
+                    "name": "private_table",
+                    "columns": [{"name": "email", "type": "text"}],
+                    "sample_rows": [{"email": "private@example.com"}],
+                },
             ],
         },
     }])
@@ -138,4 +142,64 @@ def test_business_data_map_groups_entities_without_assigning_source_of_truth():
     assert result["entities"]["customers"]["source_of_truth"] is None
     assert result["entities"]["customers"]["source_of_truth_status"] == "unassigned"
     assert result["unmapped_objects"][0]["object_name"] == "private_table"
-    assert "email" not in str(result)
+    serialized = str(result)
+    # Field names are structural schema metadata; actual sample values are private.
+    assert "email" in serialized
+    assert "private@example.com" not in serialized
+
+
+
+def test_business_data_map_includes_nested_schema_objects_keys_and_relationships():
+    from app.core.schema_metadata import build_business_data_map
+
+    result = build_business_data_map([{
+        "id": "db-2",
+        "name": "Warehouse",
+        "integration_type": "postgresql",
+        "schema_analysis": {
+            "schema_version": 3,
+            "schema_hash": "safe-hash",
+            "schemas": [{
+                "name": "public",
+                "tables": [
+                    {
+                        "name": "customers",
+                        "columns": [
+                            {"name": "id", "type": "uuid", "primary_key": True},
+                            {"name": "account_id", "type": "uuid", "foreign_key": True},
+                        ],
+                    },
+                    {"name": "orders", "columns": [{"name": "customer_id", "type": "uuid"}]},
+                ],
+                "relationships": [{
+                    "source_table": "orders",
+                    "source_column": "customer_id",
+                    "target_table": "customers",
+                    "target_column": "id",
+                    "type": "many-to-one",
+                    "sample_value": "must-not-appear",
+                }],
+            }],
+        },
+    }])
+
+    customer = result["entities"]["customers"]["sources"][0]
+    assert customer["schema_name"] == "public"
+    assert customer["schema_version"] == 3
+    assert customer["identifiers"] == {
+        "primary_keys": ["id"],
+        "foreign_keys": ["account_id"],
+    }
+    assert result["entities"]["orders"]["sources"][0]["schema_name"] == "public"
+    assert result["relationships"] == [{
+        "connection_id": "db-2",
+        "connection_name": "Warehouse",
+        "integration_type": "postgresql",
+        "schema_name": "public",
+        "source_table": "orders",
+        "source_column": "customer_id",
+        "target_table": "customers",
+        "target_column": "id",
+        "type": "many-to-one",
+    }]
+    assert "must-not-appear" not in str(result)

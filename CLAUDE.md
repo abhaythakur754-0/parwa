@@ -60,19 +60,18 @@ For multi-step tasks, state a brief plan:
 
 Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
 
-## 5. Read the Source Before Coding
+## 5. Use Graphify Before Coding
 
-**Understand the implementation by reading the actual code and tracing its execution.**
+**Understand the codebase before you change it.**
 
-Before changing code:
-- Read the relevant modules in full, not just filenames, summaries, or diagrams.
-- Trace the real flow through callers, callees, routes, services, models, schemas, utilities, configuration and database operations as applicable.
-- Inspect related tests and identify which behaviors use mocks versus real services.
-- Search for all callers and side effects of code being changed.
-- Expand the inspection to connected modules until the affected execution path is understood.
-- Make the smallest change that fits the existing architecture, then run the most relevant checks.
+Before writing or modifying any code in this project:
+- Run `graphify query "<what you need>" --graph graphify-out/graph.json` to understand how the code connects.
+- Run `graphify explain "<node>" --graph graphify-out/graph.json` to understand a specific module and its neighbors.
+- Run `graphify affected "<file>" --depth 3 --graph graphify-out/graph.json` to find what your change might break.
+- Never assume you know the structure — query the graph first. The codebase is large and interconnected.
+- If Graphify reveals dependencies or connections you didn't expect, stop and adjust your plan.
 
-Never claim a module or flow is understood from a diagram or dependency map alone.
+**Why:** This project has 68K+ nodes and 97K+ edges. Guessing how things connect leads to broken code. Graphify's graph already maps every function, class, and import — use it.
 
 ## 6. PARWA-Specific Rules
 

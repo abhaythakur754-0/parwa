@@ -135,3 +135,34 @@ def test_unverified_integration_does_not_trigger_escalation_auto_retry():
     backend_root = Path(__file__).resolve().parents[2]
     source = (backend_root / "app/api/integrations.py").read_text(encoding="utf-8")
     assert 'if integration.get("status") in {"active", "verified"}:' in source
+
+
+
+def test_health_check_timestamp_is_only_set_by_an_explicit_test():
+    import json
+    from datetime import datetime, timezone
+
+    row = SimpleNamespace(
+        id="integration-1",
+        company_id="tenant-1",
+        integration_type="hubspot",
+        name="HubSpot",
+        status="verified",
+        settings=json.dumps({"auth_type": "oauth"}),
+        credentials_encrypted=None,
+        last_sync=None,
+        error_message=None,
+        created_at=None,
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    service = IntegrationService(_DB(row))
+
+    assert service._to_dict(row)["last_test_at"] is None
+
+    tested_at = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    service.record_test_result(row, True, "Credentials accepted", tested_at)
+    result = service._to_dict(row)
+
+    assert result["last_test_at"] == tested_at.isoformat()
+    assert result["last_test_result"] == "Credentials accepted"
+    assert result["last_test_success"] is True

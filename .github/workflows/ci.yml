@@ -257,10 +257,10 @@ jobs:
         run: |
           # Hard failures: syntax errors, undefined names
           flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics \
-            --exclude=venv,.venv,__pycache__,dist,build,.git,node_modules,parwa_core
+            --exclude=venv,.venv,__pycache__,dist,build,graphify-out,.git,node_modules,parwa_core
           # Soft warnings: complexity + line length (reported, not fatal)
           flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics \
-            --exclude=venv,.venv,__pycache__,dist,build,.git,node_modules,parwa_core
+            --exclude=venv,.venv,__pycache__,dist,build,graphify-out,.git,node_modules,parwa_core
 
       - name: Run Unit Tests (no DB required — FAILS on real failures)
         env:

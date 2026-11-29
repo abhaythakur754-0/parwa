@@ -6,15 +6,16 @@ Day 4 adds structural schema freshness and a tenant-scoped Business Data Map usi
 ## Schema discovery
 - Superglue remains the discovery provider.
 - Existing allowlist sanitization remains the persistence boundary.
-- A SHA-256 fingerprint covers structural metadata (tables, collections, schemas, fields, types and relationships), excluding timestamps and summaries.
+- A SHA-256 fingerprint covers structural metadata (tables, collections, nested schemas, fields, types and relationships), excluding timestamps and free-form summaries.
+- Nested schema objects are retained and flattened into the map without copying descriptions, examples or row values.
 - schema_version starts at 1 and increments only when the structural fingerprint changes.
 - analyzed_at records the latest successful discovery; schema_changed_at records the latest structural change.
 
 ## Business Data Map
-GET /api/integrations/data-map groups recognized customer, ticket, order, payment and product objects by tenant database connection. Each entity's source_of_truth remains unassigned. Discovery shows where an object exists; it does not establish business authority. Unrecognized objects are returned under unmapped_objects.
+GET /api/integrations/data-map groups recognized customer, ticket, order, payment and product objects by tenant database connection. Sources include field types, primary/foreign-key identifiers and schema identity; discovered foreign-key relationships are returned as relationship records. Each entity's source_of_truth remains unassigned. Discovery shows where an object exists; it does not establish business authority or invent links between separate systems. Unrecognized objects are returned under unmapped_objects.
 
 ## Health evidence
-GET /api/integrations/health now reports database schema version/freshness and capability evidence. A successful schema discovery is labelled verified_at_discovery, not live proof of current read access. Writes are unsupported_read_only for read-only database connections and otherwise not_probed. Generic provider status is not treated as proof of read or write capability.
+GET /api/integrations/health reports integration authentication state, the timestamp and outcome of the last explicit credential test, circuit-breaker/rate-limit degradation, and database schema version and age. OAuth/401/expired-credential failures are surfaced as reauthorization_required. A successful schema discovery is labelled verified_at_discovery, not live proof of current read access. Writes are unsupported_read_only for read-only database connections and otherwise not_probed. No background probe or provider write is claimed.
 
 ## Privacy and tenancy
-Only DBConnection rows owned by the authenticated company are queried. The map contains object names and field names/types, never sample rows or field values. No new database table or migration is required.
+Only DBConnection rows owned by the authenticated company are queried. The map contains object names, field names/types, key flags and structural relationships, never sample rows, examples or field values. Health-test timestamps are stored in the existing integration settings JSON; no new database table or migration is required.

@@ -539,6 +539,50 @@ def api_integration_health(
         else:
             health_entry["rate_limit"] = {"is_limited": False}
 
+        test_success = integration.get("last_test_success")
+        test_message = str(integration.get("last_test_result") or integration.get("error_message") or "").lower()
+        auth_markers = (
+            "401", "unauthorized", "unauthorised", "expired token",
+            "token expired", "invalid token", "invalid credentials",
+            "authentication failed", "not authorized",
+        )
+        current_status = health_entry["status"]
+        if current_status in ("disconnect_pending", "revocation_failed", "disconnected"):
+            authentication_state = "disabled"
+        elif current_status == "pending_oauth" or any(marker in test_message for marker in auth_markers):
+            authentication_state = "reauthorization_required"
+        elif test_success is True:
+            authentication_state = "verified_at_last_test"
+        elif test_success is False:
+            authentication_state = "failed_at_last_test"
+        else:
+            authentication_state = "unknown"
+        health_entry["authentication_state"] = authentication_state
+        health_entry["last_test_success"] = test_success
+        health_entry["capabilities"] = {
+            "read": (
+                "verified_at_last_test" if test_success is True
+                else "failed_at_last_test" if test_success is False
+                else "not_probed"
+            ),
+            "write": "not_probed",
+        }
+        breaker = health_entry["circuit_breaker"]
+        breaker_state = breaker.get("state") if isinstance(breaker, dict) else None
+        limited = health_entry["rate_limit"].get("is_limited") is True
+        if (
+            current_status in ("error", "pending_oauth", "disconnect_pending", "revocation_failed")
+            or breaker_state == "open"
+            or limited
+        ):
+            health_entry["health_state"] = "degraded"
+        elif health_entry["connected"] and test_success is True:
+            health_entry["health_state"] = "healthy_at_last_test"
+        elif health_entry["connected"]:
+            health_entry["health_state"] = "connected_not_probed"
+        else:
+            health_entry["health_state"] = "unknown"
+
         # Disconnect status
         if disconnect_handler:
             health_entry["connected"] = (
@@ -572,6 +616,16 @@ def api_integration_health(
             schema = json.loads(db_connection.schema_analysis or "{}")
         except (TypeError, ValueError):
             schema = {}
+        analyzed_at = schema.get("analyzed_at")
+        schema_age_seconds = None
+        if isinstance(analyzed_at, str):
+            try:
+                analyzed_time = datetime.fromisoformat(analyzed_at.replace("Z", "+00:00"))
+                if analyzed_time.tzinfo is None:
+                    analyzed_time = analyzed_time.replace(tzinfo=timezone.utc)
+                schema_age_seconds = max(0, int((datetime.now(timezone.utc) - analyzed_time).total_seconds()))
+            except ValueError:
+                pass
         result["database_connections"].append({
             "id": db_connection.id,
             "name": db_connection.name,
@@ -579,8 +633,10 @@ def api_integration_health(
             "status": db_connection.status,
             "schema_version": schema.get("schema_version"),
             "schema_hash": schema.get("schema_hash"),
-            "schema_analyzed_at": schema.get("analyzed_at"),
+            "schema_analyzed_at": analyzed_at,
             "schema_changed_at": schema.get("schema_changed_at"),
+            "schema_age_seconds": schema_age_seconds,
+            "schema_freshness": "discovered" if analyzed_at else "not_discovered",
             "capabilities": {
                 "read": "verified_at_discovery" if db_connection.status == "verified" and schema else "not_verified",
                 "write": "unsupported_read_only" if db_connection.is_readonly else "not_probed",
