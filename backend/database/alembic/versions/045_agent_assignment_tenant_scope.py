@@ -32,6 +32,17 @@ POLICIES = {
 
 def upgrade() -> None:
     bind = op.get_bind()
+
+    # The default Alembic version table is VARCHAR(32), but this repository
+    # contains revision identifiers longer than 32 characters (including
+    # revisions 045, 047, and 048). Widen it before Alembic records this
+    # revision so this and subsequent migrations can be recorded safely.
+    if bind.dialect.name == "postgresql":
+        bind.execute(sa.text(
+            "ALTER TABLE alembic_version "
+            "ALTER COLUMN version_num TYPE VARCHAR(128)"
+        ))
+
     inspector = sa.inspect(bind)
     if not inspector.has_table(TABLE):
         raise RuntimeError(f"Expected {TABLE} table before applying tenant scope")
