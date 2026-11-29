@@ -528,19 +528,25 @@ class IntegrationService:
 
 
 def _mask_config(config: Dict[str, Any]) -> Dict[str, Any]:
-    """Mask sensitive fields in config for API responses."""
-    sensitive_keys = {
-        "api_key", "api_token", "token", "access_token", "secret",
-        "password", "refresh_token", "bot_token", "client_secret",
-        "consumer_secret", "private_api_key", "api_secret",
-    }
-    masked = {}
-    for key, value in config.items():
-        if any(s in key.lower() for s in sensitive_keys):
+    """Mask secret-like integration fields recursively before API responses."""
+    sensitive_keys = (
+        "api_key", "apikey", "api_token", "token", "access_key",
+        "secret", "password", "refresh_token", "bot_token", "client_secret",
+        "consumer_secret", "consumer_key", "private_key", "privatekey",
+        "private_api_key", "api_secret", "authorization", "credential",
+        "signature", "jwt",
+    )
+
+    def mask_value(key: str, value: Any) -> Any:
+        normalized_key = key.lower().replace("-", "_")
+        if any(part in normalized_key for part in sensitive_keys):
             if isinstance(value, str) and len(value) > 4:
-                masked[key] = value[:4] + "****"
-            else:
-                masked[key] = "****"
-        else:
-            masked[key] = value
-    return masked
+                return value[:4] + "****"
+            return "****"
+        if isinstance(value, dict):
+            return {nested_key: mask_value(nested_key, nested_value) for nested_key, nested_value in value.items()}
+        if isinstance(value, list):
+            return [mask_value("", item) for item in value]
+        return value
+
+    return {key: mask_value(key, value) for key, value in config.items()}
