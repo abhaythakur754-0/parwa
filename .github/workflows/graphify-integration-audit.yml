@@ -19,6 +19,13 @@ on:
       - 'backend/app/core/superglue_client.py'
       - 'backend/app/core/superglue_tenant_accounts.py'
       - 'backend/database/models/integration.py'
+      - 'backend/app/core/schema_metadata.py'
+      - 'backend/app/core/health_check.py'
+      - 'backend/app/api/health.py'
+      - 'backend/app/core/integration_catalog.py'
+      - 'backend/tests/unit/test_schema_metadata_privacy.py'
+      - 'backend/tests/unit/test_superglue_schema_discovery_contract.py'
+      - 'docs/PARWA_INTEGRATION_PLATFORM_DAY4.md'
       - 'docs/PARWA_INTEGRATION_PLATFORM_DAY1.md'
 
 permissions:
@@ -72,6 +79,33 @@ jobs:
             echo
             echo '=== Affected: openapi_importer_service.py ==='
             graphify affected "backend/app/services/openapi_importer_service.py" --depth 3 --graph graphify-out/graph.json
+            echo
+            echo '=== Day 4: schema discovery, sanitized metadata and business data map ==='
+            graphify query "tenant database schema discovery tables columns fields types relationships metadata persistence sanitization business data map source of truth identifiers" --budget 3500 --graph graphify-out/graph.json
+            echo
+            echo '=== Explain: schema discovery and persistence ==='
+            graphify explain "_discover_db_schema_for_connection" --graph graphify-out/graph.json
+            echo
+            echo '=== Explain: sanitize_schema_metadata ==='
+            graphify explain "sanitize_schema_metadata" --graph graphify-out/graph.json
+            echo
+            echo '=== Affected: schema_metadata.py ==='
+            graphify affected "backend/app/core/schema_metadata.py" --depth 3 --graph graphify-out/graph.json
+            echo
+            echo '=== Affected: superglue schema discovery ==='
+            graphify affected "backend/app/core/superglue_client.py" --depth 3 --graph graphify-out/graph.json
+            echo
+            echo '=== Day 4: tenant integration capability health and evidence ==='
+            graphify query "tenant integration health capability verification auth status required read write probes last success freshness degraded state" --budget 3500 --graph graphify-out/graph.json
+            echo
+            echo '=== Explain: api_integration_health ==='
+            graphify explain "api_integration_health" --graph graphify-out/graph.json
+            echo
+            echo '=== Affected: integrations health endpoint ==='
+            graphify affected "backend/app/api/integrations.py" --depth 3 --graph graphify-out/graph.json
+            echo
+            echo '=== Explain: DBConnection ==='
+            graphify explain "DBConnection" --graph graphify-out/graph.json
             echo
             echo '=== Query: tenant integration disconnect lifecycle and credential shutdown ==='
             graphify query "integration disconnect_pending revocation_failed credential lookup and hard delete lifecycle" --budget 3000 --graph graphify-out/graph.json
