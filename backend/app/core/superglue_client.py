@@ -1545,10 +1545,9 @@ async def analyze_db_schema(
             data = payload.get("data", payload) if isinstance(payload, dict) else {}
             if isinstance(data, dict) and isinstance(data.get("schema"), dict):
                 data = data["schema"]
-            has_objects = isinstance(data, dict) and any(
-                isinstance(data.get(key), list) and len(data[key]) > 0
-                for key in ("tables", "collections", "schemas")
-            )
+            from app.core.schema_metadata import has_discovered_schema_objects
+
+            has_objects = has_discovered_schema_objects(data)
             if has_objects and data.get("source") != "fallback":
                 return {"success": True, "schema": data}
             return {

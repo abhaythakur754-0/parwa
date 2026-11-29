@@ -670,6 +670,8 @@ def api_business_data_map(
                 "id": connection.id,
                 "name": connection.name,
                 "integration_type": connection.db_type,
+                "status": connection.status,
+                "is_readonly": connection.is_readonly,
                 "schema_analysis": connection.schema_analysis,
             }
             for connection in connections

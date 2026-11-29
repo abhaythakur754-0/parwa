@@ -430,9 +430,11 @@ async def create_system(
     data = result.get("data", {})
     response_metadata = dict(data.get("metadata") or req.metadata or {})
     if is_database:
+        from app.core.schema_metadata import count_schema_objects
+
         response_metadata["schema_discovery"] = {
             "status": "verified" if schema_discovery.get("success") else "pending",
-            "table_count": len((schema_discovery.get("schema") or {}).get("tables", [])),
+            "table_count": count_schema_objects(schema_discovery.get("schema") or {}, "tables"),
             "error": schema_discovery.get("error"),
         }
     return SystemResponse(
@@ -1353,33 +1355,31 @@ async def _discover_db_schema_for_connection(
         connection_config=config,
     )
     schema = result.get("schema")
-    has_discovered_objects = isinstance(schema, dict) and any(
-        isinstance(schema.get(key), list) and len(schema[key]) > 0
-        for key in ("tables", "collections", "schemas")
-    )
+    from app.core.schema_metadata import has_discovered_schema_objects, schema_fingerprint
+
+    has_discovered_objects = has_discovered_schema_objects(schema)
     if result.get("success") and has_discovered_objects and schema.get("source") != "fallback":
         # Store structural metadata only. Sample rows and values belong in
         # live Superglue tool results, not a long-lived schema cache.
         safe_schema = _sanitize_schema_metadata(schema)
-        from app.core.schema_metadata import schema_fingerprint
-
         fingerprint = schema_fingerprint(safe_schema)
         try:
             previous_schema = json.loads(db_conn.schema_analysis or "{}")
         except (TypeError, ValueError):
             previous_schema = {}
         previous_hash = previous_schema.get("schema_hash")
-        previous_version = previous_schema.get("schema_version", 0)
+        try:
+            previous_version = int(previous_schema.get("schema_version") or 0)
+        except (TypeError, ValueError):
+            previous_version = 0
         changed = bool(previous_hash and previous_hash != fingerprint)
         safe_schema["schema_hash"] = fingerprint
-        safe_schema["schema_version"] = (int(previous_version or 0) + 1) if changed else max(int(previous_version or 0), 1)
+        safe_schema["schema_version"] = previous_version + 1 if changed else max(previous_version, 1)
         safe_schema["analyzed_at"] = datetime.now(timezone.utc).isoformat()
         if changed or not previous_hash:
             safe_schema["schema_changed_at"] = safe_schema["analyzed_at"]
-        elif isinstance(db_conn.schema_analysis, str):
-            prior = json.loads(db_conn.schema_analysis)
-            if prior.get("schema_changed_at"):
-                safe_schema["schema_changed_at"] = prior["schema_changed_at"]
+        elif previous_schema.get("schema_changed_at"):
+            safe_schema["schema_changed_at"] = previous_schema["schema_changed_at"]
         db_conn.schema_analysis = json.dumps(safe_schema)
         db_conn.status = "verified"
         db_conn.updated_at = datetime.now(timezone.utc)

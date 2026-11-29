@@ -185,6 +185,9 @@ def test_business_data_map_includes_nested_schema_objects_keys_and_relationships
 
     customer = result["entities"]["customers"]["sources"][0]
     assert customer["schema_name"] == "public"
+    assert customer["connection_status"] == "unknown"
+    assert customer["read_access_evidence"] == "not_verified"
+    assert customer["write_access"] == "not_probed"
     assert customer["schema_version"] == 3
     assert customer["identifiers"] == {
         "primary_keys": ["id"],
@@ -203,3 +206,69 @@ def test_business_data_map_includes_nested_schema_objects_keys_and_relationships
         "type": "many-to-one",
     }]
     assert "must-not-appear" not in str(result)
+
+
+
+@pytest.mark.asyncio
+async def test_schema_discovery_rejects_schema_container_without_tables(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
+    monkeypatch.setattr(superglue_client, "_get_config", lambda: ("https://sg.test/sgapi", "test-token"))
+    monkeypatch.setattr(superglue_client, "_get_tenant_api_key", lambda tenant_id: "tenant-test-token")
+    monkeypatch.setattr(superglue_client, "_session_headers", lambda: {})
+    monkeypatch.setattr(
+        superglue_client.httpx,
+        "AsyncClient",
+        lambda **kwargs: _Client(
+            _Response(200, {"data": {"schemas": [{"name": "public", "tables": []}]}}),
+            captured,
+        ),
+    )
+
+    result = await superglue_client.analyze_db_schema(
+        db_connection_id="warehouse",
+        tenant_id="tenant-123",
+        db_type="snowflake",
+        connection_config={"account": "warehouse.test", "readonly": True},
+    )
+
+    assert result["success"] is False
+    assert result["schema"] is None
+
+
+def test_schema_object_helpers_count_nested_tables_and_reject_empty_schema_containers():
+    from app.core.schema_metadata import count_schema_objects, has_discovered_schema_objects
+
+    empty = {"schemas": [{"name": "public", "tables": []}]}
+    populated = {
+        "schemas": [{
+            "name": "public",
+            "tables": [{"name": "customers"}],
+        }],
+    }
+
+    assert has_discovered_schema_objects(empty) is False
+    assert count_schema_objects(empty, "tables") == 0
+    assert has_discovered_schema_objects(populated) is True
+    assert count_schema_objects(populated, "tables") == 1
+
+
+
+
+
+def test_business_data_map_reports_connection_access_evidence():
+    from app.core.schema_metadata import build_business_data_map
+
+    result = build_business_data_map([{
+        "id": "db-3",
+        "name": "Read-only store",
+        "integration_type": "postgresql",
+        "status": "verified",
+        "is_readonly": True,
+        "schema_analysis": {"tables": [{"name": "customers"}]},
+    }])
+
+    source = result["entities"]["customers"]["sources"][0]
+    assert source["connection_status"] == "verified"
+    assert source["read_access_evidence"] == "verified_at_discovery"
+    assert source["write_access"] == "unsupported_read_only"

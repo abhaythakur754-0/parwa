@@ -154,6 +154,32 @@ def _iter_schema_objects(schema: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str
     yield from visit(schema)
 
 
+def has_discovered_schema_objects(schema: Any) -> bool:
+    """Return true only when discovery contains at least one table or collection."""
+    if isinstance(schema, str):
+        try:
+            schema = json.loads(schema)
+        except (TypeError, ValueError):
+            return False
+    if not isinstance(schema, dict):
+        return False
+    return next(_iter_schema_objects(schema), None) is not None
+
+
+def count_schema_objects(schema: Any, object_type: str = "tables") -> int:
+    """Count discovered tables or collections, including nested schemas."""
+    if object_type not in ("tables", "collections"):
+        raise ValueError("object_type must be tables or collections")
+    if isinstance(schema, str):
+        try:
+            schema = json.loads(schema)
+        except (TypeError, ValueError):
+            return 0
+    if not isinstance(schema, dict):
+        return 0
+    return sum(1 for kind, _, _ in _iter_schema_objects(schema) if kind == object_type)
+
+
 def _entity_category(object_name: str) -> Optional[str]:
     normalized = re.sub(r"[^a-z0-9]+", "_", object_name.lower()).strip("_")
     short_name = normalized.rsplit(".", 1)[-1]
@@ -184,6 +210,11 @@ def build_business_data_map(connections: Iterable[Dict[str, Any]]) -> Dict[str, 
         if not schema:
             continue
 
+        connection_status = str(connection.get("status") or "unknown")
+        is_readonly = connection.get("is_readonly")
+        read_evidence = "verified_at_discovery" if connection_status == "verified" else "not_verified"
+        write_evidence = "unsupported_read_only" if is_readonly is True else "not_probed"
+
         for object_type, item, schema_name in _iter_schema_objects(schema):
             object_name = _safe_name(item.get("name"))
             fields, primary_keys, foreign_keys = [], [], []
@@ -206,6 +237,9 @@ def build_business_data_map(connections: Iterable[Dict[str, Any]]) -> Dict[str, 
                 "connection_id": str(connection.get("id") or ""),
                 "connection_name": str(connection.get("name") or "")[:255],
                 "integration_type": str(connection.get("integration_type") or "")[:100],
+                "connection_status": connection_status,
+                "read_access_evidence": read_evidence,
+                "write_access": write_evidence,
                 "object_type": object_type[:-1],
                 "object_name": object_name,
                 "schema_name": str(schema_name)[:200] if schema_name else None,
@@ -226,6 +260,9 @@ def build_business_data_map(connections: Iterable[Dict[str, Any]]) -> Dict[str, 
                     "connection_id": str(connection.get("id") or ""),
                     "connection_name": str(connection.get("name") or "")[:255],
                     "integration_type": str(connection.get("integration_type") or "")[:100],
+                    "connection_status": connection_status,
+                    "read_access_evidence": read_evidence,
+                    "write_access": write_evidence,
                     "schema_name": schema_name,
                     **relationship,
                 })
