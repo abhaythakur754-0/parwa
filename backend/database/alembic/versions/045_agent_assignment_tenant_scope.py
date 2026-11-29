@@ -66,6 +66,18 @@ def upgrade() -> None:
             )
 
     if bind.dialect.name == "postgresql":
+        # Migration 022 normally creates this shared RLS helper. Some deployed
+        # databases can have the Alembic revision recorded while the private
+        # schema/function has since gone missing (for example after manual
+        # schema changes). Restore the prerequisite before creating policies.
+        bind.execute(sa.text("CREATE SCHEMA IF NOT EXISTS app"))
+        bind.execute(sa.text("""
+            CREATE OR REPLACE FUNCTION app.current_tenant_id()
+            RETURNS TEXT AS $
+                SELECT NULLIF(current_setting('app.current_tenant_id', true), '')::TEXT;
+            $ LANGUAGE SQL STABLE;
+        """))
+
         bind.execute(sa.text(f"ALTER TABLE {TABLE} ENABLE ROW LEVEL SECURITY"))
         for suffix, clause in POLICIES.items():
             policy_name = f"{TABLE}_{suffix}"
