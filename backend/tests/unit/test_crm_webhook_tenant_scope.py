@@ -112,6 +112,9 @@ def test_find_ticket_by_crm_id_filters_by_company_id(monkeypatch):
         def contains(self, val):
             return f"{self.name}.contains({val})"
 
+        def like(self, val):
+            return f"{self.name}.like({val})"
+
         def desc(self):
             return self
 

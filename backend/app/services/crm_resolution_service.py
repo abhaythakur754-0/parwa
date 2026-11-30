@@ -332,8 +332,8 @@ class CRMResolutionService:
         spaced = f'"crm_ticket_id": "{crm_ticket_id}"'
         query = db.query(Ticket).filter(
             or_(
-                Ticket.metadata_json.contains(compact),
-                Ticket.metadata_json.contains(spaced),
+                Ticket.metadata_json.like(f"%{compact}%"),
+                Ticket.metadata_json.like(f"%{spaced}%"),
             )
         )
         if company_id:
