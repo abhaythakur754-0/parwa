@@ -46,7 +46,7 @@ def process_webhook_event(
             mark_webhook_processed,
         )
 
-        event = get_webhook_event(event_db_id)
+        event = get_webhook_event(event_db_id, company_id=company_id)
 
         # Dispatch to provider-specific handler via registry
         from app.webhooks import dispatch_event
@@ -64,7 +64,7 @@ def process_webhook_event(
         )
 
         mark_webhook_processed(
-            event_db_id, status="processed",
+            event_db_id, company_id=company_id, status="processed",
         )
     except Exception as exc:
         logger.error(
@@ -75,7 +75,7 @@ def process_webhook_event(
                 mark_webhook_processed,
             )
             mark_webhook_processed(
-                event_db_id, status="failed",
+                event_db_id, company_id=company_id, status="failed",
                 error=str(exc)[:500],
             )
         except Exception as e:
@@ -108,7 +108,7 @@ def process_paddle_webhook(
     try:
         from app.services.webhook_service import mark_webhook_processed
         mark_webhook_processed(
-            event_db_id, status="skipped",
+            event_db_id, company_id=company_id, status="skipped",
             error="Paddle was removed",
         )
     except Exception as e:
@@ -139,11 +139,11 @@ def process_twilio_webhook(
             mark_webhook_processed,
         )
 
-        event = get_webhook_event(event_db_id)
+        event = get_webhook_event(event_db_id, company_id=company_id)
         from app.webhooks import dispatch_event
         dispatch_event("twilio", event)
         mark_webhook_processed(
-            event_db_id, status="processed",
+            event_db_id, company_id=company_id, status="processed",
         )
     except Exception as exc:
         logger.error(
@@ -154,7 +154,7 @@ def process_twilio_webhook(
                 mark_webhook_processed,
             )
             mark_webhook_processed(
-                event_db_id, status="failed",
+                event_db_id, company_id=company_id, status="failed",
                 error=str(exc)[:500],
             )
         except Exception as e:
@@ -183,11 +183,11 @@ def process_brevo_webhook(
             mark_webhook_processed,
         )
 
-        event = get_webhook_event(event_db_id)
+        event = get_webhook_event(event_db_id, company_id=company_id)
         from app.webhooks import dispatch_event
         dispatch_event("brevo", event)
         mark_webhook_processed(
-            event_db_id, status="processed",
+            event_db_id, company_id=company_id, status="processed",
         )
     except Exception as exc:
         logger.error(
@@ -198,7 +198,7 @@ def process_brevo_webhook(
                 mark_webhook_processed,
             )
             mark_webhook_processed(
-                event_db_id, status="failed",
+                event_db_id, company_id=company_id, status="failed",
                 error=str(exc)[:500],
             )
         except Exception as e:
@@ -227,11 +227,11 @@ def process_shopify_webhook(
             mark_webhook_processed,
         )
 
-        event = get_webhook_event(event_db_id)
+        event = get_webhook_event(event_db_id, company_id=company_id)
         from app.webhooks import dispatch_event
         dispatch_event("shopify", event)
         mark_webhook_processed(
-            event_db_id, status="processed",
+            event_db_id, company_id=company_id, status="processed",
         )
     except Exception as exc:
         logger.error(
@@ -242,7 +242,7 @@ def process_shopify_webhook(
                 mark_webhook_processed,
             )
             mark_webhook_processed(
-                event_db_id, status="failed",
+                event_db_id, company_id=company_id, status="failed",
                 error=str(exc)[:500],
             )
         except Exception as e:
