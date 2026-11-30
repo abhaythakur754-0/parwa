@@ -69,7 +69,7 @@ A separate manually dispatched workflow was added at .github/workflows/integrati
 It is restricted to branch two and has two safety levels:
 
 - Read-only checks: when the CRM Analyser, Builder, and Superglue secrets are present, it runs scripts/production_e2e_test.py --phase 0.
-- Provider connectivity: backend/scripts/provider_sandbox_smoke.py calls each configured provider adapter's read-only test_connection method. It never sends a message, makes a call, creates a payment, or issues a refund. Missing credentials are reported as skipped; require_provider_sandbox makes at least one complete provider credential set mandatory.
+- Provider connectivity: backend/scripts/provider_sandbox_smoke.py calls configured provider adapters' read-only test_connection methods. It never sends a message, makes a call, creates a payment, or issues a refund. Missing credentials are reported as skipped. Important: most providers do not expose a reliable credential-level sandbox/live distinction, so those checks prove connectivity only. The workflow's require_provider_sandbox gate currently accepts only a Stripe sk_test_ key as verifiable sandbox evidence; a Stripe sk_live_ key is skipped without contacting Stripe.
 - Mutating full E2E: disabled by default. It requires both run_mutating_e2e and confirm_demo_tenants; only then is PARWA_E2E_ALLOW_MUTATIONS=true set for the existing production E2E script. That script uses the reserved demo tenant names acme-payments-demo and gadgethub-demo and creates test tools/data.
 
 Reports are uploaded as a workflow artifact. The provider smoke script never prints secrets.
