@@ -364,7 +364,7 @@ class ExternalToolBus:
                     success=True,
                     channel=Channel.SMS,
                     provider="twilio",
-                    message_id=(result.data or {}).get("sid", ""),
+                    message_id=(result.data or {}).get("message_id") or (result.data or {}).get("sid", ""),
                     data=result.data or {},
                 )
         return ToolResult(
@@ -572,7 +572,7 @@ class ExternalToolBus:
                     success=True,
                     channel=Channel.EMAIL,
                     provider="brevo",
-                    message_id=(result.data or {}).get("messageId", ""),
+                    message_id=(result.data or {}).get("message_id") or (result.data or {}).get("messageId", ""),
                     data=result.data or {},
                 )
         return ToolResult(

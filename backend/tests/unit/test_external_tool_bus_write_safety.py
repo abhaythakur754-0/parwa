@@ -300,3 +300,67 @@ async def test_outbound_webhook_rejects_private_destination(monkeypatch):
     assert result.success is False
     assert "public IP" in result.error
     assert result.outcome_ambiguous is False
+
+@pytest.mark.asyncio
+async def test_twilio_database_provider_uses_canonical_message_id(monkeypatch):
+    from app.core.providers import ProviderFactory
+    from app.core.providers.base_provider import ProviderResult
+
+    bus = _ready_bus(monkeypatch, db=object())
+
+    class Provider:
+        async def send_sms(self, **_kwargs):
+            return ProviderResult.ok(
+                "SMS sent",
+                data={"message_id": "SM-test-123", "provider": "twilio"},
+            )
+
+    monkeypatch.setattr(
+        ProviderFactory,
+        "create_from_config",
+        AsyncMock(return_value=Provider()),
+    )
+
+    result = await bus._send_sms_via_provider(
+        "tenant-1", "+15551234567", "hello",
+    )
+
+    assert result is not None
+    assert result.success is True
+    assert result.message_id == "SM-test-123"
+
+
+@pytest.mark.asyncio
+async def test_brevo_database_provider_uses_canonical_message_id(monkeypatch):
+    from app.core.providers import ProviderFactory
+    from app.core.providers.base_provider import ProviderResult
+
+    bus = _ready_bus(monkeypatch, db=object())
+
+    class Provider:
+        async def send_email(self, **_kwargs):
+            return ProviderResult.ok(
+                "Email sent",
+                data={"message_id": "brevo-msg-123", "provider": "brevo"},
+            )
+
+    monkeypatch.setattr(
+        ProviderFactory,
+        "create_from_config",
+        AsyncMock(return_value=Provider()),
+    )
+
+    result = await bus._send_email_via_provider(
+        "tenant-1",
+        ["customer@example.test"],
+        "Subject",
+        "Body",
+        "",
+        None,
+        None,
+    )
+
+    assert result is not None
+    assert result.success is True
+    assert result.message_id == "brevo-msg-123"
+
