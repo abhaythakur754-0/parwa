@@ -26,7 +26,7 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 DISPATCHER = BACKEND_DIR / "app/services/pipeline_dispatcher.py"
 TICKET_SERVICE = BACKEND_DIR / "app/services/ticket_service.py"
-VENV_PY = BACKEND_DIR.parent / "venv" / "bin" / "python"
+VENV_PY = sys.executable
 
 
 def _ast_tree(path: Path) -> ast.Module:
