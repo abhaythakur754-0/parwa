@@ -79,3 +79,27 @@ def test_mark_webhook_processed_filters_by_company(monkeypatch):
     ]
     db.commit.assert_called_once()
     db.close.assert_called_once()
+
+
+def test_mark_webhook_processed_allows_intentionally_skipped_event(monkeypatch):
+    record = MagicMock(
+        id="event-1",
+        status="pending",
+        completed_at=None,
+        processing_started_at=None,
+        error_message=None,
+    )
+    db, query = _mock_session(monkeypatch, record)
+
+    result = webhook_service.mark_webhook_processed(
+        "event-1",
+        status="skipped",
+        company_id="tenant-a",
+    )
+
+    assert result["status"] == "skipped"
+    assert query.filter_by.call_args_list == [
+        call(id="event-1"),
+        call(company_id="tenant-a"),
+    ]
+    db.commit.assert_called_once()
