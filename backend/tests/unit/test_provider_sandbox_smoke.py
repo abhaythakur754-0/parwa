@@ -49,3 +49,44 @@ def test_require_one_provider_fails_when_no_sandbox_credentials(monkeypatch):
     result = asyncio.run(script._main(argparse.Namespace(provider=None, require_one=True)))
 
     assert result == 2
+
+
+
+def test_require_one_rejects_live_stripe_key_without_contacting_provider(monkeypatch, capsys):
+    script = _load_script()
+    _clear_provider_credentials(monkeypatch)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_example_not_a_real_key")
+
+    class NeverCallProvider:
+        async def test_connection(self, credentials):
+            raise AssertionError("live Stripe credentials must not be contacted")
+
+    script._provider_checks = lambda: [
+        script.ProviderCheck("stripe", NeverCallProvider, {"api_key": ("STRIPE_SECRET_KEY",)})
+    ]
+    result = asyncio.run(script._main(argparse.Namespace(provider=None, require_one=True)))
+
+    assert result == 2
+    output = capsys.readouterr().out
+    assert "not a test-mode key" in output
+    assert "no verifiably sandbox provider credentials" in output
+
+
+def test_require_one_accepts_successful_stripe_test_key(monkeypatch, capsys):
+    script = _load_script()
+    _clear_provider_credentials(monkeypatch)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_example_not_a_real_key")
+
+    class TestModeProvider:
+        async def test_connection(self, credentials):
+            assert credentials["api_key"].startswith("sk_test_")
+            return type("Result", (), {"success": True})()
+
+    script._provider_checks = lambda: [
+        script.ProviderCheck("stripe", TestModeProvider, {"api_key": ("STRIPE_SECRET_KEY",)})
+    ]
+    result = asyncio.run(script._main(argparse.Namespace(provider=None, require_one=True)))
+
+    assert result == 0
+    output = capsys.readouterr().out
+    assert "Provider sandbox summary: 1 verifiably sandbox credentials passed" in output
