@@ -400,7 +400,7 @@ def mark_webhook_processed(
     error: str = None,
     company_id: str = None,
 ) -> dict:
-    """Mark a webhook event as processed or failed.
+    """Mark a webhook event as processed, failed, or intentionally skipped.
 
     Args:
         event_db_id: The UUID of the webhook event record.
@@ -413,7 +413,7 @@ def mark_webhook_processed(
     Raises:
         ValueError: If event not found or invalid status.
     """
-    valid_statuses = ("processed", "failed")
+    valid_statuses = ("processed", "failed", "skipped")
     if status not in valid_statuses:
         raise ValueError(
             f"status must be one of {valid_statuses}"
