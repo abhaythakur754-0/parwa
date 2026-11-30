@@ -25,6 +25,7 @@ Day 5 extends the existing integration architecture rather than introducing a se
 - ProviderResult and ToolResult expose outcome_ambiguous. Provider timeouts and HTTP 5xx responses are not reported as definite non-execution.
 - AWS SES SDK support is declared in backend requirements, and SES server-side send errors are classified as ambiguous when delivery may already have been accepted.
 - Outbound webhook failures also expose ambiguous outcomes for timeouts and server errors.
+- ExternalToolBus webhook delivery uses the shared SSRF-safe HTTPS client, which rejects private destinations, pins DNS-validated addresses, and does not follow redirects or ambient proxies.
 - The direct Stripe refund path now uses the Stripe provider adapter, reserves a tenant-scoped TicketToolExecution key before the request, and sends the same provider idempotency key to Stripe. Completed duplicates are suppressed; ambiguous outcomes are retained for manual reconciliation.
 
 ### Superglue async operations
