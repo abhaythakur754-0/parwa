@@ -173,5 +173,44 @@ def list_tool_executions(
             content={"error": {"code": "INTERNAL_ERROR", "message": "Unable to load execution history", "details": None}},
         )
 
+@router.get("/{tool_id}", response_model=ActionSafetyResponse)
+def get_action(
+    tool_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Get one persisted safety classification for the authenticated tenant."""
+    if db is None:
+        raise HTTPException(status_code=404, detail="Action not found")
 
+    result = get_classification(
+        str(getattr(user, "company_id", "")),
+        tool_id,
+        db_session=db,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Action not found")
+    return _row_to_response(result)
+
+
+@router.patch("/{tool_id}/override", response_model=ActionSafetyResponse)
+def override_action(
+    tool_id: str,
+    body: OverrideRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Update the approval override for one tenant-owned action."""
+    if db is None:
+        raise HTTPException(status_code=404, detail="Action not found")
+
+    result = toggle_override(
+        str(getattr(user, "company_id", "")),
+        tool_id,
+        body.approval_required_override,
+        db_session=db,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Action not found")
+    return _row_to_response(result)
 

@@ -37,13 +37,13 @@ spec.loader.exec_module(_sg_actions)
 router = _sg_actions.router
 
 
-def _make_client():
+def _make_client(db=None):
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[_sg_actions.get_current_user] = lambda: SimpleNamespace(
         company_id="tenant-a"
     )
-    app.dependency_overrides[_sg_actions.get_db] = lambda: None
+    app.dependency_overrides[_sg_actions.get_db] = lambda: db
     return TestClient(app)
 
 
@@ -201,3 +201,60 @@ class TestExecutionHistoryEndpoint:
         assert "error_message" not in result[0]
         assert "must-not-be-returned" not in str(result)
         assert "ticket_tool_executions.company_id" in str(db.query_obj.filters[0])
+
+class TestPersistedActionLookupAndOverride:
+    def test_get_existing_action_is_tenant_scoped(self, monkeypatch):
+        db = object()
+        record = {
+            "id": "row-1",
+            "tool_id": "refund-tool",
+            "tool_name": "Refund customer",
+            "safety_level": "financial",
+            "needs_approval": True,
+            "regulatory_frameworks": ["PCI-DSS"],
+            "is_active": True,
+        }
+        calls = []
+        monkeypatch.setattr(
+            _sg_actions,
+            "get_classification",
+            lambda company_id, tool_id, db_session=None: (
+                calls.append((company_id, tool_id, db_session)) or record
+            ),
+        )
+
+        response = _make_client(db=db).get("/api/superglue/actions/refund-tool")
+
+        assert response.status_code == 200
+        assert response.json()["tool_id"] == "refund-tool"
+        assert calls == [("tenant-a", "refund-tool", db)]
+
+    def test_override_existing_action_is_tenant_scoped(self, monkeypatch):
+        db = object()
+        record = {
+            "id": "row-1",
+            "tool_id": "refund-tool",
+            "tool_name": "Refund customer",
+            "safety_level": "financial",
+            "needs_approval": True,
+            "regulatory_frameworks": ["PCI-DSS"],
+            "is_active": True,
+        }
+        calls = []
+        monkeypatch.setattr(
+            _sg_actions,
+            "toggle_override",
+            lambda company_id, tool_id, override, db_session=None: (
+                calls.append((company_id, tool_id, override, db_session)) or record
+            ),
+        )
+
+        response = _make_client(db=db).patch(
+            "/api/superglue/actions/refund-tool/override",
+            json={"approval_required_override": False},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["tool_id"] == "refund-tool"
+        assert calls == [("tenant-a", "refund-tool", False, db)]
+
