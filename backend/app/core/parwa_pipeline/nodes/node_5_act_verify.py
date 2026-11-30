@@ -373,9 +373,6 @@ async def _execute_real_refund(
             "error": "Tenant and ticket context are required for a safe refund",
         }
 
-    if not amount or float(amount) <= 0:
-        return {"success": False, "amount": 0, "refund_id": "", "error": "No refund amount specified"}
-
     if not payment_intent_id and not charge_id and crm_data:
         orders = crm_data.get("ecommerce_orders")
         if isinstance(orders, list) and orders and isinstance(orders[0], dict):
@@ -384,6 +381,9 @@ async def _execute_real_refund(
             charge_id = order.get("charge_id", "") or charge_id
             if not amount:
                 amount = order.get("total_price", 0) or order.get("amount", 0)
+
+    if not amount or float(amount) <= 0:
+        return {"success": False, "amount": 0, "refund_id": "", "error": "No refund amount specified"}
 
     if not payment_intent_id and not charge_id:
         return {
