@@ -560,10 +560,26 @@ async def execute_tool(
 
     except Exception as exc:
         logger.error("superglue_execute_tool error: %s", str(exc)[:200])
-        # Mark failed in DB (Render might have restarted mid-call)
+        # A dropped connection can happen after Superglue accepted a write.
+        # Never mark a non-read operation as safely retryable in that case.
+        outcome_ambiguous = not _can_safely_recover_tool_call(safety_level)
+        error_message = (
+            "Superglue operation outcome is unknown; manual reconciliation is required."
+            if outcome_ambiguous else str(exc)[:200]
+        )
         if _call_persisted:
-            _mark_superglue_call_failed(_call_id, str(exc)[:200], tenant_id)
-        return {"success": False, "error": str(exc)[:200], "tool_id": tool_id}
+            _mark_superglue_call_failed(
+                _call_id,
+                error_message,
+                tenant_id,
+                status="ambiguous" if outcome_ambiguous else "failed",
+            )
+        return {
+            "success": False,
+            "error": error_message,
+            "tool_id": tool_id,
+            "outcome_ambiguous": outcome_ambiguous,
+        }
 
 
 # ── DB queue helpers for Superglue calls (small + surgical) ────────────

@@ -261,6 +261,60 @@ class TestExecuteTool:
             assert "error" in result
 
 
+    @pytest.mark.asyncio
+    async def test_write_timeout_is_recorded_as_ambiguous(self):
+        from app.core import superglue_client
+
+        with patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls, patch(
+            "app.core.superglue_client._mark_superglue_call_failed"
+        ) as mark_failed:
+            mock_client = AsyncMock()
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(return_value=False)
+            mock_client.post = AsyncMock(side_effect=TimeoutError("connection dropped"))
+            mock_client_cls.return_value = mock_client
+
+            result = await superglue_client.execute_tool(
+                "refund-tool",
+                {"amount": 100},
+                tenant_id="tenant-test",
+                idempotency_key="tenant-test:ticket-timeout:refund-tool",
+                safety_level="financial",
+            )
+
+        assert result["success"] is False
+        assert result["outcome_ambiguous"] is True
+        assert "outcome is unknown" in result["error"].lower()
+        mark_failed.assert_called_once()
+        assert mark_failed.call_args.kwargs["status"] == "ambiguous"
+
+    @pytest.mark.asyncio
+    async def test_read_timeout_remains_non_ambiguous(self):
+        from app.core import superglue_client
+
+        with patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls, patch(
+            "app.core.superglue_client._mark_superglue_call_failed"
+        ) as mark_failed:
+            mock_client = AsyncMock()
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(return_value=False)
+            mock_client.post = AsyncMock(side_effect=TimeoutError("read timeout"))
+            mock_client_cls.return_value = mock_client
+
+            result = await superglue_client.execute_tool(
+                "get-order",
+                {"order_id": "order-1"},
+                tenant_id="tenant-test",
+                idempotency_key="tenant-test:ticket-read:get-order",
+                safety_level="read",
+            )
+
+        assert result["success"] is False
+        assert result["outcome_ambiguous"] is False
+        mark_failed.assert_called_once()
+        assert mark_failed.call_args.kwargs["status"] == "failed"
+
+
 # ── Verify Tool Exists ──
 
 
