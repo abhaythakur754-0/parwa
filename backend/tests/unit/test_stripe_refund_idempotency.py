@@ -111,7 +111,7 @@ async def test_direct_refund_reserves_tenant_key_before_provider_write(monkeypat
     assert result["success"] is True
     assert result["refund_id"] == "re_test_1"
     assert db.calls.index("reserve") < db.calls.index("provider") < db.calls.index("update")
-    assert db.inserts[0]["company_id"] == "tenant-a"
+    assert db.inserts[0]["tenant_id"] == "tenant-a"
     assert db.inserts[0]["ticket_id"] == "ticket-1"
     assert provider.kwargs["idempotency_key"] == db.inserts[0]["key"]
     assert db.updates[0]["status"] == "completed"
