@@ -1393,12 +1393,21 @@ def _register_webhook_with_providers(webhook, company_id: str, db: Session) -> N
 
 def _register_shopify_webhook(webhook, integration) -> None:
     """Register webhook URL with Shopify for order events."""
-    import httpx
+    import json
+    from app.security.outbound_url import (
+        request_public_https_url,
+        validate_public_https_url,
+    )
+
     config = integration.get("config", {})
     shop_domain = config.get("shop_domain", "")
     access_token = config.get("access_token", "")
     if not shop_domain or not access_token:
         return
+
+    # Shopify will call this address later, so reject private or non-HTTPS
+    # callback destinations before registering them with the provider.
+    callback_url = validate_public_https_url(webhook.url)
 
     # Map PARWA events to Shopify webhook topics
     event_mapping = {
@@ -1407,25 +1416,30 @@ def _register_shopify_webhook(webhook, integration) -> None:
         "integration.error": "app/uninstalled",
     }
 
-    with httpx.Client(timeout=10.0) as client:
-        for parwa_event in (webhook.events or []):
-            shopify_topic = event_mapping.get(parwa_event)
-            if not shopify_topic:
-                continue
-            try:
-                client.post(
-                    f"https://{shop_domain}/admin/api/2024-01/webhooks.json",
-                    headers={"X-Shopify-Access-Token": access_token, "Content-Type": "application/json"},
-                    json={
-                        "webhook": {
-                            "topic": shopify_topic,
-                            "address": webhook.url,
-                            "format": "json",
-                        }
-                    },
-                )
-            except Exception:
-                pass  # Best-effort
+    shopify_url = f"https://{shop_domain}/admin/api/2024-01/webhooks.json"
+    for parwa_event in (webhook.events or []):
+        shopify_topic = event_mapping.get(parwa_event)
+        if not shopify_topic:
+            continue
+        try:
+            request_public_https_url(
+                "POST",
+                shopify_url,
+                headers={
+                    "X-Shopify-Access-Token": access_token,
+                    "Content-Type": "application/json",
+                },
+                payload=json.dumps({
+                    "webhook": {
+                        "topic": shopify_topic,
+                        "address": callback_url,
+                        "format": "json",
+                    }
+                }),
+                timeout=10.0,
+            )
+        except Exception:
+            pass  # Best-effort
 
 
 def _register_crm_webhook(webhook, integration) -> None:

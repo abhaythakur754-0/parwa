@@ -537,32 +537,35 @@ class IntegrationService:
                     headers["Authorization"] = f"Basic {encoded}"
 
         try:
-            with httpx.Client(timeout=10) as client:
-                if tc.method == "POST":
-                    response = client.post(url, headers=headers)
-                else:
-                    response = client.get(url, headers=headers)
+            from app.security.outbound_url import request_public_https_url
 
-                # Check success based on catalog config
-                if tc.success_check == "json_ok_true":
-                    try:
-                        data = response.json()
-                        if data.get("ok"):
-                            return {"success": True, "message": tc.success_message}
-                        else:
-                            return {"success": False, "message": f"API returned error: {data.get('error', 'Unknown')}"}
-                    except Exception:
-                        return {"success": False, "message": f"Invalid JSON response (status {response.status_code})"}
-                elif tc.success_check == "status_200_or_201":
-                    if response.status_code in (200, 201):
+            status_code, _response_headers, response_body = request_public_https_url(
+                tc.method,
+                url,
+                headers=headers,
+                timeout=10.0,
+            )
+
+            # Check success based on catalog config
+            if tc.success_check == "json_ok_true":
+                try:
+                    data = json.loads(response_body)
+                    if data.get("ok"):
                         return {"success": True, "message": tc.success_message}
                     else:
-                        return {"success": False, "message": f"API returned {response.status_code}: {response.text[:200]}"}
-                else:  # status_200
-                    if response.status_code == 200:
-                        return {"success": True, "message": tc.success_message}
-                    else:
-                        return {"success": False, "message": f"API returned {response.status_code}: {response.text[:200]}"}
+                        return {"success": False, "message": f"API returned error: {data.get('error', 'Unknown')}"}
+                except Exception:
+                    return {"success": False, "message": f"Invalid JSON response (status {status_code})"}
+            elif tc.success_check == "status_200_or_201":
+                if status_code in (200, 201):
+                    return {"success": True, "message": tc.success_message}
+                else:
+                    return {"success": False, "message": f"API returned {status_code}: {response_body[:200]}"}
+            else:  # status_200
+                if status_code == 200:
+                    return {"success": True, "message": tc.success_message}
+                else:
+                    return {"success": False, "message": f"API returned {status_code}: {response_body[:200]}"}
 
         except httpx.TimeoutException:
             return {"success": False, "message": f"Connection to {catalog_entry.name} timed out"}

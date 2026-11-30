@@ -191,3 +191,60 @@ def test_disconnect_state_also_disables_the_tenant_database_context():
         db, "tenant-1", "Warehouse", "revocation_failed"
     )
     assert row.status == "revocation_failed"
+
+def test_credential_probe_uses_pinned_https_transport(monkeypatch):
+    from app.services import integration_service as service_module
+
+    calls = []
+
+    def safe_request(method, url, headers=None, payload=None, timeout=10.0, **kwargs):
+        calls.append((method, url, headers, timeout))
+        return 200, {}, '{"user_id":"tenant-user"}'
+
+    monkeypatch.setattr(
+        "app.security.outbound_url.request_public_https_url",
+        safe_request,
+    )
+    service = IntegrationService(_DB())
+
+    result = service._test_credentials(
+        "paypal",
+        {"base_url": "https://api-m.paypal.com", "refresh_token": "test-token"},
+    )
+
+    assert result["success"] is True
+    assert calls and calls[0][0] == "GET"
+    assert calls[0][1].startswith("https://api-m.paypal.com/")
+    assert calls[0][3] == 10.0
+
+
+def test_credential_probe_rejects_private_dns_destination(monkeypatch):
+    import socket
+    from app.security import outbound_url
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))
+        ],
+    )
+
+    def unexpected_connection(*_args, **_kwargs):
+        raise AssertionError("private destination must be rejected before connect")
+
+    monkeypatch.setattr(
+        outbound_url,
+        "_PinnedHTTPSConnection",
+        unexpected_connection,
+    )
+    service = IntegrationService(_DB())
+
+    result = service._test_credentials(
+        "paypal",
+        {"base_url": "https://customer.example"},
+    )
+
+    assert result["success"] is False
+    assert "public IP" in result["message"]
+
