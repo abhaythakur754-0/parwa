@@ -143,7 +143,7 @@ def main() -> int:
     ))
     parser.add_argument(
         "--require-one", action="store_true",
-        help="Fail when no provider has a complete set of sandbox credentials.",
+        help="Fail unless a verifiably sandbox credential is connected (currently Stripe test mode).",
     )
     return asyncio.run(_main(parser.parse_args()))
 
