@@ -39,7 +39,7 @@ def test_get_webhook_event_filters_by_company(monkeypatch):
     assert result["company_id"] == "tenant-a"
     assert query.filter_by.call_args_list == [
         call(id="event-1"),
-        pytest.call(company_id="tenant-a"),
+        call(company_id="tenant-a"),
     ]
 
 
@@ -50,8 +50,8 @@ def test_get_webhook_event_does_not_return_another_tenants_event(monkeypatch):
         webhook_service.get_webhook_event("event-1", company_id="tenant-b")
 
     assert query.filter_by.call_args_list == [
-        pytest.call(id="event-1"),
-        pytest.call(company_id="tenant-b"),
+        call(id="event-1"),
+        call(company_id="tenant-b"),
     ]
     db.close.assert_called_once()
 
@@ -74,8 +74,8 @@ def test_mark_webhook_processed_filters_by_company(monkeypatch):
 
     assert result["status"] == "processed"
     assert query.filter_by.call_args_list == [
-        pytest.call(id="event-1"),
-        pytest.call(company_id="tenant-a"),
+        call(id="event-1"),
+        call(company_id="tenant-a"),
     ]
     db.commit.assert_called_once()
     db.close.assert_called_once()
