@@ -284,3 +284,19 @@ async def test_outbound_webhook_transport_failure_is_ambiguous(monkeypatch):
 
     assert result.success is False
     assert result.outcome_ambiguous is True
+
+
+@pytest.mark.asyncio
+async def test_outbound_webhook_rejects_private_destination(monkeypatch):
+    bus = _ready_bus(monkeypatch)
+
+    result = await bus.send_webhook(
+        "parwa",
+        "tenant-1",
+        "https://127.0.0.1:8443/internal",
+        {"event": "ticket.updated"},
+    )
+
+    assert result.success is False
+    assert "public IP" in result.error
+    assert result.outcome_ambiguous is False
