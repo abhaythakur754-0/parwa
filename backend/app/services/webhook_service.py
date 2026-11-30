@@ -248,11 +248,12 @@ def process_webhook(
         db.close()
 
 
-def get_webhook_event(event_db_id: str) -> dict:
-    """Retrieve a webhook event by its database record ID.
+def get_webhook_event(event_db_id: str, company_id: str = None) -> dict:
+    """Retrieve a webhook event, optionally constrained to its tenant.
 
     Args:
         event_db_id: The UUID of the webhook event record.
+        company_id: When supplied, require the event to belong to this tenant.
 
     Returns:
         Dict with event details.
@@ -266,9 +267,10 @@ def get_webhook_event(event_db_id: str) -> dict:
     db: Session = SessionLocal()
     try:
         from database.models.webhook_event import WebhookEvent
-        record = db.query(WebhookEvent).filter_by(
-            id=event_db_id,
-        ).first()
+        query = db.query(WebhookEvent).filter_by(id=event_db_id)
+        if company_id is not None:
+            query = query.filter_by(company_id=company_id)
+        record = query.first()
 
         if not record:
             raise ValueError(
@@ -396,6 +398,7 @@ def mark_webhook_processed(
     event_db_id: str,
     status: str,
     error: str = None,
+    company_id: str = None,
 ) -> dict:
     """Mark a webhook event as processed or failed.
 
@@ -421,9 +424,10 @@ def mark_webhook_processed(
     db: Session = SessionLocal()
     try:
         from database.models.webhook_event import WebhookEvent
-        record = db.query(WebhookEvent).filter_by(
-            id=event_db_id,
-        ).first()
+        query = db.query(WebhookEvent).filter_by(id=event_db_id)
+        if company_id is not None:
+            query = query.filter_by(company_id=company_id)
+        record = query.first()
 
         if not record:
             raise ValueError(
