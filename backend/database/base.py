@@ -101,8 +101,40 @@ def _engine_kwargs_for_url(db_url: str) -> dict[str, Any]:
     return kwargs
 
 
+def _disable_psycopg_auto_prepare(dbapi_connection: Any, _connection_record: Any = None) -> None:
+    """Disable Psycopg 3 prepared statements on the actual pooled connection.
+
+    Keep this as a connection hook as well as a connect kwarg: it verifies and
+    enforces the setting on every new DBAPI connection, including connections
+    created after pool invalidation/reconnect. Psycopg 2 has no
+    ``prepare_threshold`` attribute and is left untouched.
+    """
+    driver_module = type(dbapi_connection).__module__.split(".", 1)[0]
+    if driver_module == "psycopg" and hasattr(dbapi_connection, "prepare_threshold"):
+        dbapi_connection.prepare_threshold = None
+        logger.info(
+            "psycopg_auto_prepare_disabled",
+            extra={"prepare_threshold": None},
+        )
+
+
+logger = logging.getLogger("parwa.database")
 _engine_kwargs = _engine_kwargs_for_url(_db_url)
 engine = create_engine(_db_url, **_engine_kwargs)
+
+# Supabase's shared transaction pooler can switch server connections between
+# transactions. Enforce Psycopg 3's setting at the DBAPI connection boundary,
+# not only via URL-derived connect_args.
+if engine.dialect.driver == "psycopg":
+    event.listen(engine, "connect", _disable_psycopg_auto_prepare)
+
+logger.info(
+    "database_engine_initialized",
+    extra={
+        "dialect_driver": engine.dialect.driver,
+        "psycopg_auto_prepare_disabled": engine.dialect.driver == "psycopg",
+    },
+)
 
 # Register Row-Level Security tenant context hook (PostgreSQL only)
 if not _db_url.startswith("sqlite"):
@@ -112,8 +144,6 @@ if not _db_url.startswith("sqlite"):
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()  # type: ignore[misc]
-
-logger = logging.getLogger("parwa.database")
 
 # Thread-local flag for per-session bypass control
 # Actual bypass mechanism lives in backend.app.core.tenant_context

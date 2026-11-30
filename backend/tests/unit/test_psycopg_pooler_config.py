@@ -1,6 +1,6 @@
 """Regression tests for Psycopg 3 connections through transaction poolers."""
 
-from database.base import _engine_kwargs_for_url
+from database.base import _disable_psycopg_auto_prepare, _engine_kwargs_for_url
 
 
 def test_psycopg3_disables_automatic_prepared_statements():
@@ -28,3 +28,30 @@ def test_sqlite_engine_options_remain_unchanged():
 
     assert kwargs["connect_args"] == {"check_same_thread": False}
     assert kwargs["poolclass"].__name__ == "StaticPool"
+
+
+class _FakePsycopgConnection:
+    __module__ = "psycopg"
+
+    def __init__(self):
+        self.prepare_threshold = 5
+
+
+def test_connection_hook_disables_prepared_statements_on_actual_psycopg_connection():
+    connection = _FakePsycopgConnection()
+
+    _disable_psycopg_auto_prepare(connection)
+
+    assert connection.prepare_threshold is None
+
+
+def test_connection_hook_leaves_non_psycopg_connections_unchanged():
+    class OtherConnection:
+        def __init__(self):
+            self.prepare_threshold = 5
+
+    connection = OtherConnection()
+
+    _disable_psycopg_auto_prepare(connection)
+
+    assert connection.prepare_threshold == 5
