@@ -1019,7 +1019,10 @@ class ExternalToolBus:
                 channel=Channel.WEBHOOK,
                 provider="http_webhook",
                 error=f"Webhook failed: {str(exc)[:200]}",
-                outcome_ambiguous=self._is_transient_error(exc),
+                outcome_ambiguous=(
+                    self._is_transient_error(exc)
+                    or isinstance(exc, (OSError, RuntimeError))
+                ),
             )
 
     # ── Convenience: Send Notification ──────────────────────────
