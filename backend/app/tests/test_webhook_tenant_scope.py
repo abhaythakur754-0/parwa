@@ -1,6 +1,6 @@
 """Tenant isolation regression tests for webhook worker data access."""
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -38,7 +38,7 @@ def test_get_webhook_event_filters_by_company(monkeypatch):
 
     assert result["company_id"] == "tenant-a"
     assert query.filter_by.call_args_list == [
-        pytest.call(id="event-1"),
+        call(id="event-1"),
         pytest.call(company_id="tenant-a"),
     ]
 
