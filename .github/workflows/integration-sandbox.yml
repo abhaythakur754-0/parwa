@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       require_provider_sandbox:
-        description: "Fail unless at least one provider sandbox credential set is configured and verified"
+        description: "Fail unless a verifiable sandbox credential is configured (currently Stripe sk_test; other providers only prove read-only connectivity)"
         type: boolean
         required: true
         default: false
