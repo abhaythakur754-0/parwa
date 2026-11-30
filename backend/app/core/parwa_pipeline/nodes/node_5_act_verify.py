@@ -373,7 +373,7 @@ async def _execute_real_refund(
             "error": "Tenant and ticket context are required for a safe refund",
         }
 
-    if not payment_intent_id and not charge_id and crm_data:
+    if not payment_intent_id and crm_data:
         orders = crm_data.get("ecommerce_orders")
         if isinstance(orders, list) and orders and isinstance(orders[0], dict):
             order = orders[0]
