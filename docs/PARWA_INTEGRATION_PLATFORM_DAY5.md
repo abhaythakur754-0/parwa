@@ -25,6 +25,7 @@ Day 5 extends the existing integration architecture rather than introducing a se
 - ProviderResult and ToolResult expose outcome_ambiguous. Provider timeouts and HTTP 5xx responses are not reported as definite non-execution.
 - AWS SES SDK support is declared in backend requirements, and SES server-side send errors are classified as ambiguous when delivery may already have been accepted.
 - Outbound webhook failures also expose ambiguous outcomes for timeouts and server errors.
+- The direct Stripe refund path now uses the Stripe provider adapter, reserves a tenant-scoped TicketToolExecution key before the request, and sends the same provider idempotency key to Stripe. Completed duplicates are suppressed; ambiguous outcomes are retained for manual reconciliation.
 
 ### Superglue async operations
 
@@ -47,6 +48,7 @@ Day 5 extends the existing integration architecture rather than introducing a se
 - The webhook service scopes duplicate lookups and concurrent-insert recovery to the tenant.
 - Provider names are normalized before persistence; event IDs and event types are validated against their database column limits.
 - Alembic revision 050_webhook_tenant_idempotency replaces the global unique index with a tenant-scoped unique index.
+- Celery webhook workers now pass company_id into event reads and status updates, so an event ID alone cannot make a worker read or modify another tenant's event.
 
 ## 3. Provider operation contract
 
@@ -75,7 +77,7 @@ Reports are uploaded as a workflow artifact. The provider smoke script never pri
 
 The expanded local targeted set passed **56 tests**, covering external write safety, provider-result ambiguity, Superglue async queue lifecycle, tenant-scoped webhook idempotency and migration index behavior, provider sandbox skip behavior, existing Superglue client contracts, disconnect lifecycle, and OAuth credential handling.
 
-The action-safety/execution-history API contract tests and Node 5 ambiguous-ledger tests are also added to the full CI path. Some broader local tests could not be collected because the extracted runtime lacks optional project dependencies (python-jose, structlog, and langgraph); those are installed by GitHub Actions. Full backend/frontend/browser suites are delegated to GitHub Actions.
+The action-safety/execution-history API contract tests and Node 5 ambiguous-ledger tests are also added to the full CI path. Additional regression tests for direct Stripe refund idempotency and tenant-scoped webhook worker access were added after that 56-test run; they are awaiting GitHub Actions verification and are not included in the 56-test count. Some broader local tests could not be collected because the extracted runtime lacks optional project dependencies (python-jose, structlog, and langgraph); those are installed by GitHub Actions. Full backend/frontend/browser suites are delegated to GitHub Actions.
 
 ## 6. Known limitations — do not overclaim
 
