@@ -212,7 +212,7 @@ class StripeProvider(PaymentProvider):
 
     async def create_refund(
         self,
-        payment_intent_id: str,
+        payment_intent_id: str | None = None,
         amount: int | None = None,
         reason: str = "requested_by_customer",
         **kwargs: Any,
@@ -231,10 +231,18 @@ class StripeProvider(PaymentProvider):
         if not api_key:
             return ProviderResult.fail("No API key configured")
 
-        form_data: Dict[str, Any] = {
-            "payment_intent": payment_intent_id,
-            "reason": reason,
-        }
+        form_data: Dict[str, Any] = {"reason": reason}
+        charge_id = kwargs.get("charge_id")
+        if payment_intent_id:
+            form_data["payment_intent"] = payment_intent_id
+        elif charge_id:
+            form_data["charge"] = charge_id
+        else:
+            return ProviderResult.fail("A payment intent or charge ID is required")
+
+        request_headers = {}
+        if kwargs.get("idempotency_key"):
+            request_headers["Idempotency-Key"] = str(kwargs["idempotency_key"])
         if amount is not None:
             form_data["amount"] = amount
         if kwargs.get("metadata"):
@@ -247,6 +255,7 @@ class StripeProvider(PaymentProvider):
                     f"{STRIPE_BASE_URL}/refunds",
                     auth=(api_key, ""),
                     data=form_data,
+                    headers=request_headers,
                 )
 
             if response.status_code == 200:
