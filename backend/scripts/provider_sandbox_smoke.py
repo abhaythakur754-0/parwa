@@ -87,6 +87,12 @@ async def _run_check(check: ProviderCheck) -> tuple[bool, str]:
     if missing:
         return False, "missing:" + ",".join(missing)
 
+    # Only Stripe exposes a credential prefix that reliably distinguishes its
+    # test environment from live mode. Do not contact Stripe with a live key
+    # from a workflow explicitly requiring sandbox verification.
+    if check.name == "stripe" and not credentials["api_key"].startswith("sk_test_"):
+        return False, "not_sandbox:Stripe key is not a test-mode key"
+
     if check.name == "aws_ses" and importlib.util.find_spec("boto3") is None:
         return False, "missing_dependency:boto3"
 
@@ -100,11 +106,15 @@ async def _main(args: argparse.Namespace) -> int:
     checks = [check for check in _provider_checks() if not args.provider or check.name == args.provider]
     configured = 0
     failed = 0
+    sandbox_verified = 0
 
     for check in checks:
         passed, detail = await _run_check(check)
         if detail.startswith("missing:"):
             print(f"SKIP {check.name}: incomplete credentials ({detail.removeprefix('missing:')})")
+            continue
+        if detail.startswith("not_sandbox:"):
+            print(f"SKIP {check.name}: {detail.removeprefix('not_sandbox:')}")
             continue
         if detail.startswith("missing_dependency:"):
             print(f"SKIP {check.name}: live check unavailable ({detail.removeprefix('missing_dependency:')})")
@@ -112,13 +122,16 @@ async def _main(args: argparse.Namespace) -> int:
         configured += 1
         if passed:
             print(f"PASS {check.name}: read-only connection verified")
+            if check.name == "stripe":
+                sandbox_verified += 1
         else:
             failed += 1
             print(f"FAIL {check.name}: provider connection check failed (credentials not shown)")
 
-    print(f"Provider sandbox summary: {configured - failed}/{configured} configured providers passed")
-    if args.require_one and configured == 0:
-        print("FAIL: no complete provider sandbox credentials were configured")
+    print(f"Provider read-only summary: {configured - failed}/{configured} configured connections passed")
+    print(f"Provider sandbox summary: {sandbox_verified} verifiably sandbox credentials passed (Stripe test mode)")
+    if args.require_one and sandbox_verified == 0:
+        print("FAIL: no verifiably sandbox provider credentials were configured; Stripe requires an sk_test_ key")
         return 2
     return 1 if failed else 0
 
