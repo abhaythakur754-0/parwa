@@ -488,11 +488,11 @@ async def _execute_real_refund(
         elif provider_result.outcome_ambiguous:
             refund_id = ""
             final_status = "ambiguous"
-            error_message = provider_result.message
+            error_message = "Stripe refund outcome is ambiguous; manual reconciliation is required"
         else:
             refund_id = ""
             final_status = "failed"
-            error_message = provider_result.message
+            error_message = "Stripe rejected the refund request; review the provider dashboard"
 
         db.execute(
             text(
@@ -521,7 +521,7 @@ async def _execute_real_refund(
             "success": False,
             "amount": amount,
             "refund_id": "",
-            "error": provider_result.message,
+            "error": error_message,
             "outcome_ambiguous": provider_result.outcome_ambiguous,
         }
     except Exception as exc:
