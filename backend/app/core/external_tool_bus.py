@@ -976,31 +976,42 @@ class ExternalToolBus:
             return rate_limited
 
         try:
-            import httpx
+            from app.security.outbound_url import post_public_https_url
 
+            body = json.dumps(payload, separators=(",", ":"))
             headers: dict[str, str] = {"Content-Type": "application/json"}
 
             # Add HMAC signature if secret provided
             if secret:
-                body_bytes = json.dumps(payload, separators=(",", ":")).encode()
                 signature = hmac.new(
-                    secret.encode(), body_bytes, hashlib.sha256
+                    secret.encode(), body.encode("utf-8"), hashlib.sha256
                 ).hexdigest()
                 headers["X-PARWA-Signature"] = f"sha256={signature}"
 
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(url, json=payload, headers=headers)
+            # User-configured destinations must use the shared SSRF-safe
+            # egress client: DNS is checked and pinned, redirects/proxies are
+            # disabled, and private/loopback/link-local targets are rejected.
+            status_code, _response_body = await asyncio.to_thread(
+                post_public_https_url,
+                url,
+                body,
+                headers,
+                10.0,
+            )
+            if 200 <= status_code < 300:
                 self._record_success(integration_name)
-                return ToolResult(
-                    success=200 <= resp.status_code < 300,
-                    channel=Channel.WEBHOOK,
-                    provider="http_webhook",
-                    data={
-                        "status_code": resp.status_code,
-                        "url": url,
-                    },
-                    outcome_ambiguous=resp.status_code >= 500,
-                )
+            else:
+                self._record_failure(integration_name)
+            return ToolResult(
+                success=200 <= status_code < 300,
+                channel=Channel.WEBHOOK,
+                provider="http_webhook",
+                data={
+                    "status_code": status_code,
+                    "url": url,
+                },
+                outcome_ambiguous=status_code >= 500,
+            )
         except Exception as exc:
             self._record_failure(integration_name)
             return ToolResult(
