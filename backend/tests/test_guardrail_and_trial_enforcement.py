@@ -99,9 +99,10 @@ def test_guardrail_function_shape_unchanged():
     assert '"can_solve": True' in src
     # Exactly TWO blocking reasons: 'ticket not found' + the empty-tenant one.
     # Any THIRD reason (like the old 'ticket needs action') is a regression.
-    assert src.count('"can_solve": False') == 2, (
+    count = src.count('"can_solve": False')
+    assert count == 2, (
         "guardrail must have exactly 2 blocking paths (not-found + empty "
-        f"tenant), found {src.count('\"can_solve\": False')}"
+        f"tenant), found {count}"
     )
     assert '0 agents and 0 KB documents' in src
     assert 'ticket not found' in src

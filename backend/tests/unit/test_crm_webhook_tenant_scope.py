@@ -99,8 +99,11 @@ def test_build_crm_parwa_ticket_id_is_tenant_scoped_and_within_column_limit():
 
 
 def test_find_ticket_by_crm_id_filters_by_company_id(monkeypatch):
+    import sqlalchemy
     from database.models import tickets as ticket_models
     from app.services.crm_resolution_service import CRMResolutionService
+
+    monkeypatch.setattr(sqlalchemy, "or_", lambda *args: args[0])
 
     class _FakeCol:
         def __init__(self, name):
