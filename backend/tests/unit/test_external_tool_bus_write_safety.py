@@ -261,3 +261,26 @@ async def test_outbound_webhook_5xx_is_ambiguous_and_records_failure(monkeypatch
     assert result.outcome_ambiguous is True
     assert successes == []
     assert len(failures) == 1
+
+
+@pytest.mark.asyncio
+async def test_outbound_webhook_transport_failure_is_ambiguous(monkeypatch):
+    bus = _ready_bus(monkeypatch)
+
+    def failed_post(*_args):
+        raise RuntimeError("connection dropped after request")
+
+    monkeypatch.setattr(
+        "app.security.outbound_url.post_public_https_url",
+        failed_post,
+    )
+
+    result = await bus.send_webhook(
+        "parwa",
+        "tenant-1",
+        "https://hooks.example.test/events",
+        {"event": "ticket.updated"},
+    )
+
+    assert result.success is False
+    assert result.outcome_ambiguous is True
