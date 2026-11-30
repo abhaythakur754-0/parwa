@@ -34,11 +34,9 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("parwa.remote_builder")
 
-# Builder service URL (migrated 2026-10-09 from preview-chat-ac11d6a7… which died).
-# Live-verified: /api/health 200, service=parwa-builder-agent v1.0.0.
-# NOTE: that deployment currently runs auth:open + llm_ready:false — owner must
-# configure LLM keys in .env.secrets there; our X-API-Key is sent regardless.
-DEFAULT_BUILDER_URL = "https://p11668uhxhd1-d.space-z.ai"
+# Kept as an empty compatibility constant: the service URL must be
+# explicitly configured through BUILDER_SERVICE_URL or BUILDER_API_URL.
+DEFAULT_BUILDER_URL = ""
 
 # ── Auth (Builder service enforces X-API-Key on all non-health routes) ──
 
@@ -56,12 +54,22 @@ def _builder_headers() -> Dict[str, str]:
 
 
 def get_builder_url() -> str:
-    """Get the Builder service URL.
+    """Get an explicitly configured Builder service URL.
 
-    Uses BUILDER_SERVICE_URL env var if set, otherwise defaults to the
-    hardcoded public URL (user doesn't need to add env var on Render).
+    BUILDER_SERVICE_URL is the canonical runtime setting. BUILDER_API_URL
+    remains accepted for compatibility with the sandbox workflow.
     """
-    return os.environ.get("BUILDER_SERVICE_URL", DEFAULT_BUILDER_URL).rstrip("/")
+    url = (
+        os.environ.get("BUILDER_SERVICE_URL")
+        or os.environ.get("BUILDER_API_URL")
+        or ""
+    ).strip()
+    if not url:
+        raise RuntimeError(
+            "BUILDER_SERVICE_URL (or BUILDER_API_URL) is required; "
+            "remote Builder calls are disabled."
+        )
+    return url.rstrip("/")
 
 
 async def call_remote_builder(
