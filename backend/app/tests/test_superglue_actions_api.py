@@ -258,3 +258,136 @@ class TestPersistedActionLookupAndOverride:
         assert response.json()["tool_id"] == "refund-tool"
         assert calls == [("tenant-a", "refund-tool", False, db)]
 
+
+class TestExecutionReconciliationEndpoint:
+    def test_reconcile_without_database_returns_503(self):
+        client = _make_client()
+        resp = client.post(
+            "/api/superglue/actions/executions/reconcile",
+            json={"idempotency_key": "tenant-a:t1:refund", "resolution": "completed"},
+        )
+        assert resp.status_code == 503
+
+    def test_reconcile_ambiguous_execution_is_tenant_scoped(self):
+        from database.models.core import SuperglueCallQueue, TicketToolExecution
+
+        exec_row = SimpleNamespace(
+            idempotency_key="tenant-a:t1:refund",
+            company_id="tenant-a",
+            ticket_id="t1",
+            tool_id="refund",
+            action="refund",
+            status="ambiguous",
+            error_message="Provider outcome unknown",
+            executed_at=None,
+        )
+        queue_row = SimpleNamespace(
+            idempotency_key="tenant-a:t1:refund",
+            company_id="tenant-a",
+            status="ambiguous",
+            completed_at=None,
+            error_message="Provider outcome unknown",
+        )
+
+        class Query:
+            def __init__(self, rows):
+                self._rows = rows
+                self.filters = []
+
+            def filter(self, *conditions):
+                self.filters.extend(conditions)
+                return self
+
+            def first(self):
+                return self._rows[0] if self._rows else None
+
+            def all(self):
+                return list(self._rows)
+
+        class DB:
+            def __init__(self):
+                self.committed = False
+                self.queries = {}
+
+            def query(self, model):
+                if model is TicketToolExecution:
+                    q = Query([exec_row])
+                elif model is SuperglueCallQueue:
+                    q = Query([queue_row])
+                else:
+                    q = Query([])
+                self.queries[model] = q
+                return q
+
+            def commit(self):
+                self.committed = True
+
+        db = DB()
+        resp = _make_client(db=db).post(
+            "/api/superglue/actions/executions/reconcile",
+            json={
+                "idempotency_key": "tenant-a:t1:refund",
+                "resolution": "completed",
+                "note": "Verified in Stripe dashboard",
+            },
+        )
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "completed"
+        assert data["executed_at"] is not None
+        assert db.committed is True
+        assert exec_row.status == "completed"
+        assert exec_row.error_message == "Verified in Stripe dashboard"
+        assert queue_row.status == "completed"
+        assert any(
+            "ticket_tool_executions.company_id" in str(c)
+            for c in db.queries[TicketToolExecution].filters
+        )
+
+    def test_reconcile_rejects_non_ambiguous_execution(self):
+        from database.models.core import TicketToolExecution
+
+        exec_row = SimpleNamespace(
+            idempotency_key="tenant-a:t1:refund",
+            company_id="tenant-a",
+            status="completed",
+        )
+
+        class Query:
+            def filter(self, *_args):
+                return self
+
+            def first(self):
+                return exec_row
+
+        class DB:
+            def query(self, model):
+                assert model is TicketToolExecution
+                return Query()
+
+        resp = _make_client(db=DB()).post(
+            "/api/superglue/actions/executions/reconcile",
+            json={"idempotency_key": "tenant-a:t1:refund", "resolution": "failed"},
+        )
+        assert resp.status_code == 409
+
+    def test_reconcile_missing_execution_returns_404(self):
+        class Query:
+            def filter(self, *_args):
+                return self
+
+            def first(self):
+                return None
+
+        class DB:
+            def query(self, _model):
+                return Query()
+
+        resp = _make_client(db=DB()).post(
+            "/api/superglue/actions/executions/reconcile",
+            json={"idempotency_key": "tenant-b:t1:refund", "resolution": "failed"},
+        )
+        assert resp.status_code == 404
+
+

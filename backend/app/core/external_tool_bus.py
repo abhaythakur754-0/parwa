@@ -294,7 +294,10 @@ class ExternalToolBus:
         try:
             result = await self._send_sms_via_provider(company_id, to, body)
             if result:
-                self._record_success(integration_name)
+                if result.success:
+                    self._record_success(integration_name)
+                else:
+                    self._record_failure(integration_name)
                 return result
         except Exception as exc:
             logger.warning("sms_provider_failed: %s", str(exc)[:200])
@@ -344,33 +347,50 @@ class ExternalToolBus:
     async def _send_sms_via_provider(
         self, company_id: str, to: str, body: str,
     ) -> Optional[ToolResult]:
-        """Send SMS via ProviderFactory (uses registered provider)."""
-        from app.core.providers import ProviderFactory
+        """Send SMS via ProviderFactory (uses any active tenant SMS provider)."""
+        from app.core.providers import ProviderFactory, ProviderRegistry
 
         if not self._db:
             return None
 
-        try:
-            provider = await ProviderFactory.create_from_config(
-                db=self._db, company_id=company_id, category="sms", provider_type="twilio",
-            )
-        except (KeyError, ValueError):
+        registered = list(ProviderRegistry.list_by_category("sms").keys())
+        candidates = registered or ["twilio", "vonage"]
+        if "twilio" in candidates:
+            candidates = ["twilio"] + [c for c in candidates if c != "twilio"]
+
+        provider = None
+        matched_type = "twilio"
+        for candidate in candidates:
+            try:
+                provider = await ProviderFactory.create_from_config(
+                    db=self._db,
+                    company_id=company_id,
+                    category="sms",
+                    provider_type=candidate,
+                )
+                matched_type = candidate
+                break
+            except (KeyError, ValueError):
+                continue
+
+        if provider is None:
             # No DB config found — fall through to env-var path.
             return None
 
         result = await provider.send_sms(to=to, message=body)
+        result_data = result.data or {}
         if result.success:
-                return ToolResult(
-                    success=True,
-                    channel=Channel.SMS,
-                    provider="twilio",
-                    message_id=(result.data or {}).get("message_id") or (result.data or {}).get("sid", ""),
-                    data=result.data or {},
-                )
+            return ToolResult(
+                success=True,
+                channel=Channel.SMS,
+                provider=str(result_data.get("provider") or matched_type),
+                message_id=result_data.get("message_id") or result_data.get("sid", ""),
+                data=result_data,
+            )
         return ToolResult(
             success=False,
             channel=Channel.SMS,
-            provider="twilio",
+            provider=str(result_data.get("provider") or matched_type),
             error=result.message,
             outcome_ambiguous=getattr(result, "outcome_ambiguous", False),
         )
@@ -489,7 +509,10 @@ class ExternalToolBus:
                 company_id, recipients, subject, body, html_body, cc, bcc,
             )
             if result:
-                self._record_success(integration_name)
+                if result.success:
+                    self._record_success(integration_name)
+                else:
+                    self._record_failure(integration_name)
                 return result
         except Exception as exc:
             logger.warning("email_provider_failed: %s", str(exc)[:200])
@@ -548,17 +571,33 @@ class ExternalToolBus:
         cc: list[str] | None,
         bcc: list[str] | None,
     ) -> Optional[ToolResult]:
-        """Send email via ProviderFactory (uses registered provider)."""
-        from app.core.providers import ProviderFactory
+        """Send email via ProviderFactory (uses any active tenant email provider)."""
+        from app.core.providers import ProviderFactory, ProviderRegistry
 
         if not self._db:
             return None
 
-        try:
-            provider = await ProviderFactory.create_from_config(
-                db=self._db, company_id=company_id, category="email", provider_type="brevo",
-            )
-        except (KeyError, ValueError):
+        registered = list(ProviderRegistry.list_by_category("email").keys())
+        candidates = registered or ["brevo", "sendgrid", "aws_ses", "mailgun", "postmark"]
+        if "brevo" in candidates:
+            candidates = ["brevo"] + [c for c in candidates if c != "brevo"]
+
+        provider = None
+        matched_type = "brevo"
+        for candidate in candidates:
+            try:
+                provider = await ProviderFactory.create_from_config(
+                    db=self._db,
+                    company_id=company_id,
+                    category="email",
+                    provider_type=candidate,
+                )
+                matched_type = candidate
+                break
+            except (KeyError, ValueError):
+                continue
+
+        if provider is None:
             # No DB config found — fall through to env-var path.
             return None
 
@@ -567,18 +606,19 @@ class ExternalToolBus:
             subject=subject,
             body=html_body or body,
         )
+        result_data = result.data or {}
         if result.success:
-                return ToolResult(
-                    success=True,
-                    channel=Channel.EMAIL,
-                    provider="brevo",
-                    message_id=(result.data or {}).get("message_id") or (result.data or {}).get("messageId", ""),
-                    data=result.data or {},
-                )
+            return ToolResult(
+                success=True,
+                channel=Channel.EMAIL,
+                provider=str(result_data.get("provider") or matched_type),
+                message_id=result_data.get("message_id") or result_data.get("messageId", ""),
+                data=result_data,
+            )
         return ToolResult(
             success=False,
             channel=Channel.EMAIL,
-            provider="brevo",
+            provider=str(result_data.get("provider") or matched_type),
             error=result.message,
             outcome_ambiguous=getattr(result, "outcome_ambiguous", False),
         )
@@ -998,18 +1038,20 @@ class ExternalToolBus:
                 headers,
                 10.0,
             )
-            if 200 <= status_code < 300:
+            success = 200 <= status_code < 300
+            if success:
                 self._record_success(integration_name)
             else:
                 self._record_failure(integration_name)
             return ToolResult(
-                success=200 <= status_code < 300,
+                success=success,
                 channel=Channel.WEBHOOK,
                 provider="http_webhook",
                 data={
                     "status_code": status_code,
                     "url": url,
                 },
+                error="" if success else f"Webhook returned HTTP {status_code}",
                 outcome_ambiguous=status_code >= 500,
             )
         except Exception as exc:

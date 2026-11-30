@@ -70,7 +70,7 @@ class MailgunProvider(EmailProvider):
         ]
 
     def get_capabilities(self) -> List[str]:
-        return ["send_email", "templates", "webhooks", " inbound_routing"]
+        return ["send_email", "templates", "webhooks", "inbound_routing"]
 
     # ── Helpers ──────────────────────────────────────────────────────────
 

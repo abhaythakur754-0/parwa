@@ -8,7 +8,7 @@ BC-008: All schemas are strict — validation errors are caught by FastAPI.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -62,3 +62,10 @@ class PersistClassificationResponse(BaseModel):
     needs_approval: bool
     regulatory_frameworks: list[str]
     is_active: bool
+
+
+class ReconcileExecutionRequest(BaseModel):
+    """Operator reconciliation payload for an ambiguous tool execution."""
+    idempotency_key: str = Field(..., min_length=1, max_length=512)
+    resolution: Literal["completed", "failed"]
+    note: Optional[str] = Field(None, max_length=500)

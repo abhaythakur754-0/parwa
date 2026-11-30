@@ -364,3 +364,98 @@ async def test_brevo_database_provider_uses_canonical_message_id(monkeypatch):
     assert result.success is True
     assert result.message_id == "brevo-msg-123"
 
+
+@pytest.mark.asyncio
+async def test_sms_database_dispatch_supports_non_twilio_registered_providers(monkeypatch):
+    from app.core.providers import ProviderFactory
+    from app.core.providers.base_provider import ProviderResult
+
+    bus = _ready_bus(monkeypatch, db=object())
+    tried = []
+
+    class VonageStub:
+        async def send_sms(self, **_kwargs):
+            return ProviderResult.ok(
+                "SMS sent",
+                data={"message_id": "vonage-msg-1", "provider": "vonage"},
+            )
+
+    async def fake_create_from_config(db, company_id, category, provider_type):
+        tried.append((category, provider_type))
+        if provider_type == "twilio":
+            raise ValueError("No active configuration for sms/twilio")
+        if provider_type == "vonage":
+            return VonageStub()
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(ProviderFactory, "create_from_config", fake_create_from_config)
+
+    result = await bus._send_sms_via_provider("tenant-1", "+15551234567", "hello")
+
+    assert result is not None
+    assert result.success is True
+    assert result.provider == "vonage"
+    assert result.message_id == "vonage-msg-1"
+    assert tried == [("sms", "twilio"), ("sms", "vonage")]
+
+
+@pytest.mark.asyncio
+async def test_email_database_dispatch_supports_non_brevo_registered_providers(monkeypatch):
+    from app.core.providers import ProviderFactory
+    from app.core.providers.base_provider import ProviderResult
+
+    bus = _ready_bus(monkeypatch, db=object())
+    tried = []
+
+    class SendGridStub:
+        async def send_email(self, **_kwargs):
+            return ProviderResult.ok(
+                "Email sent",
+                data={"message_id": "sg-msg-42", "provider": "sendgrid"},
+            )
+
+    async def fake_create_from_config(db, company_id, category, provider_type):
+        tried.append((category, provider_type))
+        if provider_type == "sendgrid":
+            return SendGridStub()
+        raise ValueError(f"No active configuration for {category}/{provider_type}")
+
+    monkeypatch.setattr(ProviderFactory, "create_from_config", fake_create_from_config)
+
+    result = await bus._send_email_via_provider(
+        "tenant-1",
+        ["customer@example.test"],
+        "Subject",
+        "Body",
+        "",
+        None,
+        None,
+    )
+
+    assert result is not None
+    assert result.success is True
+    assert result.provider == "sendgrid"
+    assert result.message_id == "sg-msg-42"
+    assert tried[:2] == [("email", "brevo"), ("email", "sendgrid")]
+
+
+@pytest.mark.asyncio
+async def test_outbound_webhook_non_2xx_populates_error_message(monkeypatch):
+    bus = _ready_bus(monkeypatch)
+    monkeypatch.setattr(
+        "app.security.outbound_url.post_public_https_url",
+        lambda *_args: (502, "bad gateway"),
+    )
+
+    result = await bus.send_webhook(
+        "parwa",
+        "tenant-1",
+        "https://hooks.example.test/events",
+        {"event": "ticket.updated"},
+    )
+
+    assert result.success is False
+    assert result.outcome_ambiguous is True
+    assert "HTTP 502" in result.error
+
+

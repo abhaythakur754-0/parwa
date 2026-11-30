@@ -37,7 +37,8 @@ def test_no_provider_credentials_skip_without_live_requests(monkeypatch, capsys)
 
     assert result == 0
     output = capsys.readouterr().out
-    assert "Provider sandbox summary: 0/0" in output
+    assert "Provider read-only summary: 0/0 configured connections passed" in output
+    assert "Provider sandbox summary: 0 verifiably sandbox credentials passed (Stripe test mode)" in output
     assert "SKIP brevo" in output
     assert "PASS" not in output
 

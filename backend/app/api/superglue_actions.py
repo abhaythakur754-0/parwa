@@ -10,11 +10,13 @@ Endpoints:
 - GET    /api/superglue/actions/{tool_id}   — Get one classification
 - PATCH  /api/superglue/actions/{tool_id}/override — Toggle approval_required_override
 - GET    /api/superglue/actions/executions — Tenant-scoped durable Agent execution history
+- POST   /api/superglue/actions/executions/reconcile — Manually reconcile ambiguous execution
 
 BC-001: All queries scoped to authenticated user's company_id.
 BC-008: Every endpoint wrapped in try/except.
 """
 
+from datetime import datetime, timezone
 import json
 from typing import Optional
 
@@ -35,6 +37,7 @@ from app.schemas.superglue_actions import (
     OverrideRequest,
     PersistClassificationRequest,
     PersistClassificationResponse,
+    ReconcileExecutionRequest,
 )
 from app.services.superglue_action_service import (
     classify_and_persist,
@@ -171,6 +174,81 @@ def list_tool_executions(
         return JSONResponse(
             status_code=500,
             content={"error": {"code": "INTERNAL_ERROR", "message": "Unable to load execution history", "details": None}},
+        )
+
+
+@router.post("/executions/reconcile")
+def reconcile_tool_execution(
+    body: ReconcileExecutionRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """Manually reconcile an ambiguous tenant-owned external tool execution.
+
+    Only records in ``ambiguous`` state for the authenticated user's company_id
+    can transition to ``completed`` or ``failed`` after operator verification.
+    """
+    if db is None:
+        return JSONResponse(
+            status_code=503,
+            content={"error": {"code": "DATABASE_UNAVAILABLE", "message": "Execution reconciliation is unavailable", "details": None}},
+        )
+    try:
+        from database.models.core import SuperglueCallQueue, TicketToolExecution
+
+        company_id = str(getattr(current_user, "company_id", ""))
+        row = (
+            db.query(TicketToolExecution)
+            .filter(
+                TicketToolExecution.company_id == company_id,
+                TicketToolExecution.idempotency_key == body.idempotency_key,
+            )
+            .first()
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Tool execution not found")
+        if row.status != "ambiguous":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Execution status '{row.status}' cannot be manually reconciled",
+            )
+
+        now = datetime.now(timezone.utc)
+        row.status = body.resolution
+        row.executed_at = now if body.resolution == "completed" else None
+        row.error_message = (body.note or f"Manually reconciled as {body.resolution}")[:500]
+
+        queue_rows = (
+            db.query(SuperglueCallQueue)
+            .filter(
+                SuperglueCallQueue.company_id == company_id,
+                SuperglueCallQueue.idempotency_key == body.idempotency_key,
+                SuperglueCallQueue.status == "ambiguous",
+            )
+            .all()
+        )
+        for qrow in queue_rows:
+            qrow.status = body.resolution
+            qrow.completed_at = now
+            qrow.error_message = row.error_message
+
+        db.commit()
+        return {
+            "idempotency_key": row.idempotency_key,
+            "ticket_id": row.ticket_id,
+            "tool_id": row.tool_id,
+            "action": row.action,
+            "status": row.status,
+            "executed_at": row.executed_at.isoformat() if row.executed_at else None,
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        if hasattr(db, "rollback"):
+            db.rollback()
+        return JSONResponse(
+            status_code=500,
+            content={"error": {"code": "INTERNAL_ERROR", "message": "Unable to reconcile execution", "details": None}},
         )
 
 @router.get("/{tool_id}", response_model=ActionSafetyResponse)

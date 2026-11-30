@@ -657,10 +657,14 @@ async def list_webhook_events(
 
     try:
         with get_db_context() as db:
+            company_id = getattr(user, "company_id", None)
+            query = db.query(WebhookEvent)
+            if company_id:
+                query = query.filter(WebhookEvent.company_id == str(company_id))
             events = (
-                db.query(WebhookEvent)
+                query
                 .order_by(WebhookEvent.created_at.desc())
-                .limit(min(limit, 100))
+                .limit(max(1, min(limit, 100)))
                 .all()
             )
 

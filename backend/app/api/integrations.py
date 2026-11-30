@@ -1710,34 +1710,21 @@ async def api_get_stored_analysis(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Retrieve most recent stored CRM analysis for dashboard display.
-    
+
     Returns the analysis that was saved during onboarding so users can
     see their recommendations in the dashboard without re-running analysis.
-    
+
     BC-001: Scoped to authenticated user's company_id.
     """
-    # ── EXTERNAL: get stored analysis from DB (saved by external analyser) ──
-    from database.base import SessionLocal
-    from database.models.core import CRMAnalysisResult
-    _db = SessionLocal()
-    try:
-        result = _db.query(CRMAnalysisResult).filter(
-            CRMAnalysisResult.company_id == str(user.company_id),
-        ).order_by(CRMAnalysisResult.created_at.desc()).first()
-        if result:
-            import json as _json
-            result = _json.loads(result.analysis_json) if result.analysis_json else {}
-        else:
-            result = {}
-    finally:
-        _db.close()
-    
+    from app.services.crm_analyzer_service import CRMAnalyzerService
+
+    result = CRMAnalyzerService(db).get_stored_analysis(str(user.company_id))
     if not result:
         return {
             "success": False,
             "message": "No stored analysis found. Run analysis first.",
         }
-    
+
     return {
         "success": True,
         **result,
