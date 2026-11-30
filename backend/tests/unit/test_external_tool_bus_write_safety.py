@@ -198,3 +198,66 @@ async def test_aws_ses_server_error_is_reported_as_ambiguous_write(monkeypatch):
 
     assert result.success is False
     assert result.outcome_ambiguous is True
+
+
+@pytest.mark.asyncio
+async def test_outbound_webhook_uses_shared_ssrf_safe_egress(monkeypatch):
+    import hashlib
+    import hmac
+
+    bus = _ready_bus(monkeypatch)
+    calls = []
+
+    def safe_post(url, body, headers, timeout):
+        calls.append((url, body, headers, timeout))
+        return 204, ""
+
+    monkeypatch.setattr(
+        "app.security.outbound_url.post_public_https_url",
+        safe_post,
+    )
+    payload = {"event": "ticket.updated", "ticket_id": "t-1"}
+
+    result = await bus.send_webhook(
+        "parwa",
+        "tenant-1",
+        "https://hooks.example.test/events",
+        payload,
+        secret="unit-test-secret",
+    )
+
+    assert result.success is True
+    assert len(calls) == 1
+    url, body, headers, timeout = calls[0]
+    assert url == "https://hooks.example.test/events"
+    assert body == '{"event":"ticket.updated","ticket_id":"t-1"}'
+    expected = hmac.new(
+        b"unit-test-secret", body.encode("utf-8"), hashlib.sha256,
+    ).hexdigest()
+    assert headers["X-PARWA-Signature"] == f"sha256={expected}"
+    assert timeout == 10.0
+
+
+@pytest.mark.asyncio
+async def test_outbound_webhook_5xx_is_ambiguous_and_records_failure(monkeypatch):
+    bus = _ready_bus(monkeypatch)
+    successes = []
+    failures = []
+    monkeypatch.setattr(bus, "_record_success", lambda *args: successes.append(args))
+    monkeypatch.setattr(bus, "_record_failure", lambda *args: failures.append(args))
+    monkeypatch.setattr(
+        "app.security.outbound_url.post_public_https_url",
+        lambda *_args: (503, "upstream unavailable"),
+    )
+
+    result = await bus.send_webhook(
+        "parwa",
+        "tenant-1",
+        "https://hooks.example.test/events",
+        {"event": "ticket.updated"},
+    )
+
+    assert result.success is False
+    assert result.outcome_ambiguous is True
+    assert successes == []
+    assert len(failures) == 1
