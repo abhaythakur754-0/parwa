@@ -204,9 +204,12 @@ async def test_stripe_adapter_sends_provider_idempotency_header(monkeypatch):
         json=lambda: {"id": "re_test_2"},
     )
 
+    clients = []
+
     class _Client:
         def __init__(self, **_kwargs):
             self.post = AsyncMock(return_value=response)
+            clients.append(self)
 
         async def __aenter__(self):
             return self
@@ -226,4 +229,4 @@ async def test_stripe_adapter_sends_provider_idempotency_header(monkeypatch):
     )
 
     assert result.success is True
-    assert provider is not None
+    assert clients[0].post.await_args.kwargs["headers"]["Idempotency-Key"] == "parwa-refund-test-key"
