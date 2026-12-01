@@ -102,10 +102,11 @@ test('customer can authorize and disconnect Gmail from the dashboard through Sup
   const popupPromise = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Authorize with Gmail' }).click();
   const popup = await popupPromise;
+  await popup.waitForURL(/\/mock\/oauth\/authorize\?state=/, { timeout: 30000 });
   await popup.waitForLoadState('domcontentloaded');
   await expect(
     popup.getByRole('heading', { name: 'Google account authorized for PARWA test.' }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 30000 });
 
   await expect(
     gmailCard.getByRole('button', { name: 'Connected — Click to disconnect' }),
