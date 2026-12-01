@@ -43,7 +43,7 @@ test('authenticated customer can load the integrations dashboard using the isola
 
   // This isolated workflow intentionally has no external CRM Analyser key.
   // The dashboard must report that honestly instead of displaying fake recommendations.
-  await expect(page.getByText(/CRM Analyser unavailable/i)).toBeVisible({ timeout: 30000 });
+  await expect(page.getByText(/CRM Analyser unavailable/i).first()).toBeVisible({ timeout: 30000 });
 
   for (const pathname of [
     '/api/auth/me-proxy',
