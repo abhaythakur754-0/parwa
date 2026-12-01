@@ -26,6 +26,7 @@ from app.core.escalation_vault.vault_db import (
 from app.core.parwa_pipeline.state_v2 import PipelineV2State
 
 logger = logging.getLogger("parwa.vault_manager")
+_vault_configuration_error_logged = False
 
 
 class VaultManager:
@@ -248,6 +249,22 @@ class VaultManager:
         try:
             vault_db = get_vault_db()
             return await vault_db.get_pending_resumes(tenant_id)
+        except RuntimeError as e:
+            # The durable vault intentionally fails closed in production when
+            # its server-only Supabase key is absent. The startup poller can
+            # call this once per tenant in a tight loop, so log this config
+            # blocker once instead of flooding production logs.
+            if "refusing in-memory fallback" in str(e):
+                global _vault_configuration_error_logged
+                if not _vault_configuration_error_logged:
+                    logger.error(
+                        "Durable escalation vault is unavailable: configure "
+                        "SUPABASE_SERVICE_ROLE_KEY on the backend service."
+                    )
+                    _vault_configuration_error_logged = True
+            else:
+                logger.error("VaultManager: Failed to get pending resumes: %s", e)
+            return []
         except Exception as e:
             logger.error("VaultManager: Failed to get pending resumes: %s", e)
             return []
