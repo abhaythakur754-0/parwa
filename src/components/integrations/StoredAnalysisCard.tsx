@@ -333,7 +333,7 @@ export function StoredAnalysisCard({ companyId, onConnect }: StoredAnalysisCardP
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => onConnect(rec.integration_key)}
+                          onClick={() => onConnect(rec.integration_key!)}
                           className="shrink-0 border-orange-500/30 text-orange-400 hover:bg-orange-500/10 hover:text-orange-300"
                         >
                           <Plus className="w-4 h-4 mr-1" />

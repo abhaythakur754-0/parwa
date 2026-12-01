@@ -2,25 +2,37 @@
  * POST /api/integrations/analyze
  *
  * Authenticated proxy to PARWA's tenant-scoped CRM analysis endpoint.
- * Do not generate local fallback recommendations: a proxy failure must not
- * look like a successful analysis to the customer.
+ * CRM analysis can poll an external job, so this route deliberately avoids
+ * the shared short-timeout proxy helper.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { backendProxy } from '@/lib/backend-proxy';
+import { getBackendUrl } from '@/lib/backend-url';
 import { getAccessTokenFromCookies } from '@/lib/auth-cookies';
+
+const BACKEND_URL = getBackendUrl();
 
 export async function POST(request: NextRequest) {
   try {
     const authHeader = request.headers.get('authorization');
     const authToken = getAccessTokenFromCookies(request)
       || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined);
-    const body = (await request.text()) || '{}';
+    const origin = process.env.FRONTEND_URL
+      || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+      || (process.env.NODE_ENV === 'production' ? 'https://parwa.buzz' : 'http://localhost:3000');
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Origin': origin,
+      'Referer': `${origin}/`,
+    };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
-    const { response } = await backendProxy('/api/integrations/analyze', {
+    const body = (await request.text()) || '{}';
+    const response = await fetch(`${BACKEND_URL}/api/integrations/analyze`, {
       method: 'POST',
+      headers,
       body,
-      authToken: authToken || undefined,
+      cache: 'no-store',
     });
 
     const responseBody = await response.text();
