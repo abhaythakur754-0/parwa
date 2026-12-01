@@ -32,10 +32,13 @@ Configure these repository secrets before enabling the workflow input:
 - `SUPERGLUE_GMAIL_READ_TOOL_ID`: the raw (not already namespaced) ID of a
   pre-created, tenant-owned Gmail read tool.
 
-The tool must have no required input fields; put a fixed, harmless query in
-its definition. Its request steps must use `method: "GET"`,
-`systemId: "gmail"`, and an HTTPS URL on `gmail.googleapis.com`. Do not
-use a live customer mailbox or a tool with write capabilities.
+The tool must have no required input fields and must contain only the exact
+Gmail profile GET above. Do not add transforms, extra steps, query parameters,
+or a manually supplied Authorization header. Use a dedicated test mailbox,
+not a live customer mailbox. The profile endpoint returns mailbox profile
+metadata only; the smoke does not retrieve message IDs or message contents.
+Use the least-privilege supported Gmail profile scope configured in the
+dedicated OAuth test app.
 
 The workflow creates a temporary SQLite database and encrypts the tenant key
 there using a test-only key. It does not modify production PARWA data. The

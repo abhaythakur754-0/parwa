@@ -22,39 +22,52 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def validate_gmail_read_tool(tool: dict) -> None:
-    """Fail closed unless every request step is a Gmail HTTPS GET."""
+    """Fail closed unless the tool is exactly one OAuth-backed Gmail profile GET."""
     if not isinstance(tool, dict) or tool.get("archived") is True:
         raise ValueError("The configured Gmail read tool is missing or archived")
 
     steps = tool.get("steps")
-    if not isinstance(steps, list) or not steps:
-        raise ValueError("The configured Gmail tool has no execution steps")
+    if not isinstance(steps, list) or len(steps) != 1:
+        raise ValueError("The Gmail smoke tool must contain exactly one request step")
 
-    request_count = 0
-    for step in steps:
-        config = step.get("config") if isinstance(step, dict) else None
-        if not isinstance(config, dict):
-            raise ValueError("The Gmail tool contains an invalid step")
+    step = steps[0]
+    config = step.get("config") if isinstance(step, dict) else None
+    if not isinstance(config, dict) or str(config.get("type") or "").lower() != "request":
+        raise ValueError("The Gmail smoke tool must contain exactly one request step")
 
-        step_type = str(config.get("type") or "").lower()
-        if step_type == "transform":
-            continue
-        if step_type != "request":
-            raise ValueError("Only request and transform steps are allowed in the Gmail smoke tool")
+    if str(config.get("method") or "").upper() != "GET":
+        raise ValueError("The Gmail smoke tool must be read-only (GET requests only)")
+    if str(config.get("systemId") or "").lower() != "gmail":
+        raise ValueError("The Gmail request must use the tenant's Gmail system")
 
-        request_count += 1
-        method = str(config.get("method") or "").upper()
-        if method != "GET":
-            raise ValueError("The Gmail smoke tool must be read-only (GET requests only)")
-        if str(config.get("systemId") or "").lower() != "gmail":
-            raise ValueError("Every Gmail request step must use the tenant's Gmail system")
+    target = urlparse(str(config.get("url") or ""))
+    try:
+        port = target.port
+    except ValueError as exc:
+        raise ValueError("The Gmail profile URL contains an invalid port") from exc
+    if (
+        target.scheme != "https"
+        or target.hostname != "gmail.googleapis.com"
+        or target.path != "/gmail/v1/users/me/profile"
+        or target.query
+        or target.fragment
+        or target.username
+        or target.password
+        or port not in (None, 443)
+    ):
+        raise ValueError(
+            "The Gmail smoke tool must call only "
+            "GET https://gmail.googleapis.com/gmail/v1/users/me/profile"
+        )
 
-        target = urlparse(str(config.get("url") or ""))
-        if target.scheme != "https" or target.hostname != "gmail.googleapis.com":
-            raise ValueError("Gmail request steps must target https://gmail.googleapis.com")
-
-    if request_count == 0:
-        raise ValueError("The Gmail smoke tool contains no provider request step")
+    headers = config.get("headers") or {}
+    if not isinstance(headers, dict):
+        raise ValueError("The Gmail smoke tool request headers are invalid")
+    if any(str(name).lower() == "authorization" for name in headers):
+        raise ValueError(
+            "The Gmail smoke tool must use the tenant's Superglue OAuth credentials, "
+            "not a manually supplied Authorization header"
+        )
 
     schema = tool.get("inputSchema") or {}
     if isinstance(schema, str):
@@ -66,10 +79,8 @@ def validate_gmail_read_tool(tool: dict) -> None:
     required = schema.get("required", []) if isinstance(schema, dict) else []
     if required:
         raise ValueError(
-            "The smoke tool must be configured without required input fields; "
-            "put the fixed read-only query in the tool definition"
+            "The Gmail smoke tool must be configured without required input fields"
         )
-
 
 def _bootstrap_test_tenant(tenant_id: str, tenant_api_key: str) -> None:
     """Create the ephemeral tenant row and persist its service key encrypted."""
