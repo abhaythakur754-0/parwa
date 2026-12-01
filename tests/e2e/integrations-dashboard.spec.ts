@@ -128,3 +128,5 @@ test('customer can authorize and disconnect Gmail from the dashboard through Sup
   await expect(gmailCard.getByRole('button', { name: 'Connect' })).toBeVisible({ timeout: 30000 });
   await expect.poll(() => apiStatuses.get('DELETE /api/superglue/systems/gmail')).toBe(200);
 });
+
+
