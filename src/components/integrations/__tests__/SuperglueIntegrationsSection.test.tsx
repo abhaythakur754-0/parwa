@@ -130,6 +130,49 @@ describe('SuperglueIntegrationsSection', () => {
     expect(screen.getByRole('button', { name: 'Authorize with Gmail' })).toBeEnabled();
   });
 
+  it('shows the SMTP credential fields without requesting an unrelated API key', async () => {
+    const smtpCatalog = {
+      ...MOCK_CATALOG,
+      systems: [
+        ...MOCK_CATALOG.systems,
+        {
+          id: 'custom-smtp',
+          name: 'Custom SMTP',
+          icon: '✉️',
+          url_hint: 'smtp://{smtp_host}:{smtp_port}',
+          category: 'Email',
+          auth_type: 'smtp',
+          auth_schema: [
+            { key: 'smtp_host', label: 'SMTP Host', type: 'text', required: true, placeholder: 'smtp.gmail.com' },
+            { key: 'smtp_port', label: 'SMTP Port', type: 'text', required: true, placeholder: '587' },
+            { key: 'username', label: 'SMTP Username', type: 'text', required: true, placeholder: 'you@example.com' },
+            { key: 'password', label: 'SMTP App Password', type: 'password', required: true },
+            { key: 'from_email', label: 'Sender Email', type: 'email', required: true, placeholder: 'sender@example.com' },
+          ],
+        },
+      ],
+    };
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/systems/catalog')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(smtpCatalog) });
+      }
+      if (url.endsWith('/systems') || url.includes('/systems?')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(MOCK_CONNECTED) });
+      }
+      return Promise.resolve({ ok: false, json: () => Promise.resolve({ detail: 'Not found' }) });
+    });
+
+    render(<SuperglueIntegrationsSection />);
+    const smtpCard = await screen.findByTestId('integration-card-custom-smtp');
+    fireEvent.click(within(smtpCard).getByText('Connect'));
+
+    expect(await screen.findByText('Connect Custom SMTP')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('smtp.gmail.com')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('587')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('sender@example.com')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('sk_••••••••••••')).not.toBeInTheDocument();
+  });
+
   it('closing the modal cancels the connect form', async () => {
     render(<SuperglueIntegrationsSection />);
 

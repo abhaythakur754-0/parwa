@@ -82,7 +82,15 @@ POPULAR_SYSTEMS: List[Dict[str, Any]] = [
     {"id": "gmail",        "name": "Gmail",             "icon": "📧", "url_hint": "https://gmail.googleapis.com",   "category": "Email",         "auth_type": "oauth"},
     {"id": "brevo",        "name": "Brevo",             "icon": "📧", "url_hint": "https://api.brevo.com",          "category": "Email",         "auth_type": "api_key"},
     {"id": "sendgrid",     "name": "SendGrid",          "icon": "📧", "url_hint": "https://api.sendgrid.com",       "category": "Email",         "auth_type": "api_key"},
-    {"id": "custom-smtp",  "name": "Custom SMTP",       "icon": "✉️", "url_hint": "",                               "category": "Email",         "auth_type": "smtp"},
+    {"id": "custom-smtp",  "name": "Custom SMTP",       "icon": "✉️", "url_hint": "smtp://{smtp_host}:{smtp_port}", "category": "Email", "auth_type": "smtp",
+     "auth_schema": [
+         {"key": "smtp_host", "label": "SMTP Host", "type": "text", "required": True, "placeholder": "smtp.gmail.com"},
+         {"key": "smtp_port", "label": "SMTP Port", "type": "text", "required": True, "placeholder": "587"},
+         {"key": "username", "label": "SMTP Username", "type": "text", "required": True, "placeholder": "you@example.com"},
+         {"key": "password", "label": "SMTP App Password", "type": "password", "required": True},
+         {"key": "from_email", "label": "Sender Email", "type": "email", "required": True, "placeholder": "sender@example.com"},
+         {"key": "use_tls", "label": "Use TLS", "type": "text", "required": False, "placeholder": "true"},
+     ]},
 
     # ── Payments ──
     {"id": "stripe",       "name": "Stripe",            "icon": "💳", "url_hint": "https://api.stripe.com",         "category": "Payments",      "auth_type": "api_key"},
@@ -138,6 +146,26 @@ CRM_SYSTEM_IDS = {"hubspot", "zendesk", "salesforce", "freshdesk", "zoho", "pipe
 # Systems that are database-type — these get a DBConnection record +
 # Superglue auto-reads the schema + generates query tools.
 DATABASE_SYSTEM_IDS = {"postgres", "mysql", "mongodb", "snowflake", "bigquery", "supabase-db"}
+
+def _provider_test_catalog_key(system_id: str) -> str:
+    """Map dashboard aliases onto the existing provider health checks."""
+    return "smtp" if system_id == "custom-smtp" else system_id
+
+
+def _normalize_razorpay_credentials(credentials: Dict[str, Any]) -> Dict[str, Any]:
+    """Accept the dashboard and manual catalogue credential field names."""
+    values = dict(credentials or {})
+    if values.get("key_id"):
+        key_id = values.get("key_id")
+        key_secret = values.get("api_key") or values.get("api_secret") or values.get("key_secret")
+    else:
+        key_id = values.get("api_key")
+        key_secret = values.get("api_secret") or values.get("key_secret")
+    return {
+        "api_key": str(key_id or ""),
+        "api_secret": str(key_secret or ""),
+    }
+
 
 
 # ── Pydantic models ───────────────────────────────────────────────────
@@ -351,7 +379,10 @@ async def create_system(
         # and credentials are stored on that tenant's service-account connection.
         definition_url = f"{req.db_type or 'postgresql'}://localhost:{req.db_port or 5432}/{req.db_name}"
     else:
-        definition_url = system_definition.get("url_hint") or req.url
+        definition_url = (
+            req.url if auth_type == "smtp"
+            else system_definition.get("url_hint") or req.url
+        )
 
     result = await superglue_client.create_system(
         system_id=req.system_id,
@@ -1107,7 +1138,8 @@ async def test_system(
     # A GET to an API root can return 200 without authenticating. Use the
     # integration catalog's real test endpoint for known providers.
     from app.core.integration_catalog import get_integration_by_key
-    catalog_entry = get_integration_by_key(system_id)
+    catalog_key = _provider_test_catalog_key(system_id)
+    catalog_entry = get_integration_by_key(catalog_key)
 
     if catalog_entry:
         normalized = dict(credentials)
@@ -1148,9 +1180,11 @@ async def test_system(
                 normalized["company_domain"] = urlparse(system_url).hostname.split(".")[0]
         elif system_id == "twilio" and token:
             normalized["auth_token"] = token
+        elif system_id == "razorpay":
+            normalized = _normalize_razorpay_credentials(credentials)
 
         test_result = await asyncio.to_thread(
-            IntegrationService(db)._test_credentials, system_id, normalized
+            IntegrationService(db)._test_credentials, catalog_key, normalized
         )
         works = bool(test_result.get("success"))
         if integration:

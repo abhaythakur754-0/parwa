@@ -15,6 +15,7 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -25,6 +26,20 @@ class ProviderCheck:
     name: str
     provider_class: type
     env_fields: dict[str, tuple[str, ...]]
+
+
+class _RazorpayCatalogAdapter:
+    """Use the dashboard's authenticated, read-only Razorpay credential check."""
+
+    async def test_connection(self, credentials: dict[str, Any]) -> SimpleNamespace:
+        from app.services.integration_service import IntegrationService
+
+        result = await asyncio.to_thread(
+            IntegrationService(None)._test_credentials,
+            "razorpay",
+            credentials,
+        )
+        return SimpleNamespace(success=bool(result.get("success")))
 
 
 def _env_value(*names: str) -> str:
@@ -75,6 +90,10 @@ def _provider_checks() -> list[ProviderCheck]:
         ProviderCheck("stripe", StripeProvider, {
             "api_key": ("STRIPE_SECRET_KEY", "STRIPE_API_KEY"),
         }),
+        ProviderCheck("razorpay", _RazorpayCatalogAdapter, {
+            "api_key": ("RAZORPAY_KEY_ID",),
+            "api_secret": ("RAZORPAY_KEY_SECRET",),
+        }),
     ]
 
 
@@ -87,11 +106,12 @@ async def _run_check(check: ProviderCheck) -> tuple[bool, str]:
     if missing:
         return False, "missing:" + ",".join(missing)
 
-    # Only Stripe exposes a credential prefix that reliably distinguishes its
-    # test environment from live mode. Do not contact Stripe with a live key
-    # from a workflow explicitly requiring sandbox verification.
+    # Do not contact a live payment account from a workflow requiring
+    # sandbox verification. Both providers use distinct test-key prefixes.
     if check.name == "stripe" and not credentials["api_key"].startswith("sk_test_"):
         return False, "not_sandbox:Stripe key is not a test-mode key"
+    if check.name == "razorpay" and not credentials["api_key"].startswith("rzp_test_"):
+        return False, "not_sandbox:Razorpay key is not a test-mode key"
 
     if check.name == "aws_ses" and importlib.util.find_spec("boto3") is None:
         return False, "missing_dependency:boto3"
@@ -122,16 +142,22 @@ async def _main(args: argparse.Namespace) -> int:
         configured += 1
         if passed:
             print(f"PASS {check.name}: read-only connection verified")
-            if check.name == "stripe":
+            if check.name in {"stripe", "razorpay"}:
                 sandbox_verified += 1
         else:
             failed += 1
             print(f"FAIL {check.name}: provider connection check failed (credentials not shown)")
 
     print(f"Provider read-only summary: {configured - failed}/{configured} configured connections passed")
-    print(f"Provider sandbox summary: {sandbox_verified} verifiably sandbox credentials passed (Stripe test mode)")
+    print(
+        f"Provider sandbox summary: {sandbox_verified} verifiably sandbox credentials passed "
+        "(Stripe sk_test / Razorpay rzp_test)"
+    )
     if args.require_one and sandbox_verified == 0:
-        print("FAIL: no verifiably sandbox provider credentials were configured; Stripe requires an sk_test_ key")
+        print(
+            "FAIL: no verifiably sandbox payment credentials were configured; "
+            "use Stripe sk_test_ or Razorpay rzp_test_ keys"
+        )
         return 2
     return 1 if failed else 0
 
@@ -139,11 +165,11 @@ async def _main(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=(
-        "brevo", "sendgrid", "aws_ses", "mailgun", "postmark", "twilio", "vonage", "stripe",
+        "brevo", "sendgrid", "aws_ses", "mailgun", "postmark", "twilio", "vonage", "stripe", "razorpay",
     ))
     parser.add_argument(
         "--require-one", action="store_true",
-        help="Fail unless a verifiably sandbox credential is connected (currently Stripe test mode).",
+        help="Fail unless a Stripe or Razorpay test-mode key passes its read-only connection check.",
     )
     return asyncio.run(_main(parser.parse_args()))
 

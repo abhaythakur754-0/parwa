@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       require_provider_sandbox:
-        description: "Fail unless a verifiable sandbox credential is configured (currently Stripe sk_test; other providers only prove read-only connectivity)"
+        description: "Fail unless a Stripe sk_test or Razorpay rzp_test key passes a read-only sandbox check"
         type: boolean
         required: true
         default: false
@@ -86,6 +86,8 @@ jobs:
           VONAGE_API_KEY: ${{ secrets.VONAGE_API_KEY }}
           VONAGE_API_SECRET: ${{ secrets.VONAGE_API_SECRET }}
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
         run: |
           set -eu
           if [ "${{ inputs.require_provider_sandbox }}" = "true" ]; then

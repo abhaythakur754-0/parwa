@@ -70,7 +70,7 @@ def test_require_one_rejects_live_stripe_key_without_contacting_provider(monkeyp
     assert result == 2
     output = capsys.readouterr().out
     assert "not a test-mode key" in output
-    assert "no verifiably sandbox provider credentials" in output
+    assert "no verifiably sandbox payment credentials" in output
 
 
 def test_require_one_accepts_successful_stripe_test_key(monkeypatch, capsys):

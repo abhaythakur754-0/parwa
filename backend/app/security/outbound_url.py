@@ -184,6 +184,111 @@ def request_public_https_url(
     raise RuntimeError("HTTPS destination connection failed") from last_error
 
 
+
+# SMTP credential probes use the same public-destination policy as HTTPS
+# integrations, with the socket pinned to the validated DNS address.
+_SMTP_ALLOWED_PORTS = {25, 465, 587, 2525}
+
+
+def _resolve_public_smtp_destination(host: str, port: int) -> tuple[str, str]:
+    if not isinstance(host, str) or not host.strip():
+        raise ValueError("SMTP host is required")
+    host = host.strip().strip("[]").rstrip(".").lower()
+    if any(ord(char) < 32 or ord(char) == 127 for char in host) or "\\" in host:
+        raise ValueError("SMTP host contains invalid characters")
+    if (
+        host in _BLOCKED_HOSTS
+        or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa"))
+    ):
+        raise ValueError("SMTP host is not publicly routable")
+    if port not in _SMTP_ALLOWED_PORTS:
+        raise ValueError("SMTP port must be one of 25, 465, 587, or 2525")
+
+    try:
+        try:
+            addresses = [ipaddress.ip_address(host)]
+        except ValueError:
+            resolved = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            addresses = [
+                ipaddress.ip_address(item[4][0].split("%", 1)[0])
+                for item in resolved
+            ]
+    except (OSError, ValueError) as exc:
+        raise ValueError("SMTP host could not be safely resolved") from exc
+
+    if not addresses or any(not address.is_global for address in addresses):
+        raise ValueError("SMTP host must resolve only to public IP addresses")
+    return host, str(addresses[0])
+
+
+def verify_public_smtp_login(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    use_tls: bool = True,
+    timeout: float = 10.0,
+) -> None:
+    """Verify SMTP login over TLS without sending email or resolving twice."""
+    import smtplib
+
+    if not username or not password:
+        raise ValueError("SMTP username and password are required")
+    if not use_tls:
+        raise ValueError("TLS is required for SMTP credential verification")
+
+    host, address = _resolve_public_smtp_destination(host, int(port))
+    context = ssl.create_default_context()
+
+    class _PinnedSMTP(smtplib.SMTP):
+        def __init__(self):
+            self._pinned_address = address
+            super().__init__(host=host, port=int(port), timeout=timeout)
+
+        def _get_socket(self, _host, target_port, target_timeout):
+            return socket.create_connection(
+                (self._pinned_address, target_port),
+                target_timeout,
+            )
+
+    class _PinnedSMTPSSL(smtplib.SMTP_SSL):
+        def __init__(self):
+            self._pinned_address = address
+            self._pinned_context = context
+            super().__init__(
+                host=host,
+                port=int(port),
+                timeout=timeout,
+                context=context,
+            )
+
+        def _get_socket(self, _host, target_port, target_timeout):
+            raw_socket = socket.create_connection(
+                (self._pinned_address, target_port),
+                target_timeout,
+            )
+            try:
+                return self._pinned_context.wrap_socket(
+                    raw_socket,
+                    server_hostname=host,
+                )
+            except Exception:
+                raw_socket.close()
+                raise
+
+    if int(port) == 465:
+        with _PinnedSMTPSSL() as server:
+            server.ehlo()
+            server.login(username, password)
+        return
+
+    with _PinnedSMTP() as server:
+        server.ehlo()
+        server.starttls(context=context)
+        server.ehlo()
+        server.login(username, password)
+
+
 def post_public_https_url(
     value: str,
     payload: str,

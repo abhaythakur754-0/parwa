@@ -480,15 +480,22 @@ export function SuperglueIntegrationsSection() {
                     </div>
                   ))}
                   <div>
-                    <label className="block text-xs text-zinc-400 mb-1">API Key / Token{formSystem.auth_type === 'api_key' ? ' *' : ''}</label>
-                    <input
-                      type="password"
-                      value={formApiKey}
-                      onChange={(e) => setFormApiKey(e.target.value)}
-                      placeholder="sk_••••••••••••"
-                      className="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-violet-500/50 font-mono"
-                    />
-                    <p className="text-[10px] text-zinc-600 mt-1">Stored securely in Superglue. Never exposed to the frontend.</p>
+                    {formSystem.auth_type !== 'smtp' && (
+                      <>
+                        <label className="block text-xs text-zinc-400 mb-1">
+                          {formSystem.id === 'razorpay' ? 'Key Secret' : 'API Key / Token'}
+                          {formSystem.auth_type === 'api_key' ? ' *' : ''}
+                        </label>
+                        <input
+                          type="password"
+                          value={formApiKey}
+                          onChange={(e) => setFormApiKey(e.target.value)}
+                          placeholder={formSystem.id === 'razorpay' ? 'Razorpay Key Secret' : 'sk_••••••••••••'}
+                          className="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-violet-500/50 font-mono"
+                        />
+                        <p className="text-[10px] text-zinc-600 mt-1">Stored securely in Superglue. Never exposed to the frontend.</p>
+                      </>
+                    )}
                   </div>
                 </>
               )}

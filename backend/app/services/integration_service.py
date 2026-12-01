@@ -488,22 +488,26 @@ class IntegrationService:
         # ── SMTP: special-case — test via real SMTP login, not HTTP ──
         if integration_type == "smtp":
             try:
-                import smtplib
-                smtp_host = config.get("smtp_host", "")
-                smtp_port = int(config.get("smtp_port", 587))
-                username = config.get("username", "")
-                password = config.get("password", "")
-                use_tls = str(config.get("use_tls", "true")).lower() in ("true", "1", "yes")
-                with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
-                    server.ehlo()
-                    if use_tls:
-                        server.starttls()
-                        server.ehlo()
-                    if username and password:
-                        server.login(username, password)
-                return {"success": True, "message": "SMTP login successful — credentials verified."}
+                from app.security.outbound_url import verify_public_smtp_login
+
+                verify_public_smtp_login(
+                    host=str(config.get("smtp_host") or ""),
+                    port=int(config.get("smtp_port") or 587),
+                    username=str(config.get("username") or ""),
+                    password=str(config.get("password") or ""),
+                    use_tls=str(config.get("use_tls", "true")).lower() in ("true", "1", "yes"),
+                    timeout=10.0,
+                )
+                return {
+                    "success": True,
+                    "message": "SMTP login verified over TLS; no email was sent.",
+                }
             except Exception as exc:
-                return {"success": False, "message": f"SMTP login failed: {str(exc)[:200]}"}
+                logger.warning("smtp_connection_check_failed error_type=%s", type(exc).__name__)
+                return {
+                    "success": False,
+                    "message": f"SMTP connection or authentication failed ({type(exc).__name__}).",
+                }
 
         catalog_entry = get_integration_by_key(integration_type)
         if not catalog_entry:

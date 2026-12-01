@@ -526,6 +526,24 @@ CATALOG: List[IntegrationDefinition] = [
         icon_id="stripe", color_gradient="from-indigo-500 to-indigo-400",
     ),
     IntegrationDefinition(
+        key="razorpay", name="Razorpay",
+        description="Access payments and transaction records from Razorpay.",
+        category=IntegrationCategory.PAYMENTS, tier=IntegrationTier.TIER1_PREBUILT,
+        auth_schema=AuthSchema(AuthType.BASIC_AUTH, [
+            AuthField("api_key", "Key ID", "text", True, "rzp_test_xxx"),
+            AuthField("api_secret", "Key Secret", "password", True),
+        ]),
+        test_connection=TestConnectionConfig(
+            "GET",
+            "https://api.razorpay.com/v1/payments?count=1",
+            {},
+            "status_200",
+            "Connected to Razorpay",
+        ),
+        suggested_industries=[ParwaIndustry.SAAS, ParwaIndustry.ECOMMERCE, ParwaIndustry.OTHER],
+        icon_id="razorpay", color_gradient="from-blue-500 to-blue-400",
+    ),
+    IntegrationDefinition(
         key="paypal", name="PayPal",
         description="Access transactions, refunds, and dispute data from PayPal.",
         category=IntegrationCategory.PAYMENTS, tier=IntegrationTier.TIER1_PREBUILT,
