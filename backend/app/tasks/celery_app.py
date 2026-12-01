@@ -523,8 +523,12 @@ for _var in ("CELERY_BROKER_URL", "CELERY_RESULT_BACKEND", "REDIS_URL"):
 from app.config import get_settings as _get_settings
 _settings = _get_settings()
 app.conf.update(
-    broker_url=_strip_redis_db(_settings.CELERY_BROKER_URL),
-    result_backend=_strip_redis_db(_settings.CELERY_RESULT_BACKEND),
+    broker_url=require_redis_tls_verification(normalize_redis_database(
+        _apply_redis_password(_settings.CELERY_BROKER_URL, _settings.REDIS_PASSWORD)
+    )),
+    result_backend=require_redis_tls_verification(normalize_redis_database(
+        _apply_redis_password(_settings.CELERY_RESULT_BACKEND, _settings.REDIS_PASSWORD)
+    )),
     broker_connection_retry_on_startup=False,
     broker_connection_max_retries=1,
 )
