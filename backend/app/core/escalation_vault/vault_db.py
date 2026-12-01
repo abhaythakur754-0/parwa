@@ -514,10 +514,14 @@ class SupabaseVaultDB(VaultStorageBackend):
         self._key = SUPABASE_SERVICE_ROLE_KEY
         self._headers = {
             "apikey": self._key,
-            "Authorization": f"Bearer {self._key}",
             "Content-Type": "application/json",
             "Prefer": "return=representation",
         }
+        # New Supabase sb_secret_* keys are opaque API keys, not JWTs. They
+        # belong in apikey only; putting one in Authorization triggers
+        # Invalid JWT. Legacy service_role keys are JWTs and need both headers.
+        if not self._key.startswith("sb_secret_"):
+            self._headers["Authorization"] = f"Bearer {self._key}"
 
     async def _post(self, path: str, body: Dict) -> Dict:
         import httpx

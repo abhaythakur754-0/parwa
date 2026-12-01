@@ -58,6 +58,16 @@ def test_production_vault_rejects_anon_jwt_as_service_role(monkeypatch):
         vault_db.get_vault_db()
 
 
+def test_supabase_secret_key_is_sent_as_apikey_only(monkeypatch):
+    reset(monkeypatch)
+    secret_key = "sb_secret_" + "x" * 32
+    monkeypatch.setattr(vault_db, "SUPABASE_SERVICE_ROLE_KEY", secret_key)
+    client = vault_db.get_vault_db()
+    assert isinstance(client, vault_db.SupabaseVaultDB)
+    assert client._headers["apikey"] == secret_key
+    assert "Authorization" not in client._headers
+
+
 def test_supabase_secret_key_format_accepted_and_publishable_rejected():
     assert vault_db._is_server_privileged_key("sb_secret_" + "x" * 32)
     assert not vault_db._is_server_privileged_key("sb_publishable_" + "x" * 32)
