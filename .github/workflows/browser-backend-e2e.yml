@@ -60,7 +60,7 @@ jobs:
           DATABASE_URL: sqlite:///./browser-e2e.db
           REDIS_URL: redis://127.0.0.1:6379/0
           JWT_SECRET_KEY: browser-e2e-jwt-secret-minimum-32-bytes
-          DATA_ENCRYPTION_KEY: 12345678901234567890123456789012
+          DATA_ENCRYPTION_KEY: "12345678901234567890123456789012"
           PRICING_SIGNING_KEY: browser-e2e-pricing-signing-key
           FRONTEND_URL: http://localhost:3000
           CORS_ORIGINS: http://localhost:3000

@@ -1,6 +1,12 @@
 """Create an isolated, authenticated tenant for the browser E2E workflow."""
 
+import sys
 import uuid
+from pathlib import Path
+
+# Running this file directly sets sys.path[0] to backend/scripts.
+# Add the backend root so the same app package imports as the server process.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.core.jwt_auth import create_access_token
 from database.base import SessionLocal
