@@ -18,6 +18,11 @@ on:
         type: boolean
         required: true
         default: false
+      verify_gmail_read:
+        description: "Verify a pre-authorized dedicated Gmail test tenant using a GET-only Superglue tool"
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -88,6 +93,20 @@ jobs:
           else
             python backend/scripts/provider_sandbox_smoke.py
           fi
+
+      - name: Verify real Gmail OAuth and read-only Superglue tool execution
+        if: ${{ inputs.verify_gmail_read == true }}
+        working-directory: backend
+        env:
+          ENVIRONMENT: test
+          DATABASE_URL: sqlite:///./gmail-provider-smoke.db
+          DATA_ENCRYPTION_KEY: "12345678901234567890123456789012"
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          SUPERGLUE_TEST_TENANT_ID: ${{ secrets.SUPERGLUE_TEST_TENANT_ID }}
+          SUPERGLUE_TEST_TENANT_API_KEY: ${{ secrets.SUPERGLUE_TEST_TENANT_API_KEY }}
+          SUPERGLUE_GMAIL_READ_TOOL_ID: ${{ secrets.SUPERGLUE_GMAIL_READ_TOOL_ID }}
+        run: python scripts/superglue_gmail_read_smoke.py
 
       - name: Reject unconfirmed mutating sandbox run
         if: ${{ inputs.run_mutating_e2e == true && inputs.confirm_demo_tenants != true }}
