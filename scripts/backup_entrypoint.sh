@@ -48,9 +48,9 @@ validate_env() {
         exit 1
     fi
 
-    # Test database connectivity
-    if ! pg_dump --list "${DATABASE_URL}" &>/dev/null; then
-        log_error "Cannot connect to database using DATABASE_URL"
+    # Verify authentication and query access without starting a full dump.
+    if ! psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -Atqc "SELECT 1" >/dev/null 2>&1; then
+        log_error "Cannot authenticate to database using DATABASE_URL"
         exit 1
     fi
 

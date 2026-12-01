@@ -17,6 +17,7 @@ Table: parwa_escalation_vault
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -32,15 +33,43 @@ logger = logging.getLogger("parwa.escalation_vault")
 # ── Config ────────────────────────────────────────────────────
 
 def _get_supabase_config():
-    """Get Supabase config from Settings (supports .env file loading)."""
+    """Get server-only Supabase vault settings without exposing key material."""
     try:
         from app.config import get_settings
-        s = get_settings()
-        return s.SUPABASE_URL, s.SUPABASE_ANON_KEY
+        settings = get_settings()
+        return (
+            settings.SUPABASE_URL,
+            settings.SUPABASE_SERVICE_ROLE_KEY,
+            settings.is_production,
+        )
     except Exception:
-        return os.environ.get("SUPABASE_URL", ""), os.environ.get("SUPABASE_ANON_KEY", "")
+        environment = os.environ.get("ENVIRONMENT", "development").lower()
+        return (
+            os.environ.get("SUPABASE_URL", ""),
+            os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""),
+            environment == "production",
+        )
 
-SUPABASE_URL, SUPABASE_ANON_KEY = _get_supabase_config()
+
+SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, IS_PRODUCTION = _get_supabase_config()
+
+
+def _is_server_privileged_key(value: str) -> bool:
+    """Accept a Supabase secret key or a legacy JWT with role=service_role."""
+    if not isinstance(value, str) or not value:
+        return False
+    if value.startswith("sb_secret_") and len(value) > len("sb_secret_") + 16:
+        return True
+    try:
+        parts = value.split(".")
+        if len(parts) != 3:
+            return False
+        payload = parts[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
+        return claims.get("role") == "service_role"
+    except Exception:
+        return False
 
 TABLE_VAULT = "parwa_escalation_vault"
 
@@ -482,7 +511,7 @@ class SupabaseVaultDB(VaultStorageBackend):
 
     def __init__(self):
         self._url = SUPABASE_URL.rstrip("/")
-        self._key = SUPABASE_ANON_KEY
+        self._key = SUPABASE_SERVICE_ROLE_KEY
         self._headers = {
             "apikey": self._key,
             "Authorization": f"Bearer {self._key}",
@@ -771,11 +800,12 @@ class SupabaseVaultDB(VaultStorageBackend):
         }
 
     async def health_check(self) -> Dict[str, Any]:
-        return {
-            "backend": "supabase",
-            "status": "healthy",
-            "url": self._url,
-        }
+        try:
+            await self._get(TABLE_VAULT, limit=1)
+            return {"backend": "supabase", "status": "healthy"}
+        except Exception as exc:
+            logger.error("Vault Supabase health check failed: %s", type(exc).__name__)
+            return {"backend": "supabase", "status": "unhealthy"}
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -786,14 +816,19 @@ _vault_db_instance: Optional[VaultStorageBackend] = None
 
 
 def get_vault_db() -> VaultStorageBackend:
-    """Get the vault DB singleton (auto-detects InMemory vs Supabase)."""
+    """Return durable Supabase storage, or a non-production in-memory backend."""
     global _vault_db_instance
     if _vault_db_instance is None:
-        if SUPABASE_URL and SUPABASE_ANON_KEY:
-            logger.info("Vault DB: Using Supabase backend")
+        if SUPABASE_URL and _is_server_privileged_key(SUPABASE_SERVICE_ROLE_KEY):
+            logger.info("Vault DB: Using Supabase service-role backend")
             _vault_db_instance = SupabaseVaultDB()
+        elif IS_PRODUCTION:
+            raise RuntimeError(
+                "Production escalation vault requires SUPABASE_URL and a valid "
+                "SUPABASE_SERVICE_ROLE_KEY; refusing in-memory fallback."
+            )
         else:
-            logger.info("Vault DB: Using InMemory backend")
+            logger.info("Vault DB: Using InMemory backend (non-production only)")
             _vault_db_instance = InMemoryVaultDB()
     return _vault_db_instance
 

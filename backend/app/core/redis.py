@@ -48,6 +48,7 @@ import redis.asyncio as aioredis
 from app.config import get_settings
 from app.logger import get_logger
 from app.core.redis_key_manager import RedisNamespace
+from app.core.redis_url_safety import require_redis_tls_verification, safe_redis_target
 
 logger = get_logger("redis")
 
@@ -350,24 +351,24 @@ async def get_redis() -> aioredis.Redis:
                         retry_on_timeout=True,
                         health_check_interval=30,
                     )
-                    # REDIS_URL is normalized to redis:// (not rediss://) in
-                    # config.py, so no SSL handling needed here.
+                    # Keep TLS for rediss:// and validate the server certificate.
                     # REDIS_URL may already contain credentials (e.g. Upstash).
                     # If a separate REDIS_PASSWORD is supplied, pass it to the
                     # actual connection client rather than merely validating it.
                     if settings.REDIS_PASSWORD:
                         conn_kwargs["password"] = settings.REDIS_PASSWORD
+                    redis_url = require_redis_tls_verification(settings.REDIS_URL)
                     client = aioredis.from_url(
-                        settings.REDIS_URL,
+                        redis_url,
                         **conn_kwargs,
                     )
                     # Test connection
                     await asyncio.wait_for(client.ping(), timeout=3)
                     _redis_client = client
                     logger.info(
-                        "redis_connected url=%s",
-                        settings.REDIS_URL.split("@")[-1]
-                        if "@" in settings.REDIS_URL else "localhost")
+                        "redis_connected target=%s",
+                        safe_redis_target(redis_url),
+                    )
                 except Exception as conn_err:
                     # An in-memory fallback silently loses sessions, locks,
                     # rate limits, and revocation state across processes/restarts.

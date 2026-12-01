@@ -41,6 +41,9 @@ services:
         sync: false
       - key: SUPABASE_ANON_KEY
         sync: false
+      # Elevated key is server-only; required by the RLS-protected escalation vault.
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
       # ── Redis (Render internal) ──
       - key: REDIS_URL
         fromService:
@@ -180,6 +183,9 @@ services:
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_ANON_KEY
+        sync: false
+      # Elevated key is server-only; required by the RLS-protected escalation vault.
+      - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
       # ── Redis (Render internal) ──
       - key: REDIS_URL

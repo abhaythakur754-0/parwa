@@ -115,6 +115,8 @@ class Settings(BaseSettings):
     # When set, Jarvis storage and Escalation Vault use PostgREST instead of InMemory.
     SUPABASE_URL: str = ""
     SUPABASE_ANON_KEY: str = ""
+    # Server-only elevated key for backend services that need to write through PostgREST.
+    SUPABASE_SERVICE_ROLE_KEY: str = ""
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

@@ -29,7 +29,7 @@ TIMESTAMP=$(date -u +%Y%m%d_%H%M%S)  # BC-012: UTC timestamp
 BACKUP_FILE="${BACKUP_DIR}/parwa_${TIMESTAMP}.sql.gz"
 BACKUP_CHECKSUM="${BACKUP_FILE}.sha256"
 LOCK_FILE="${BACKUP_DIR}/.backup.lock"
-LOCK_TIMEOUT=3600  # 1 hour max lock
+LOCK_HELD=false
 
 # ────────────────────────────────────────────────────────────────
 # Logging (UTC timestamps per BC-012)
@@ -120,17 +120,28 @@ EOF
 # ────────────────────────────────────────────────────────────────
 acquire_lock() {
     exec 200>"${LOCK_FILE}"
-    if ! flock -w ${LOCK_TIMEOUT} 200; then
+    # Fail immediately instead of queuing backups. Keep the lock file in place
+    # so callers always lock the same inode.
+    if ! flock -n 200; then
         error "Another backup is already running (lock file: ${LOCK_FILE})"
-        exit 1
+        return 1
     fi
+    LOCK_HELD=true
     log "Lock acquired: ${LOCK_FILE}"
 }
 
 release_lock() {
-    flock -u 200 2>/dev/null || true
-    rm -f "${LOCK_FILE}"
+    if [[ "${LOCK_HELD}" == "true" ]]; then
+        flock -u 200 2>/dev/null || true
+        LOCK_HELD=false
+    fi
 }
+
+cleanup() {
+    unset PGPASSWORD
+    release_lock
+}
+trap cleanup EXIT
 
 # ────────────────────────────────────────────────────────────────
 # Integrity verification
@@ -290,7 +301,6 @@ main() {
         --no-acl \
         --clean \
         --if-exists \
-        --repeatable-read \
         --quote-all-identifiers \
         2>"${BACKUP_FILE}.err" | gzip -9 > "${BACKUP_FILE}"; then
         error "pg_dump failed. Error output:"
@@ -326,9 +336,6 @@ main() {
     # Cleanup old backups
     cleanup_old_backups
 
-    # Release lock
-    release_lock
-
     log "=========================================="
     log "PARWA Database Backup Completed Successfully"
     log "File: ${BACKUP_FILE}"
@@ -340,10 +347,5 @@ main() {
     fi
 }
 
-# Run main function with error handling
-if ! main; then
-    exit_code=$?
-    release_lock 2>/dev/null || true
-    log "Backup failed with exit code ${exit_code}"
-    exit ${exit_code}
-fi
+# Preserve the original failure status; EXIT trap performs lock cleanup.
+main

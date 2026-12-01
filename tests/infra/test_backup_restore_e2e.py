@@ -46,18 +46,17 @@ class TestBackupScript:
         assert has_shebang or is_exec, \
             "backup.sh must either be executable or have a proper shebang"
 
-    def test_uses_repeatable_read(self):
-        """backup.sh must use --repeatable-read (not --serializable-deferrable)."""
+    def test_does_not_pass_unsupported_repeatable_read_flag_to_pg_dump(self):
+        """pg_dump takes a consistent snapshot by default; this is not a pg_dump option."""
         content = load_file(os.path.join(SCRIPTS_DIR, "backup.sh"))
-        assert "--repeatable-read" in content, \
-            "backup.sh must use --repeatable-read for consistent snapshots"
-        assert "--serializable-deferrable" not in content, \
-            "backup.sh must NOT use --serializable-deferrable (too restrictive)"
+        assert "--repeatable-read" not in content
 
     def test_uses_flock_for_locking(self):
         """backup.sh must use flock for lock acquisition (not race-prone lock files)."""
         content = load_file(os.path.join(SCRIPTS_DIR, "backup.sh"))
         assert "flock" in content, "backup.sh must use flock for lock acquisition"
+        assert "flock -n 200" in content
+        assert 'rm -f "' + '${LOCK_FILE}' + '"' not in content
 
     def test_uses_awk_not_grep_oP(self):
         """backup.sh must use awk for S3 cleanup (grep -oP is not portable)."""
@@ -65,6 +64,90 @@ class TestBackupScript:
         assert "awk" in content, "backup.sh must use awk"
         assert "grep -oP" not in content, \
             "backup.sh must NOT use grep -oP (not portable across systems)"
+
+
+    def test_backup_entrypoint_uses_psql_probe(self):
+        entrypoint = load_file(os.path.join(PROJECT_ROOT, "scripts", "backup_entrypoint.sh"))
+        assert "psql" in entrypoint and "DATABASE_URL" in entrypoint
+        assert "pg_dump --list" not in entrypoint
+
+    def test_backup_runner_uses_pipefail(self):
+        runner = load_file(os.path.join(PROJECT_ROOT, "infra", "docker", "run_backup.sh"))
+        assert "set -euo pipefail" in runner
+
+    def test_compose_backup_target_is_external_supabase(self):
+        compose = load_file(os.path.join(PROJECT_ROOT, "docker-compose.prod.yml"))
+        section = compose.split("  backup:", 1)[1].split("  # ═", 1)[0]
+        assert "SUPABASE_BACKUP_DATABASE_URL" in section
+        assert "@db:5432" not in section
+        assert "depends_on:" not in section
+
+    def test_backup_pipeline_produces_gzip_and_checksum(self, tmp_path):
+        import subprocess
+        fake_bin = tmp_path / "bin"
+        fake_bin.mkdir()
+        (fake_bin / "pg_isready").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        args_log = tmp_path / "pg_dump_args.txt"
+        pg_dump = fake_bin / "pg_dump"
+        pg_dump.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PG_DUMP_ARGS_LOG\"\n"
+            "printf '%s\\n' '-- PostgreSQL database dump' 'CREATE TABLE backup_probe (id integer);'\n",
+            encoding="utf-8",
+        )
+        (fake_bin / "pg_isready").chmod(0o755)
+        pg_dump.chmod(0o755)
+        backup_dir = tmp_path / "backups"
+        env = os.environ.copy()
+        env.update({
+            "PATH": f"{fake_bin}:{env.get('PATH', '')}",
+            "BACKUP_DIR": str(backup_dir),
+            "DB_HOST": "db.invalid",
+            "DB_PORT": "5432",
+            "DB_NAME": "parwa",
+            "DB_USER": "parwa",
+            "DB_PASSWORD": "not-a-real-password",
+            "PG_DUMP_ARGS_LOG": str(args_log),
+            "NOTIFY_ON_SUCCESS": "false",
+        })
+        result = subprocess.run(
+            ["bash", os.path.join(SCRIPTS_DIR, "backup.sh")],
+            env=env, text=True, capture_output=True, check=False, timeout=10,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        backups = list(backup_dir.glob("parwa_*.sql.gz"))
+        assert len(backups) == 1
+        assert (backup_dir / f"{backups[0].name}.sha256").exists()
+        assert "CREATE TABLE backup_probe" in subprocess.check_output(
+            ["gzip", "-dc", str(backups[0])], text=True
+        )
+        assert "--repeatable-read" not in args_log.read_text(encoding="utf-8")
+
+    def test_backup_preflight_failure_remains_nonzero(self, tmp_path):
+        import subprocess
+        fake_bin = tmp_path / "bin"
+        fake_bin.mkdir()
+        pg_isready = fake_bin / "pg_isready"
+        pg_isready.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        pg_isready.chmod(0o755)
+        backup_dir = tmp_path / "backups"
+        env = os.environ.copy()
+        env.update({
+            "PATH": f"{fake_bin}:{env.get('PATH', '')}",
+            "BACKUP_DIR": str(backup_dir),
+            "DB_HOST": "db.invalid",
+            "DB_PORT": "5432",
+            "DB_NAME": "parwa",
+            "DB_USER": "parwa",
+            "DB_PASSWORD": "not-a-real-password",
+            "NOTIFY_ON_SUCCESS": "false",
+        })
+        result = subprocess.run(
+            ["bash", os.path.join(SCRIPTS_DIR, "backup.sh")],
+            env=env, text=True, capture_output=True, check=False, timeout=10,
+        )
+        assert result.returncode != 0
+        assert "Database is not reachable" in result.stderr
+        assert (backup_dir / ".backup.lock").exists()
 
 
 # ---------------------------------------------------------------------------

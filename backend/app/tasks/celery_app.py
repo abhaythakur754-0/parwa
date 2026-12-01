@@ -38,6 +38,8 @@ from celery import Celery
 from kombu import Queue, Exchange
 from celery.signals import before_task_publish
 
+from app.core.redis_url_safety import normalize_redis_database, require_redis_tls_verification, safe_redis_target
+
 # M-32: Maximum allowed task payload size in bytes (1 MB)
 MAX_TASK_PAYLOAD_BYTES = 1 * 1024 * 1024
 
@@ -172,8 +174,8 @@ def _build_config() -> dict:
     )
     return {
         # Broker and results
-        "broker_url": broker_url,
-        "result_backend": result_backend,
+        "broker_url": require_redis_tls_verification(normalize_redis_database(broker_url)),
+        "result_backend": require_redis_tls_verification(normalize_redis_database(result_backend)),
         # Fail fast when Redis is unavailable — instead of retrying 20 times
         # (which blocks the calling request for ~20s), give up after 1 retry
         # and let the caller fall back to sync execution. In production with
@@ -496,34 +498,25 @@ app.config_from_object(_build_config())
 # NUCLEAR FIX: Override the OS env vars THEMSELVES before celery
 # has a chance to read them. This ensures every code path (app.conf,
 # kombu connection, health check) all see the DB-0 URL.
-import re as _re
 import os as _os
 import logging as _logging
 _logger = _logging.getLogger("parwa.celery_app")
 
 def _strip_redis_db(url: str) -> str:
-    """Strip /N suffix from a Redis URL (Upstash only supports DB 0)."""
-    if not url:
-        return url
-    if "upstash" in url.lower():
-        # Upstash: strip /N entirely (uses default DB 0)
-        return _re.sub(r"/\d+$", "", url)
-    # Other Redis: force /0
-    url = _re.sub(r"/\d+$", "/0", url)
-    if not _re.search(r"/\d+$", url):
-        url = url.rstrip("/") + "/0"
-    return url
+    """Compatibility wrapper around the query-safe Redis URL normalizer."""
+    return normalize_redis_database(url)
 
 # Override the OS env vars (this is what kombu actually reads)
 for _var in ("CELERY_BROKER_URL", "CELERY_RESULT_BACKEND", "REDIS_URL"):
     _raw = _os.environ.get(_var, "")
     if _raw:
-        _clean = _strip_redis_db(_raw)
+        _raw = _apply_redis_password(_raw, _os.environ.get("REDIS_PASSWORD", ""))
+        _clean = require_redis_tls_verification(_strip_redis_db(_raw))
         if _clean != _raw:
             _os.environ[_var] = _clean
             _logger.warning(
-                "celery_env_override %s: stripped DB suffix (was=%d chars, now=%d chars)",
-                _var, len(_raw), len(_clean),
+                "celery_env_override %s: normalized Redis connection settings",
+                _var,
             )
 
 # Now also force app.conf (belt and suspenders)
@@ -536,8 +529,8 @@ app.conf.update(
     broker_connection_max_retries=1,
 )
 _logger.info(
-    "celery_broker_final url=%s",
-    (app.conf.broker_url or "")[:80],
+    "celery_broker_final target=%s",
+    safe_redis_target(app.conf.broker_url or ""),
 )
 
 # ── Autodiscover tasks ────────────────────────────────────────────

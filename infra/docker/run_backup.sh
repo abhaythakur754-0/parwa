@@ -3,7 +3,7 @@
 # PARWA Backup Runner — executes a single pg_dump with rotation
 # Called by cron every 6 hours
 # ────────────────────────────────────────────────────────────────────────
-set -e
+set -euo pipefail
 
 TIMESTAMP=$(date '+%Y%m%d_%H%M%S')
 BACKUP_FILE="/backups/parwa_backup_${TIMESTAMP}.sql.gz"
