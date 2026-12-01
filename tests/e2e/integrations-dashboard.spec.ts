@@ -38,7 +38,7 @@ test('authenticated customer can load the integrations dashboard using the isola
   await expect(page.getByRole('heading', { name: 'Integrations', exact: true })).toBeVisible();
   await expect(page.getByText('Connect Your Apps')).toBeVisible();
   await expect(page.getByText('Powered by Superglue')).toBeVisible();
-  await expect(page.getByText('All Integrations')).toBeVisible();
+  await expect(page.getByRole('heading', { name: /All Integrations/ })).toBeVisible();
   await expect(page.getByText('Shopify').first()).toBeVisible();
 
   // This isolated workflow intentionally has no external CRM Analyser key.
