@@ -6,6 +6,8 @@ Run from the backend directory:
 
 The script never prints credential values. It rolls back by default and aborts
 the entire transaction if it encounters an unreadable or suspicious value.
+Set the same persistent DATA_ENCRYPTION_KEY used by the target application
+for both dry-run and apply; auto-generated development keys are rejected.
 Take a database backup before using --apply.
 """
 from __future__ import annotations
@@ -41,7 +43,37 @@ def migrate_oauth_token_value(
     return encrypted, True
 
 
+def require_explicit_encryption_key(settings: object) -> None:
+    """Reject auto-generated or short keys before opening the database.
+
+    In development, Settings may generate an ephemeral DATA_ENCRYPTION_KEY.
+    Persisting credentials encrypted with that key would make them unreadable
+    after the process exits, so even dry-runs require an explicitly supplied
+    stable key. Pydantic v2's model_fields_set records values supplied by the
+    environment, dotenv file, or constructor rather than generated defaults.
+    """
+    key = getattr(settings, "DATA_ENCRYPTION_KEY", None)
+    fields_set = getattr(settings, "model_fields_set", set())
+    if "DATA_ENCRYPTION_KEY" not in fields_set or not isinstance(key, str) or not key:
+        raise RuntimeError(
+            "DATA_ENCRYPTION_KEY must be explicitly configured in the process "
+            "environment or backend .env file before running this migration. "
+            "Auto-generated development keys are not safe for persistent data."
+        )
+    if len(key) < 32:
+        raise RuntimeError(
+            "DATA_ENCRYPTION_KEY must contain at least 32 characters before "
+            "running this migration."
+        )
+
+
 def run_migration(apply: bool = False) -> dict:
+    # Fail before constructing a database session. Settings can auto-generate
+    # a development key; that key must never be used for a persistent migration.
+    from app.config import get_settings
+
+    require_explicit_encryption_key(get_settings())
+
     from app.services.integration_service import IntegrationService
     from database.base import SessionLocal
     from database.models.core import OAuthAccount
