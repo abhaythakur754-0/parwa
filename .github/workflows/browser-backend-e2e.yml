@@ -131,7 +131,7 @@ jobs:
         run: bunx playwright install --with-deps chromium
 
       - name: Verify browser and real integrations dashboard against backend
-        run: bunx playwright test tests/e2e/backend-connection.spec.ts tests/e2e/integrations-dashboard.spec.ts tests/e2e/sendgrid-live.spec.ts --project=chromium
+        run: bunx playwright test tests/e2e/backend-connection.spec.ts tests/e2e/integrations-dashboard.spec.ts tests/e2e/sendgrid-live-provider.spec.ts --project=chromium
         env:
           BACKEND_URL: http://127.0.0.1:10000
           DATABASE_URL: file:./browser-e2e.db
