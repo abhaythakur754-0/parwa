@@ -138,6 +138,7 @@ jobs:
           JWT_SECRET_KEY: browser-e2e-jwt-secret-minimum-32-bytes
           NEXT_PUBLIC_JWT_ALGORITHM: HS256
           FRONTEND_URL: http://localhost:3000
+          SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
 
       - name: Upload browser evidence
         if: always()
