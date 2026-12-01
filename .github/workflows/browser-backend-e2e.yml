@@ -101,6 +101,11 @@ jobs:
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 
+      - name: Generate Prisma client
+        env:
+          DATABASE_URL: file:./browser-e2e.db
+        run: bunx prisma generate
+
       - name: Install Playwright Chromium
         run: bunx playwright install --with-deps chromium
 
