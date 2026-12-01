@@ -30,7 +30,6 @@ import {
   Plus,
   RefreshCw,
   Zap,
-  TrendingUp,
   ShoppingCart,
   Truck,
   CreditCard,
@@ -38,32 +37,31 @@ import {
   MessageSquare,
   BarChart3,
   Users,
+  Plug,
 } from 'lucide-react';
 
 // ── Types ──────────────────────────────────────────────────────────────
 
 interface DataProfile {
-  total_contacts: number;
-  total_orders: number;
-  total_deals: number;
-  has_products: boolean;
-  has_shipping_addresses: boolean;
-  has_payment_data: boolean;
-  has_email_campaigns: boolean;
-  has_ticket_data: boolean;
-  industries_detected: string[];
+  total_tickets?: number;
+  total_contacts?: number;
+  total_orders?: number;
+  total_deals?: number;
+  recommended_agents?: unknown[];
 }
 
 interface Recommendation {
-  integration_key: string;
+  integration_key?: string;
+  system_id?: string;
+  key?: string;
   name: string;
   category: string;
   priority: 'high' | 'medium' | 'low';
   reason: string;
-  business_impact: string;
+  business_impact?: string;
   icon_id?: string;
   color_gradient?: string;
-  already_connected: boolean;
+  already_connected?: boolean;
 }
 
 interface DetectedGap {
@@ -79,15 +77,17 @@ interface AnalysisResult {
   company_id: string;
   analyzed_at: string;
   connected_integrations: Array<{
-    id: string;
+    id?: string;
     type: string;
     name: string;
-    category: string;
+    category?: string;
+    status?: string;
     connected_at?: string;
   }>;
   data_profile: DataProfile;
   detected_gaps: DetectedGap[];
-  recommendations: Recommendation[];
+  recommendations: Array<Recommendation & { integration_key: string; business_impact: string; already_connected: boolean }>;
+  recommended_agents?: unknown[];
   analysis_summary: string;
 }
 
@@ -164,8 +164,28 @@ export function CRMAnalyzerCard({
         throw new Error(`Analysis failed: ${response.statusText}`);
       }
 
-      const result: AnalysisResult = await response.json();
-      setAnalysis(result);
+      const result = await response.json() as Omit<AnalysisResult, 'recommendations'> & {
+        recommendations?: Recommendation[];
+      };
+      const recommendations = (Array.isArray(result.recommendations) ? result.recommendations : [])
+        .map((recommendation) => {
+          const integrationKey = recommendation.integration_key || recommendation.system_id || recommendation.key;
+          if (!integrationKey) return null;
+          return {
+            ...recommendation,
+            integration_key: integrationKey,
+            business_impact: recommendation.business_impact || '',
+            already_connected: Boolean(recommendation.already_connected),
+          };
+        })
+        .filter((recommendation): recommendation is AnalysisResult['recommendations'][number] => recommendation !== null);
+
+      setAnalysis({
+        ...result,
+        connected_integrations: Array.isArray(result.connected_integrations) ? result.connected_integrations : [],
+        data_profile: result.data_profile || {},
+        recommendations,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to analyze integrations');
     } finally {
@@ -287,10 +307,10 @@ export function CRMAnalyzerCard({
           {/* Data Profile Summary */}
           <CardContent>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              <DataPoint label="Contacts" value={analysis.data_profile.total_contacts} icon={<Users className="h-3.5 w-3.5" />} />
-              <DataPoint label="Orders" value={analysis.data_profile.total_orders} icon={<ShoppingCart className="h-3.5 w-3.5" />} />
-              <DataPoint label="Deals" value={analysis.data_profile.total_deals} icon={<TrendingUp className="h-3.5 w-3.5" />} />
+              <DataPoint label="Tickets scanned" value={analysis.data_profile.total_tickets ?? 0} icon={<MessageSquare className="h-3.5 w-3.5" />} />
               <DataPoint label="Connected" value={analysis.connected_integrations.length} icon={<CheckCircle2 className="h-3.5 w-3.5" />} />
+              <DataPoint label="Recommended apps" value={analysis.recommendations.length} icon={<Plug className="h-3.5 w-3.5" />} />
+              <DataPoint label="Agent capabilities" value={analysis.recommended_agents?.length ?? analysis.data_profile.recommended_agents?.length ?? 0} icon={<Users className="h-3.5 w-3.5" />} />
             </div>
           </CardContent>
         </Card>
@@ -355,19 +375,28 @@ export function CRMAnalyzerCard({
         </details>
       )}
 
-      {/* All Good State */}
+      {/* Empty state must distinguish a healthy setup from an unavailable analyser. */}
       {highPriorityRecs.length === 0 && mediumPriorityRecs.length === 0 && (
-        <Card className="border-green-900/50 bg-green-950/10">
-          <CardContent className="flex items-center gap-3 py-4">
-            <CheckCircle2 className="h-5 w-5 text-green-400" />
-            <div>
-              <p className="font-medium text-green-300">Your Integration Setup Looks Great!</p>
-              <p className="text-sm text-zinc-500 mt-0.5">
-                No critical gaps detected. You have {analysis.connected_integrations.length} integration(s) connected.
-              </p>
-            </div>
-          </CardContent>
-        </Card>
+        analysis.analysis_summary.toLowerCase().includes('crm analyser unavailable') ? (
+          <Alert variant="destructive" className="border-amber-900/50 bg-amber-950/20">
+            <AlertTriangle className="h-4 w-4" />
+            <AlertDescription>
+              CRM Analyser unavailable. Your integrations are still listed above, but personalized recommendations cannot be generated until the secure analyser service is configured.
+            </AlertDescription>
+          </Alert>
+        ) : (
+          <Card className="border-green-900/50 bg-green-950/10">
+            <CardContent className="flex items-center gap-3 py-4">
+              <CheckCircle2 className="h-5 w-5 text-green-400" />
+              <div>
+                <p className="font-medium text-green-300">No additional integrations recommended</p>
+                <p className="text-sm text-zinc-500 mt-0.5">
+                  No critical gaps detected. You have {analysis.connected_integrations.length} integration(s) connected.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        )
       )}
     </div>
   );

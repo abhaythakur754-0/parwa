@@ -18,9 +18,11 @@ import { IntegrationStep } from '@/components/onboarding/IntegrationStep';
 import { CRMAnalyzerCard } from '@/components/integrations/CRMAnalyzerCard';
 import { StoredAnalysisCard } from '@/components/integrations/StoredAnalysisCard';
 import { SuperglueIntegrationsSection } from '@/components/integrations/SuperglueIntegrationsSection';
+import { useAuth } from '@/hooks/useAuth';
 
 export default function IntegrationsPage() {
   const [focusKey, setFocusKey] = useState<string>('');
+  const { user } = useAuth();
 
   // Send the user from a recommendation to the manual catalog, pre-filtered
   const handleConnectRecommendation = (integrationKey: string) => {
@@ -50,10 +52,10 @@ export default function IntegrationsPage() {
       </div>
 
       {/* Stored Recommendations from Onboarding */}
-      <StoredAnalysisCard onConnect={handleConnectRecommendation} />
+      <StoredAnalysisCard companyId={user?.company_id} onConnect={handleConnectRecommendation} />
 
       {/* Run New Analysis Anytime */}
-      <CRMAnalyzerCard onConnect={handleConnectRecommendation} />
+      <CRMAnalyzerCard companyId={user?.company_id} onConnect={handleConnectRecommendation} />
 
       {/* Full Integration Catalog (manual, API-key based) */}
       <div id="integration-catalog" className="scroll-mt-20">

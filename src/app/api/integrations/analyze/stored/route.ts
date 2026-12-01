@@ -1,55 +1,38 @@
 /**
  * GET /api/integrations/analyze/stored
  *
- * Retrieves the most recent CRM analysis that was saved during onboarding.
- * Used by Dashboard to show recommendations without re-running analysis.
- *
- * Business Value:
- * - Shows onboarding-time recommendations in dashboard
- * - Persists insights across sessions
- * - Avoids redundant LLM calls
+ * Authenticated proxy for the current tenant's most recent CRM analysis.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-
-const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'https://parwa-backend.onrender.com';
+import { backendProxy } from '@/lib/backend-proxy';
+import { getAccessTokenFromCookies } from '@/lib/auth-cookies';
 
 export async function GET(request: NextRequest) {
   try {
-    // Get auth token from request
     const authHeader = request.headers.get('authorization');
-    
-    // Forward to backend
-    const response = await fetch(`${BACKEND_URL}/api/integrations/analyze/stored`, {
+    const authToken = getAccessTokenFromCookies(request)
+      || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined);
+
+    const { response } = await backendProxy('/api/integrations/analyze/stored', {
       method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(authHeader ? { Authorization: authHeader } : {}),
-        // Forward session cookie if present
-        'Cookie': request.headers.get('cookie') || '',
-      },
+      authToken: authToken || undefined,
     });
 
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
+    const responseBody = await response.text();
+    try {
+      return NextResponse.json(JSON.parse(responseBody), { status: response.status });
+    } catch {
       return NextResponse.json(
-        { 
-          error: 'Failed to retrieve stored analysis', 
-          details: errorData,
-          status: response.status 
-        },
-        { status: response.status }
+        { detail: responseBody || 'Backend returned an empty response' },
+        { status: response.status },
       );
     }
-
-    const data = await response.json();
-    return NextResponse.json(data);
-
   } catch (error) {
-    console.error('Stored CRM Analysis proxy error:', error);
+    console.error('Stored CRM analysis proxy error:', error);
     return NextResponse.json(
-      { error: 'Failed to connect to analysis service' },
-      { status: 500 }
+      { detail: 'Could not reach the stored analysis service' },
+      { status: 502 },
     );
   }
 }
