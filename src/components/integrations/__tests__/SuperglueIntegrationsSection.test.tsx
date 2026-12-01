@@ -13,7 +13,7 @@
  */
 
 import React from 'react';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { SuperglueIntegrationsSection } from '../SuperglueIntegrationsSection';
 
@@ -22,9 +22,9 @@ import { SuperglueIntegrationsSection } from '../SuperglueIntegrationsSection';
 const MOCK_CATALOG = {
   success: true,
   systems: [
-    { id: 'shopify', name: 'Shopify', icon: '🛒', url_hint: 'https://{store}.myshopify.com', category: 'E-commerce' },
-    { id: 'gmail', name: 'Gmail', icon: '📧', url_hint: 'https://gmail.googleapis.com', category: 'Email' },
-    { id: 'slack', name: 'Slack', icon: '💬', url_hint: 'https://slack.com/api', category: 'Communication' },
+    { id: 'shopify', name: 'Shopify', icon: '🛒', url_hint: 'https://{store}.myshopify.com', category: 'E-commerce', auth_type: 'api_key' },
+    { id: 'gmail', name: 'Gmail', icon: '📧', url_hint: 'https://gmail.googleapis.com', category: 'Email', auth_type: 'oauth' },
+    { id: 'slack', name: 'Slack', icon: '💬', url_hint: 'https://slack.com/api', category: 'Communication', auth_type: 'oauth' },
   ],
 };
 
@@ -113,7 +113,21 @@ describe('SuperglueIntegrationsSection', () => {
 
     expect(screen.getByPlaceholderText('My Shopify Store')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('https://{store}.myshopify.com')).toBeInTheDocument();
-    expect(screen.getByText('Connect via Superglue')).toBeInTheDocument();
+    expect(screen.getByText('Connect & Verify')).toBeInTheDocument();
+  });
+
+  it('uses secure OAuth authorization for Gmail without collecting an access token', async () => {
+    render(<SuperglueIntegrationsSection />);
+
+    const gmailCard = await screen.findByTestId('integration-card-gmail');
+    fireEvent.click(within(gmailCard).getByText('Connect'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Secure OAuth authorization')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByLabelText('Access token')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Authorize with Gmail' })).toBeEnabled();
   });
 
   it('closing the modal cancels the connect form', async () => {

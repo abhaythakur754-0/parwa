@@ -48,7 +48,7 @@ logger = get_logger("superglue_systems_api")
 # also connect ANY custom system via the POST endpoint with a custom URL.
 #
 # Auth types:
-#   "oauth"    → Require a provider-issued access token until the OAuth callback is implemented.
+#   "oauth"    → Use the Superglue-managed browser consent flow; tokens stay in Superglue.
 #   "api_key"  → Show URL + API Key form (+ optional extra_fields per system)
 #   "database" → Show host/port/db/user/pass form (+ optional extra_fields for Snowflake/BigQuery)
 #   "smtp"     → Show SMTP form (host + port + user + pass for custom email)

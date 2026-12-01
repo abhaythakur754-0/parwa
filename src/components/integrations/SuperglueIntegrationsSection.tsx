@@ -44,6 +44,8 @@ interface ConnectedSystem {
   name: string;
   url: string;
   icon: string;
+  status?: string;
+  metadata?: { local_status?: string };
 }
 
 // ── Component ────────────────────────────────────────────────────────
@@ -116,11 +118,31 @@ export function SuperglueIntegrationsSection() {
       toast.error('Name is required');
       return;
     }
-    if ((formSystem.auth_type === 'oauth' || formSystem.auth_type === 'api_key') && !formApiKey.trim()) {
-      toast.error('A valid access token or API key is required');
+    if (formSystem.auth_type === 'api_key' && !formApiKey.trim()) {
+      toast.error('A valid API key is required');
       return;
     }
-    // Build credentials from auth_schema + API key
+    const missingAuthField = formSystem.auth_schema?.find(
+      (field) => field.required && !formExtraFields[field.key]?.trim(),
+    );
+    if (missingAuthField) {
+      toast.error(`${missingAuthField.label} is required`);
+      return;
+    }
+
+    const isOAuth = formSystem.auth_type === 'oauth';
+    let oauthPopup: Window | null = null;
+    if (isOAuth) {
+      // Open synchronously from the click handler so the provider popup is not blocked.
+      oauthPopup = window.open('about:blank', 'parwa-provider-oauth', 'width=620,height=760');
+      if (!oauthPopup) {
+        toast.error('Allow popups for PARWA to authorize this provider securely');
+        return;
+      }
+    }
+
+    // Build credentials from the catalog schema and the API-key field.
+    // OAuth tokens are never collected by PARWA; Superglue receives them after consent.
     const credentials: Record<string, string> = {};
     if (formSystem.auth_schema) {
       for (const field of formSystem.auth_schema) {
@@ -129,13 +151,8 @@ export function SuperglueIntegrationsSection() {
         }
       }
     }
-    if (formApiKey.trim()) {
-      if (formSystem.auth_type === 'oauth') {
-        credentials.access_token = formApiKey.trim();
-      } else {
-        credentials.api_key = formApiKey.trim();
-      }
-    }
+    if (formApiKey.trim()) credentials.api_key = formApiKey.trim();
+
     setSubmitting(true);
     setConnectingId(formSystem.id);
     try {
@@ -143,13 +160,13 @@ export function SuperglueIntegrationsSection() {
         system_id: formSystem.id,
         name: formName.trim(),
         url: formUrl.trim(),
-        credentials,
+        credentials: isOAuth ? {} : credentials,
         icon: formSystem.icon,
       };
       for (const [key, value] of Object.entries(credentials)) {
         payload.url = String(payload.url || '').replaceAll(`{${key}}`, value);
       }
-      // Database-specific fields
+
       if (formSystem.auth_type === 'database') {
         payload.db_type = formSystem.db_type || formDbType;
         payload.db_host = formDbHost.trim();
@@ -157,24 +174,71 @@ export function SuperglueIntegrationsSection() {
         payload.db_name = formDbName.trim();
         payload.db_username = formDbUsername.trim();
         payload.db_password = formDbPassword;
-        payload.url = ''; // backend builds from DB fields
+        payload.url = '';
       }
+
       const res = await fetch('/api/superglue/systems', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
       const data = await res.json();
-      if (res.ok) {
-        toast.success(`${formName} connected via Superglue`);
-        setFormOpen(false);
-        setFormSystem(null);
-        await load(); // refresh list
-      } else {
-        toast.error(data.detail || data.error?.message || 'Failed to connect');
+      if (!res.ok) {
+        throw new Error(data.detail || data.error?.message || 'Failed to create integration connection');
       }
-    } catch {
-      toast.error('Network error — could not reach Superglue');
+
+      if (isOAuth) {
+        const startRes = await fetch(
+          `/api/superglue/systems/${encodeURIComponent(formSystem.id)}/oauth/start`,
+          { method: 'POST' },
+        );
+        const startData = await startRes.json();
+        if (!startRes.ok || !startData.authorization_url) {
+          throw new Error(startData.detail || 'Could not start provider authorization');
+        }
+        oauthPopup!.location.href = startData.authorization_url;
+
+        let authorized = false;
+        for (let attempt = 0; attempt < 90; attempt += 1) {
+          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2000));
+          const statusRes = await fetch(
+            `/api/superglue/systems/${encodeURIComponent(formSystem.id)}/oauth/status`,
+          );
+          if (statusRes.ok) {
+            const statusData = await statusRes.json();
+            if (statusData.connected === true) {
+              authorized = true;
+              break;
+            }
+          }
+        }
+        oauthPopup?.close();
+        if (!authorized) {
+          throw new Error('Provider authorization was not completed. Reconnect and approve access to continue.');
+        }
+      }
+
+      // Saving a connection is not enough: ask the backend to verify it.
+      const testRes = await fetch(
+        `/api/superglue/systems/${encodeURIComponent(formSystem.id)}/test`,
+        { method: 'POST' },
+      );
+      const testData = await testRes.json();
+      if (!testRes.ok || testData.works !== true) {
+        await load();
+        throw new Error(testData.message || 'The provider connection could not be verified');
+      }
+
+      toast.success(isOAuth
+        ? `${formName} authorization completed and verified`
+        : `${formName} connected and verified`);
+      setFormOpen(false);
+      setFormSystem(null);
+      await load();
+    } catch (error) {
+      oauthPopup?.close();
+      toast.error(error instanceof Error ? error.message : 'Network error during connection');
+      await load();
     } finally {
       setSubmitting(false);
       setConnectingId(null);
@@ -212,8 +276,6 @@ export function SuperglueIntegrationsSection() {
     );
   }
 
-  const connectedIds = new Set(connected.map((s) => s.id));
-
   return (
     <div className="space-y-3">
       {/* Superglue badge */}
@@ -227,11 +289,15 @@ export function SuperglueIntegrationsSection() {
       {/* Integration cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {catalog.map((sys) => {
-          const isConnected = connectedIds.has(sys.id);
           const connectedSys = connected.find((s) => s.id === sys.id);
+          const connectionStatus = connectedSys?.metadata?.local_status || connectedSys?.status;
+          // Older API responses without a status represented an established connection.
+          const isConnected = Boolean(connectedSys && (!connectionStatus || ['active', 'verified'].includes(connectionStatus)));
+          const needsSetup = Boolean(connectedSys && !isConnected);
           return (
             <div
               key={sys.id}
+              data-testid={`integration-card-${sys.id}`}
               className={cn(
                 'rounded-xl border p-4 flex items-center justify-between transition-all duration-200',
                 isConnected
@@ -270,7 +336,7 @@ export function SuperglueIntegrationsSection() {
                   ) : (
                     <Link2 className="w-3.5 h-3.5" />
                   )}
-                  {connectingId === sys.id ? 'Connecting...' : 'Connect'}
+                  {connectingId === sys.id ? 'Connecting...' : needsSetup ? 'Finish setup' : 'Connect'}
                 </button>
               )}
             </div>
@@ -307,21 +373,25 @@ export function SuperglueIntegrationsSection() {
                 />
               </div>
 
-              {/* This dashboard form accepts provider tokens; guided onboarding
-                  provides the browser-based OAuth consent flow where supported. */}
               {formSystem.auth_type === 'oauth' && (
                 <div className="p-3 rounded-lg bg-violet-500/10 border border-violet-500/20 space-y-2">
-                  <p className="text-xs text-violet-300">
-                    Paste a provider-issued access token here. For browser-based OAuth consent, use the guided onboarding connection flow.
+                  <p className="text-xs text-violet-200 font-medium">Secure OAuth authorization</p>
+                  <p className="text-xs text-zinc-400">
+                    Continue to {formSystem.name} in a secure popup and approve the requested access.
+                    Superglue stores and refreshes the OAuth tokens; PARWA never receives the token values.
                   </p>
-                  <label className="block text-xs text-zinc-400">Access token *</label>
-                  <input
-                    type="password"
-                    value={formApiKey}
-                    onChange={(e) => setFormApiKey(e.target.value)}
-                    placeholder="Paste provider access token"
-                    className="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-violet-500/50 font-mono"
-                  />
+                  {formSystem.auth_schema?.map((field) => (
+                    <div key={field.key}>
+                      <label className="block text-xs text-zinc-400 mb-1">{field.label}{field.required ? ' *' : ''}</label>
+                      <input
+                        type={field.type === 'password' ? 'password' : 'text'}
+                        value={formExtraFields[field.key] || ''}
+                        onChange={(e) => setFormExtraFields((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                        placeholder={field.placeholder || ''}
+                        className="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-violet-500/50"
+                      />
+                    </div>
+                  ))}
                 </div>
               )}
 
@@ -435,7 +505,9 @@ export function SuperglueIntegrationsSection() {
                 onClick={handleConnect}
                 disabled={
                   submitting || !formName.trim() ||
-                  ((formSystem.auth_type === 'api_key' || formSystem.auth_type === 'oauth') && (!formUrl.trim() || !formApiKey.trim()))
+                  ((formSystem.auth_type === 'api_key' || formSystem.auth_type === 'oauth') && !formUrl.trim()) ||
+                  (formSystem.auth_type === 'api_key' && !formApiKey.trim()) ||
+                  Boolean(formSystem.auth_schema?.some((field) => field.required && !formExtraFields[field.key]?.trim()))
                 }
                 className="flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-violet-500/20 text-violet-300 border border-violet-500/40 hover:bg-violet-500/30 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -444,7 +516,7 @@ export function SuperglueIntegrationsSection() {
                 ) : (
                   <Plug className="w-3.5 h-3.5" />
                 )}
-                {submitting ? 'Connecting...' : 'Connect via Superglue'}
+                {submitting ? 'Connecting...' : formSystem.auth_type === 'oauth' ? `Authorize with ${formSystem.name}` : 'Connect & Verify'}
               </button>
             </div>
           </div>

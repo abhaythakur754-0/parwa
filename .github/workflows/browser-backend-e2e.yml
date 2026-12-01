@@ -45,6 +45,25 @@ jobs:
           pip install flake8 pytest pytest-asyncio maturin
           pip install -r requirements.txt
 
+      - name: Start isolated Superglue OAuth test service
+        working-directory: backend
+        run: |
+          nohup python scripts/mock_superglue_oauth.py > /tmp/parwa-browser-e2e-superglue.log 2>&1 &
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:10010/health >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "1" ]; then
+            echo "Mock Superglue service did not become ready"
+            cat /tmp/parwa-browser-e2e-superglue.log
+            exit 1
+          fi
+          echo "Isolated Superglue OAuth service is ready"
+
       - name: Build and install Rust core
         working-directory: backend/parwa_core
         run: |
@@ -64,6 +83,8 @@ jobs:
           PRICING_SIGNING_KEY: browser-e2e-pricing-signing-key
           FRONTEND_URL: http://localhost:3000
           CORS_ORIGINS: http://localhost:3000
+          SUPERGLUE_API_URL: http://127.0.0.1:10010/sgapi
+          SUPERGLUE_AUTH_TOKEN: browser-e2e-admin-token
         run: |
           python -c "import sys; sys.path.insert(0,'.'); from database.models import *; from database.base import init_db; init_db()"
           nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 10000 > /tmp/parwa-browser-e2e-backend.log 2>&1 &
@@ -127,5 +148,6 @@ jobs:
             test-results/
             playwright-report/
             /tmp/parwa-browser-e2e-backend.log
+            /tmp/parwa-browser-e2e-superglue.log
           if-no-files-found: ignore
           retention-days: 14
