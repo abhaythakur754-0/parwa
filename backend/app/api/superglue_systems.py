@@ -214,6 +214,8 @@ async def list_systems(
         data = result.get("data", {}) if result.get("success") else {}
         metadata = dict(data.get("metadata") or {})
         metadata["local_status"] = row.status
+        created_at = data.get("createdAt") or row.created_at
+        updated_at = data.get("updatedAt") or row.updated_at
         systems.append(SystemResponse(
             id=row.integration_type,
             name=data.get("name") or row.name or row.integration_type,
@@ -221,8 +223,8 @@ async def list_systems(
             icon=data.get("icon") or "",
             credentials={},
             metadata=metadata,
-            created_at=data.get("createdAt") or row.created_at,
-            updated_at=data.get("updatedAt") or row.updated_at,
+            created_at=created_at.isoformat() if isinstance(created_at, datetime) else created_at,
+            updated_at=updated_at.isoformat() if isinstance(updated_at, datetime) else updated_at,
         ))
     return ListSystemsResponse(success=True, systems=systems, count=len(systems))
 
