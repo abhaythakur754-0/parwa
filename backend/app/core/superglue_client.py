@@ -78,7 +78,7 @@ def _session_headers() -> dict:
 
 
 def _get_tenant_api_key(tenant_id: Optional[str]) -> str:
-    """Load one tenant's Superglue service-account key; never fall back to admin."""
+    """Legacy Enterprise helper retained for old tenant-account records."""
     if not tenant_id:
         return ""
     try:
@@ -352,8 +352,8 @@ async def execute_tool(
         tool_id: The Superglue tool ID (e.g. "payment-refund-by-email")
         input_data: Input parameters (e.g. {"customerEmail": "john@gmail.com"})
         tenant_id: REQUIRED authenticated tenant ID. The tool_id is namespaced
-            as "tenant_{tenant_id}__{tool_id}" and executed with that tenant's
-            dedicated Superglue service-account key.
+            as "tenant_{tenant_id}__{tool_id}". The backend-only OSS API key
+            executes the tool; the namespace selects this tenant's System records.
 
     Returns:
         {success: bool, data: dict, error: str, run_id: str, step_results: list}
@@ -363,7 +363,7 @@ async def execute_tool(
         - Sync mode returns the FULL result inline (no need to poll /v1/runs/{id}).
         - For multi-step tools, this waits for ALL steps to complete (~3-10s typical).
         - For async mode (long-running tools), pass options.async=true and poll separately.
-        - Tenant isolation: tenant_id and its service-account key are mandatory.
+        - Tenant isolation: tenant_id is mandatory; System and tool IDs are scoped to it.
     """
     url, token = _get_config()
     if not tenant_id:
@@ -930,10 +930,9 @@ async def _poll_run_status(run_id: str, tool_id: str = "", tenant_id: Optional[s
         {success, data, error, run_id, step_results, tool_id}
     """
     url, admin_token = _get_config()
-    # Superglue service accounts can execute tools but cannot read run history.
-    # This run_id is returned by the immediately preceding tenant-authenticated
-    # execute request, never supplied by a user; use the server admin key only
-    # to retrieve that single run's completion result.
+    # The run_id is returned by the immediately preceding authenticated
+    # execution and is never supplied by a user. Use the backend API key to
+    # retrieve only that run's completion result.
     if not url or not admin_token:
         return {
             "success": False,
