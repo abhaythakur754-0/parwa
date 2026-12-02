@@ -984,11 +984,13 @@ async def _poll_run_status(run_id: str, tool_id: str = "", tenant_id: Optional[s
                     "tool_id": tool_id,
                 }
 
-            if status == "failed":
+            if status in {"failed", "aborted"}:
                 return {
                     "success": False,
                     "data": result.get("data"),
-                    "error": result.get("error", "Tool execution failed"),
+                    "error": result.get("error") or (
+                        "Tool execution was aborted" if status == "aborted" else "Tool execution failed"
+                    ),
                     "run_id": run_id,
                     "step_results": [
                         {"step_id": sr.get("stepId"), "success": sr.get("success", False), "error": sr.get("error")}
