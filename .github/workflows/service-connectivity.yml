@@ -1,11 +1,7 @@
 name: Service Connectivity Checks
 
 on:
-  workflow_dispatch:
   workflow_call:
-  push:
-    branches:
-      - two
 
 permissions:
   contents: read
