@@ -242,7 +242,10 @@ async def list_systems(
         )
         data = result.get("data", {}) if result.get("success") else {}
         metadata = dict(data.get("metadata") or {})
-        metadata["local_status"] = row.status
+        metadata["local_status"] = row.status if result.get("success") else "error"
+        metadata["superglue_status"] = "connected" if result.get("success") else "unavailable"
+        if not result.get("success"):
+            metadata["superglue_error"] = result.get("error", "Superglue system is unavailable")
         created_at = data.get("createdAt") or row.created_at
         updated_at = data.get("updatedAt") or row.updated_at
         systems.append(SystemResponse(
