@@ -31,7 +31,7 @@ jobs:
           import sys
           import urllib.error
           import urllib.request
-          from urllib.parse import urlsplit
+          from urllib.parse import urlencode, urlsplit
 
           from app.core import remote_builder_client, superglue_client
 
@@ -94,37 +94,56 @@ jobs:
                   "Authorization": "Bearer " + superglue_token,
                   **superglue_client._session_headers(),
               }
+              systems = []
               for endpoint, collection_name in (
                   ("/v1/tools", "tools"),
                   ("/v1/systems", "systems"),
               ):
                   payload = get_json(base + endpoint, headers)
                   items = collection_from(payload, collection_name)
+                  if endpoint == "/v1/systems":
+                      systems = items
                   print(
                       "PASS: Superglue " + endpoint
                       + " authenticated; visible items: " + str(len(items))
                   )
 
-              # Older OSS builds expose credential records rather than the
-              # newer connections resource. Probe the supported legacy route
-              # only when /v1/connections is genuinely absent (404).
+              # Older OSS builds expose per-system credential metadata via
+              # /v1/credentials?systemId=... instead of /v1/connections.
               try:
                   payload = get_json(base + "/v1/connections", headers)
-                  endpoint = "/v1/connections"
-                  collection_name = "connections"
+                  items = collection_from(payload, "connections")
+                  print(
+                      "PASS: Superglue /v1/connections authenticated; visible items: "
+                      + str(len(items))
+                  )
               except HttpStatusError as exc:
                   if exc.status_code != 404:
                       raise
-                  print("INFO: /v1/connections is not exposed; checking OSS /v1/credentials compatibility.")
-                  payload = get_json(base + "/v1/credentials", headers)
-                  endpoint = "/v1/credentials"
-                  collection_name = "credentials"
-
-              items = collection_from(payload, collection_name)
-              print(
-                  "PASS: Superglue " + endpoint
-                  + " authenticated; visible items: " + str(len(items))
-              )
+                  print("INFO: /v1/connections is absent; checking OSS per-system credentials endpoint.")
+                  system_id = next(
+                      (
+                          item.get("id") or item.get("systemId")
+                          for item in systems
+                          if isinstance(item, dict) and (item.get("id") or item.get("systemId"))
+                      ),
+                      None,
+                  )
+                  if not system_id:
+                      raise RuntimeError("No Superglue system ID is available for the legacy credentials check")
+                  credentials_url = base + "/v1/credentials?" + urlencode({"systemId": str(system_id)})
+                  payload = get_json(credentials_url, headers)
+                  data = payload.get("data", payload) if isinstance(payload, dict) else payload
+                  if not isinstance(data, (dict, list)):
+                      raise RuntimeError("HTTP 200 but the credentials response had an invalid JSON shape")
+                  credential_keys = []
+                  if isinstance(data, dict):
+                      credential_keys = data.get("credentialKeys") or data.get("credentials") or []
+                  count = len(credential_keys) if isinstance(credential_keys, (dict, list)) else 0
+                  print(
+                      "PASS: Superglue /v1/credentials authenticated for system "
+                      + str(system_id) + "; credential metadata entries: " + str(count)
+                  )
           except Exception as exc:
               failures.append("Superglue: " + str(exc))
               print("FAIL: Superglue — " + str(exc))
