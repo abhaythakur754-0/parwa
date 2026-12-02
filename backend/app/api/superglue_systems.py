@@ -931,7 +931,7 @@ async def start_system_oauth(
     )
     if not result.get("success"):
         raise HTTPException(
-            status_code=502,
+            status_code=501 if result.get("unsupported") else 502,
             detail=result.get("error", "Could not start provider authorization"),
         )
     integration.status = "pending_oauth"
