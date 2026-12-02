@@ -230,14 +230,14 @@ def namespaced_tool_id(tool_id: str, tenant_id: str) -> str:
     return f"{tenant_prefix}{tool_id}"
 
 
-async def list_tools() -> List[Dict[str, Any]]:
-    """List all tools available in Superglue.
-
-    Returns list of tool dicts: {id, name, inputSchema, ...}
-    """
+async def list_tools(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """List only tools namespaced to the authenticated PARWA tenant."""
+    if not tenant_id or not is_configured():
+        return []
     url, token = _get_config()
     if not url or not token:
         return []
+    prefix = f"tenant_{tenant_id}__"
 
     try:
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
@@ -246,8 +246,16 @@ async def list_tools() -> List[Dict[str, Any]]:
                 headers={"Authorization": f"Bearer {token}", **_session_headers()},
             )
         if res.status_code == 200:
-            data = res.json()
-            return data.get("data", [])
+            payload = res.json()
+            data = payload.get("data", []) if isinstance(payload, dict) else []
+            if isinstance(data, dict):
+                data = data.get("tools", [])
+            if not isinstance(data, list):
+                return []
+            return [
+                tool for tool in data
+                if isinstance(tool, dict) and str(tool.get("id", "")).startswith(prefix)
+            ]
         logger.warning("superglue_list_tools status=%d", res.status_code)
         return []
     except Exception as exc:
@@ -317,7 +325,7 @@ async def get_tenant_tool_ids(tenant_id: Optional[str] = None) -> set:
         return set()
     prefix = f"tenant_{tenant_id}__"
     try:
-        tools = await list_tools()
+        tools = await list_tools(tenant_id)
     except Exception as exc:
         logger.warning("get_tenant_tool_ids error: %s", str(exc)[:200])
         return set()
@@ -1022,10 +1030,7 @@ async def get_available_tools_description(tenant_id: Optional[str] = None) -> st
     every tenant's LLM could see and pick ANOTHER tenant's raw tool ids
     (cross-tenant leak + guaranteed 404 on execute).
     """
-    tools = await list_tools()
-    if tenant_id:
-        prefix = f"tenant_{tenant_id}__"
-        tools = [t for t in tools if str(t.get("id", "")).startswith(prefix)]
+    tools = await list_tools(tenant_id)
     if not tools:
         return "No Superglue tools available."
 
