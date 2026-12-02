@@ -998,3 +998,640 @@ async def _poll_run_status(run_id: str, tool_id: str = "", tenant_id: Optional[s
                     "run_id": run_id,
                     "step_results": [
                         {"step_id": sr.get("stepId"), "success": sr.get("success", False), "error": sr.get("error")}
+                        for sr in step_results
+                    ],
+                    "tool_id": tool_id,
+                }
+
+            # Still running — wait and retry
+            logger.info("superglue poll %d/%d status=%s, waiting %.1fs", poll_idx + 1, max_polls, status, interval)
+            await asyncio.sleep(interval)
+
+        except Exception as exc:
+            logger.warning("superglue poll %d/%d error: %s", poll_idx + 1, max_polls, str(exc)[:100])
+            await asyncio.sleep(interval)
+
+    # Timed out
+    return {
+        "success": False,
+        "error": f"Superglue run {run_id} did not complete within {max_polls * interval:.0f}s",
+        "run_id": run_id,
+        "tool_id": tool_id,
+        "outcome_ambiguous": True,
+    }
+
+
+# Backwards-compat alias
+_get_run_status = _poll_run_status
+
+
+async def get_available_tools_description(tenant_id: Optional[str] = None) -> str:
+    """Get a human-readable description of available tools for the LLM.
+
+    This is what PARWA's LLM sees to decide which tool to call.
+    Includes: tool ID, name, instruction (what it does), required inputs.
+    Skips archived tools.
+
+    2026-09 tenant isolation: when tenant_id is provided, ONLY that
+    tenant's tools ("tenant_{tenant_id}__*" ids) are shown — previously
+    every tenant's LLM could see and pick ANOTHER tenant's raw tool ids
+    (cross-tenant leak + guaranteed 404 on execute).
+    """
+    tools = await list_tools()
+    if tenant_id:
+        prefix = f"tenant_{tenant_id}__"
+        tools = [t for t in tools if str(t.get("id", "")).startswith(prefix)]
+    if not tools:
+        return "No Superglue tools available."
+
+    lines = []
+    for tool in tools:
+        if tool.get("archived", False):
+            continue  # hide archived tools from LLM
+
+        tool_id = tool.get("id", "?")
+        name = tool.get("name", "?")
+        instruction = tool.get("instruction", "") or ""
+        schema = tool.get("inputSchema", {}) or {}
+        properties = schema.get("properties", {}) if schema else {}
+        required = schema.get("required", []) if schema else []
+
+        if properties:
+            param_parts = []
+            for k, v in properties.items():
+                ptype = v.get("type", "string")
+                desc = v.get("description", "")
+                req_marker = " (required)" if k in required else " (optional)"
+                if desc:
+                    param_parts.append(f"{k}: {ptype}{req_marker} — {desc}")
+                else:
+                    param_parts.append(f"{k}: {ptype}{req_marker}")
+            params = "\n      ".join(param_parts)
+        else:
+            params = "no params"
+
+        # Include instruction so LLM understands what the tool DOES (not just its name)
+        if instruction:
+            lines.append(f"- {tool_id} — {name}\n    what it does: {instruction}\n    inputs:\n      {params}")
+        else:
+            lines.append(f"- {tool_id} — {name}\n    inputs:\n      {params}")
+
+    return "Available Superglue tools (each is a multi-step workflow — pick ONE that matches the customer's intent):\n" + "\n".join(lines)
+
+
+# ── System (connection) management ────────────────────────────────────
+# These functions manage "systems" in Superglue = connected external apps
+# (Shopify, Gmail, Slack, etc.). Used by onboarding Step 2 to let users
+# connect their apps via Superglue instead of the removed Nango layer.
+#
+# Superglue /v1/systems API (verified live 2026-08-18):
+#   POST   /v1/systems          → create (requires id, name, url)
+#   GET    /v1/systems          → list all
+#   GET    /v1/systems/{id}     → get one (404 if not found)
+#   DELETE /v1/systems/{id}     → delete (200)
+#
+# Per-tenant isolation: system IDs are namespaced as
+#   tenant_{company_id}__{system_id}
+# so Tenant A cannot see/call Tenant B's connected systems.
+
+
+async def create_system(
+    system_id: str, name: str, url: str, tenant_id: Optional[str] = None,
+    credentials: Optional[Dict[str, Any]] = None, metadata: Optional[Dict[str, Any]] = None,
+    icon: str = "", specific_instructions: str = "",
+    customer_api_key: Optional[str] = None, credential_url: Optional[str] = None,
+    template_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Create/update a connection owned by exactly one Superglue tenant account."""
+    if not is_configured():
+        return {"success": False, "error": "Superglue not configured"}
+    cfg_url, _ = _get_config()
+    token = customer_api_key or _get_tenant_api_key(tenant_id)
+    if not token:
+        return {"success": False, "error": "Tenant Superglue service account is unavailable"}
+
+    meta = metadata or {}
+    auth_type = str(meta.get("auth_type") or "api_key").lower()
+    connection_url = credential_url or url
+    if auth_type == "oauth":
+        # OAuth exchange creates the provider connection after user consent.
+        return {"success": True, "pending_oauth": True, "data": {
+            "id": system_id, "systemId": system_id, "name": name,
+            "url": connection_url, "icon": icon, "metadata": meta,
+        }}
+
+    authentication = {"type": "none"} if auth_type in {"database", "smtp"} else {"type": "api_key"}
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", **_session_headers()}
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            existing_response = await client.get(
+                f"{cfg_url}/v1/connections", headers=headers, params={"systemId": system_id}
+            )
+            existing = None
+            if existing_response.status_code == 200:
+                body = existing_response.json()
+                data = body.get("data", body) if isinstance(body, dict) else {}
+                if isinstance(data, list):
+                    existing = next((x for x in data if isinstance(x, dict) and x.get("systemId") == system_id), None)
+                elif isinstance(data, dict):
+                    items = data.get("connections")
+                    if isinstance(items, list):
+                        existing = next((x for x in items if isinstance(x, dict) and x.get("systemId") == system_id), None)
+                    else:
+                        existing = data.get("connection")
+
+            request_body = {
+                "systemId": system_id, "name": name, "url": connection_url,
+                "authentication": authentication, "credentials": credentials or {},
+            }
+            if specific_instructions:
+                request_body["specificInstructions"] = specific_instructions
+            if isinstance(existing, dict) and existing.get("id"):
+                response = await client.patch(
+                    f"{cfg_url}/v1/connections/{existing['id']}", headers=headers, json=request_body
+                )
+            else:
+                response = await client.post(
+                    f"{cfg_url}/v1/connections", headers=headers, json=request_body
+                )
+        if response.status_code not in (200, 201):
+            logger.error("superglue_connection_write_failed system=%s status=%s", system_id[:80], response.status_code)
+            return {"success": False, "error": f"Could not save tenant connection (HTTP {response.status_code})"}
+        body = response.json()
+        data = body.get("data", body) if isinstance(body, dict) else {}
+        return {"success": True, "data": data}
+    except Exception as exc:
+        logger.warning("superglue_create_connection_error: %s", str(exc)[:160])
+        return {"success": False, "error": "Could not save tenant connection"}
+
+async def get_system(system_id: str, tenant_id: Optional[str] = None) -> Dict[str, Any]:
+    """Read a tenant-owned connection; never use the organization admin key."""
+    if not is_configured():
+        return {"success": False, "error": "Superglue not configured"}
+    cfg_url, _ = _get_config()
+    token = _get_tenant_api_key(tenant_id)
+    if not token:
+        return {"success": False, "error": "Tenant Superglue credentials are unavailable"}
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(
+                f"{cfg_url}/v1/connections", headers={"Authorization": f"Bearer {token}", **_session_headers()},
+                params={"systemId": system_id},
+            )
+        if response.status_code == 404:
+            return {"success": False, "error": "Connection not found"}
+        if response.status_code != 200:
+            return {"success": False, "error": f"HTTP {response.status_code}"}
+        body = response.json()
+        data = body.get("data", body) if isinstance(body, dict) else {}
+        if isinstance(data, list):
+            connection = next((x for x in data if isinstance(x, dict) and x.get("systemId") == system_id), None)
+        elif isinstance(data, dict):
+            items = data.get("connections")
+            connection = next((x for x in items if isinstance(x, dict) and x.get("systemId") == system_id), None) if isinstance(items, list) else data.get("connection") or data
+        else:
+            connection = None
+        if not isinstance(connection, dict) or not connection:
+            return {"success": False, "error": "Connection not found"}
+        safe = {k: connection[k] for k in ("id", "systemId", "name", "url", "authentication", "credentialKeys", "createdAt", "updatedAt") if k in connection}
+        return {"success": True, "data": safe}
+    except Exception as exc:
+        logger.warning("superglue_get_connection_error: %s", str(exc)[:160])
+        return {"success": False, "error": "Could not read tenant connection"}
+
+async def delete_system(system_id: str, tenant_id: Optional[str] = None) -> Dict[str, Any]:
+    """Delete only this tenant's connection for the selected system ID."""
+    return await delete_tenant_credentials(system_id, str(tenant_id or ""))
+
+async def list_tenant_systems(tenant_id: str) -> List[Dict[str, Any]]:
+    """List only connections visible to the tenant service account."""
+    if not is_configured() or not tenant_id:
+        return []
+    cfg_url, _ = _get_config()
+    token = _get_tenant_api_key(tenant_id)
+    if not token:
+        return []
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(
+                f"{cfg_url}/v1/connections",
+                headers={"Authorization": f"Bearer {token}", **_session_headers()},
+            )
+        if response.status_code != 200:
+            return []
+        body = response.json()
+        data = body.get("data", body) if isinstance(body, dict) else []
+        if isinstance(data, dict):
+            data = data.get("connections", [])
+        return [
+            {k: item[k] for k in ("id", "systemId", "name", "url", "authentication", "credentialKeys") if k in item}
+            for item in data if isinstance(item, dict)
+        ] if isinstance(data, list) else []
+    except Exception as exc:
+        logger.warning("superglue_list_tenant_connections_error: %s", str(exc)[:160])
+        return []
+
+# ── Superglue Catalog Discovery (for Custom integrations/databases) ─────
+# When a user wants to connect a platform NOT in our curated catalog,
+# we ask Superglue "what auth does this platform need?" and get back
+# the auth type + required fields. This is the "Ask Superglue" flow.
+
+async def discover_auth_schema(
+    platform_name: str,
+    platform_type: str = "integration",
+    tenant_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Ask Superglue for the auth schema of a platform.
+
+    Used when a user wants to connect a Custom integration or database
+    that's NOT in our curated POPULAR_SYSTEMS catalog. Instead of making
+    the user manually pick auth type and enter fields, we ask Superglue
+    what the platform needs.
+
+    Args:
+        platform_name: Name of the platform (e.g., "Zoho Inventory", "Paddle", "CockroachDB")
+        platform_type: "integration" or "database" — changes what Superglue looks for
+        tenant_id: authenticated company ID used to load that tenant's Superglue key
+
+    Returns: {
+        "success": bool,
+        "auth_type": "oauth"|"api_key"|"basic_auth"|"database"|"smtp",
+        "fields": [{"key": str, "label": str, "type": str, "required": bool}],
+        "url_hint": str,  # optional base URL hint
+        "error": str
+    }
+
+    Note: If Superglue doesn't know this platform, we return a fallback
+    schema so the user can still connect manually.
+    """
+    if not is_configured():
+        return {"success": False, "error": "Superglue not configured", "auth_type": "api_key", "fields": []}
+
+    cfg_url = _get_config()[0]
+    token = _get_tenant_api_key(tenant_id)
+    if not token:
+        return {"success": False, "schema": None, "error": "Tenant Superglue credentials are unavailable"}
+
+    try:
+        # Ask Superglue to discover the auth schema for this platform
+        # Superglue may have its own catalog or can analyze the platform's API docs
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.post(
+                f"{cfg_url}/v1/discover/auth-schema",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", **_session_headers()},
+                json={
+                    "platform_name": platform_name,
+                    "platform_type": platform_type,
+                },
+            )
+
+        if res.status_code == 200:
+            data = res.json().get("data", res.json())
+            return {
+                "success": True,
+                "auth_type": data.get("auth_type", "api_key"),
+                "fields": data.get("fields", []),
+                "url_hint": data.get("url_hint", ""),
+            }
+
+        # Superglue doesn't know this platform → return fallback
+        if platform_type == "database":
+            return {
+                "success": True,
+                "auth_type": "database",
+                "fields": [
+                    {"key": "host", "label": "Host", "type": "text", "required": True, "placeholder": "localhost"},
+                    {"key": "port", "label": "Port", "type": "text", "required": True, "placeholder": "5432"},
+                    {"key": "database", "label": "Database", "type": "text", "required": True},
+                    {"key": "username", "label": "Username", "type": "text", "required": True},
+                    {"key": "password", "label": "Password", "type": "password", "required": True},
+                ],
+                "url_hint": "",
+            }
+        return {
+            "success": True,
+            "auth_type": "api_key",
+            "fields": [
+                {"key": "base_url", "label": "API Base URL", "type": "text", "required": True, "placeholder": "https://api.example.com"},
+                {"key": "api_key", "label": "API Key / Token", "type": "password", "required": True},
+            ],
+            "url_hint": "",
+        }
+
+    except Exception as exc:
+        logger.warning("superglue_discover_auth_schema error: %s", str(exc)[:200])
+        # Fallback: return generic schema so user can still connect
+        if platform_type == "database":
+            return {
+                "success": True,
+                "auth_type": "database",
+                "fields": [
+                    {"key": "host", "label": "Host", "type": "text", "required": True},
+                    {"key": "port", "label": "Port", "type": "text", "required": True},
+                    {"key": "database", "label": "Database", "type": "text", "required": True},
+                    {"key": "username", "label": "Username", "type": "text", "required": True},
+                    {"key": "password", "label": "Password", "type": "password", "required": True},
+                ],
+                "url_hint": "",
+            }
+        return {
+            "success": True,
+            "auth_type": "api_key",
+            "fields": [
+                {"key": "base_url", "label": "API Base URL", "type": "text", "required": True},
+                {"key": "api_key", "label": "API Key / Token", "type": "password", "required": True},
+            ],
+            "url_hint": "",
+        }
+
+
+async def delete_tenant_credentials(system_id: str, tenant_id: str) -> Dict[str, Any]:
+    """Revoke only this tenant's credential connection; keep shared system definitions."""
+    if not is_configured():
+        return {"success": False, "error": "Superglue not configured"}
+    url, _ = _get_config()
+    token = _get_tenant_api_key(tenant_id)
+    if not token:
+        return {"success": False, "error": "Tenant Superglue credentials are unavailable"}
+
+    headers = {"Authorization": f"Bearer {token}", **_session_headers()}
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            response = await client.get(
+                f"{url}/v1/connections",
+                headers=headers,
+                params={"systemId": system_id},
+            )
+            if response.status_code == 404:
+                return {"success": True}
+            if response.status_code != 200:
+                return {"success": False, "error": f"Could not inspect tenant connection (HTTP {response.status_code})"}
+            payload = response.json()
+            data = payload.get("data", payload) if isinstance(payload, dict) else {}
+            if isinstance(data, list):
+                connection = next(
+                    (item for item in data if isinstance(item, dict) and item.get("systemId") == system_id),
+                    None,
+                )
+            elif isinstance(data, dict):
+                connections = data.get("connections")
+                if isinstance(connections, list):
+                    connection = next(
+                        (item for item in connections if isinstance(item, dict) and item.get("systemId") == system_id),
+                        None,
+                    )
+                else:
+                    connection = data.get("connection") or data
+            else:
+                connection = None
+            connection_id = connection.get("id") if isinstance(connection, dict) else None
+            if not connection_id:
+                return {"success": True}
+            deleted = await client.delete(
+                f"{url}/v1/connections/{connection_id}",
+                headers=headers,
+            )
+            return {"success": deleted.status_code in (200, 204, 404)}
+    except Exception as exc:
+        logger.warning("superglue_tenant_credential_delete_error: %s", str(exc)[:160])
+        return {"success": False, "error": "Could not revoke tenant connection"}
+
+
+async def start_oauth_exchange(
+    system_id: str,
+    tenant_id: str,
+    oauth_app_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Start Superglue-managed OAuth using this tenant's service account."""
+    if not is_configured():
+        return {"success": False, "error": "Superglue not configured"}
+    url, _ = _get_config()
+    token = _get_tenant_api_key(tenant_id)
+    if not token:
+        return {"success": False, "error": "Tenant Superglue service account is unavailable"}
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        **_session_headers(),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            selected_app_id = oauth_app_id
+            if not selected_app_id:
+                apps_response = await client.get(
+                    f"{url}/v1/oauth-apps",
+                    headers={"Authorization": f"Bearer {token}", **_session_headers()},
+                    params={"systemId": system_id},
+                )
+                if apps_response.status_code == 200:
+                    apps_payload = apps_response.json()
+                    apps_data = apps_payload.get("data", apps_payload) if isinstance(apps_payload, dict) else []
+                    if isinstance(apps_data, dict):
+                        apps_data = apps_data.get("oauthApps") or apps_data.get("apps") or []
+                    if isinstance(apps_data, list):
+                        selected = next(
+                            (
+                                item for item in apps_data
+                                if isinstance(item, dict) and item.get("id")
+                            ),
+                            None,
+                        )
+                        if selected:
+                            selected_app_id = str(selected["id"])
+
+            payload: Dict[str, Any] = {"systemId": system_id}
+            if selected_app_id:
+                payload["oauthAppId"] = selected_app_id
+            response = await client.post(
+                f"{url}/v1/oauth/exchanges",
+                headers=headers,
+                json=payload,
+            )
+        if response.status_code not in (200, 201):
+            logger.warning("superglue_oauth_start_failed system=%s status=%s", system_id, response.status_code)
+            return {
+                "success": False,
+                "error": f"Superglue OAuth could not start (HTTP {response.status_code})",
+            }
+        body = response.json()
+        data = body.get("data", body) if isinstance(body, dict) else {}
+        authorization_url = data.get("authorizationUrl") or data.get("authorization_url")
+        if not authorization_url:
+            return {"success": False, "error": "Superglue did not return an authorization URL"}
+        return {"success": True, "authorization_url": authorization_url}
+    except Exception as exc:
+        logger.warning("superglue_oauth_start_error: %s", str(exc)[:160])
+        return {"success": False, "error": "Could not start provider authorization"}
+
+async def check_oauth_credentials(system_id: str, tenant_id: str) -> Dict[str, Any]:
+    """Check the tenant's Superglue connection without returning secret values."""
+    if not is_configured():
+        return {"success": False, "connected": False, "error": "Superglue not configured"}
+    url, _ = _get_config()
+    token = _get_tenant_api_key(tenant_id)
+    if not token:
+        return {
+            "success": False,
+            "connected": False,
+            "error": "Tenant Superglue service account is unavailable",
+        }
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(
+                f"{url}/v1/connections",
+                headers={"Authorization": f"Bearer {token}", **_session_headers()},
+                params={"systemId": system_id},
+            )
+        if response.status_code == 404:
+            return {"success": True, "connected": False}
+        if response.status_code != 200:
+            return {
+                "success": False,
+                "connected": False,
+                "error": f"Could not verify provider connection (HTTP {response.status_code})",
+            }
+
+        payload = response.json()
+        data = payload.get("data", payload) if isinstance(payload, dict) else {}
+        if isinstance(data, list):
+            connection = next(
+                (
+                    item for item in data
+                    if isinstance(item, dict) and item.get("systemId") == system_id
+                ),
+                None,
+            )
+        elif isinstance(data, dict):
+            connections = data.get("connections")
+            if isinstance(connections, list):
+                connection = next(
+                    (
+                        item for item in connections
+                        if isinstance(item, dict) and item.get("systemId") == system_id
+                    ),
+                    None,
+                )
+            else:
+                connection = data.get("connection") or data
+        else:
+            connection = None
+
+        keys = connection.get("credentialKeys", []) if isinstance(connection, dict) else []
+        has_access_token = False
+        if isinstance(keys, dict):
+            entry = keys.get("access_token")
+            has_access_token = bool(
+                entry.get("hasValue") if isinstance(entry, dict) else entry
+            )
+        elif isinstance(keys, list):
+            has_access_token = any(
+                isinstance(entry, dict)
+                and (entry.get("key") or entry.get("name")) == "access_token"
+                and entry.get("hasValue") is True
+                for entry in keys
+            )
+        return {"success": True, "connected": has_access_token}
+    except Exception as exc:
+        logger.warning("superglue_oauth_status_error: %s", str(exc)[:160])
+        return {
+            "success": False,
+            "connected": False,
+            "error": "Could not check provider authorization",
+        }
+
+async def analyze_db_schema(
+    db_connection_id: str,
+    tenant_id: str,
+    db_type: str,
+    connection_config: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Ask Superglue to analyze a connected database's schema.
+
+    After a database is connected, Superglue's auto.read discovers the
+    tables, columns, types, and relationships. This schema is saved to
+    DBConnection.schema_analysis and used by the 8-node pipeline for
+    ticket solving context.
+
+    Args:
+        db_connection_id: The DBConnection record ID
+        tenant_id: Tenant UUID
+        db_type: Database type (postgresql, mongodb, etc.)
+        connection_config: Connection parameters (host, port, etc.)
+
+    Returns: {
+        "success": bool,
+        "schema": {"tables": [...], "summary": str},
+        "error": str
+    }
+    """
+    if not is_configured():
+        return {"success": False, "error": "Superglue not configured"}
+
+    cfg_url, _ = _get_config()
+    token = _get_tenant_api_key(tenant_id)
+    if not token:
+        return {
+            "success": False,
+            "schema": None,
+            "error": "Tenant Superglue credentials are unavailable",
+        }
+
+    try:
+        # Call Superglue's auto.read with the tenant identity. Database
+        # connection secrets must never be sent using the organization key.
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            res = await client.post(
+                f"{cfg_url}/v1/discover/db-schema",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", **_session_headers()},
+                json={
+                    "connection_id": db_connection_id,
+                    "db_type": db_type,
+                    "connection_config": connection_config,
+                },
+            )
+
+        if res.status_code == 200:
+            payload = res.json()
+            data = payload.get("data", payload) if isinstance(payload, dict) else {}
+            if isinstance(data, dict) and isinstance(data.get("schema"), dict):
+                data = data["schema"]
+            from app.core.schema_metadata import has_discovered_schema_objects
+
+            has_objects = has_discovered_schema_objects(data)
+            if has_objects and data.get("source") != "fallback":
+                return {"success": True, "schema": data}
+            return {
+                "success": False,
+                "schema": None,
+                "error": "Superglue returned no verified tables, collections, or schemas",
+            }
+
+        # Never report a generic fallback as a successful discovery. Agents
+        # must not treat an unknown schema as verified or invent table names.
+        return {
+            "success": False,
+            "schema": None,
+            "error": f"Superglue schema discovery failed (HTTP {res.status_code})",
+        }
+
+    except Exception as exc:
+        logger.warning("superglue_analyze_db_schema error: %s", str(exc)[:200])
+        return {"success": False, "schema": None, "error": str(exc)[:200]}
+
+
+def _fallback_schema(db_type: str) -> Dict[str, Any]:
+    """Fallback schema when Superglue can't analyze."""
+    base = {
+        "analyzed_at": datetime.now(timezone.utc).isoformat(),
+        "source": "fallback",
+        "database_type": db_type,
+    }
+    if db_type in ("postgresql", "mysql"):
+        return {**base, "tables": [], "summary": "Relational database. Schema analysis pending — will be discovered by Superglue auto.read."}
+    elif db_type == "mongodb":
+        return {**base, "collections": [], "summary": "Document store. Schema analysis pending — will be discovered by Superglue auto.read."}
+    elif db_type in ("snowflake", "bigquery"):
+        return {**base, "schemas": [], "summary": "Data warehouse. Schema analysis pending — will be discovered by Superglue auto.read."}
+    return {**base, "summary": "Custom database. Schema analysis pending."}

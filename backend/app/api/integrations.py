@@ -998,3 +998,852 @@ def api_update_custom_connector(
     connector_id: str,
     body: UpdateCustomConnectorRequest,
     user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Update a custom connector's configuration.
+
+    BC-001: Scoped to user's company_id.
+    """
+    from app.services.custom_connector_service import CustomConnectorService
+
+    service = CustomConnectorService(db)
+    updates = {k: v for k, v in body.dict().items() if v is not None}
+    return service.update_connector(
+        connector_id=connector_id,
+        company_id=user.company_id,
+        updates=updates,
+    )
+
+
+@router.delete(
+    "/custom/connectors/{connector_id}",
+    response_model=MessageResponse,
+)
+def api_delete_custom_connector(
+    connector_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Delete a custom connector.
+
+    BC-001: Scoped to user's company_id.
+    """
+    from app.services.custom_connector_service import CustomConnectorService
+
+    service = CustomConnectorService(db)
+    service.delete_connector(connector_id=connector_id, company_id=user.company_id)
+    return MessageResponse(message="Custom connector deleted successfully.")
+
+
+@router.post(
+    "/custom/connectors/{connector_id}/test",
+    response_model=Dict[str, Any],
+)
+def api_test_custom_connector(
+    connector_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Test a custom connector's connectivity.
+
+    BC-001: Scoped to user's company_id.
+    """
+    from app.services.custom_connector_service import CustomConnectorService
+
+    service = CustomConnectorService(db)
+    return service.test_connector(connector_id=connector_id, company_id=user.company_id)
+
+
+@router.post(
+    "/openapi-import",
+    response_model=Dict[str, Any],
+)
+def api_import_openapi(
+    body: ImportOpenAPIRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Import an OpenAPI/Swagger spec and auto-generate a connector (Tier 2).
+
+    Per D4: PARWA High only.
+    Per GAP 5: Max 100 endpoints per spec. Skip deprecated endpoints.
+
+    BC-001: Scoped to user's company_id.
+
+    Two modes:
+    1. Provide URL → backend fetches and parses spec
+    2. Provide file_content → backend parses directly
+
+    Returns the parsed spec with auto-generated actions.
+    Client reviews, then saves via /custom/connector with source=openapi_import.
+    """
+    from app.services.openapi_importer_service import OpenAPIImporterService
+
+    importer = OpenAPIImporterService()
+
+    # Parse the spec
+    if body.url:
+        parsed = importer.import_from_url(body.url)
+    elif body.file_content:
+        parsed = importer.import_from_content(body.file_content, body.filename)
+    else:
+        raise ValidationError(
+            message="Either 'url' or 'file_content' must be provided",
+            details={},
+        )
+
+    # Apply overrides from client
+    if body.name:
+        parsed["name"] = body.name
+    if body.base_url:
+        parsed["base_url"] = body.base_url
+    if body.auth_type:
+        parsed["auth_type"] = body.auth_type
+    if body.actions is not None:
+        parsed["actions"] = body.actions
+
+    # If auth_config provided, include it for the save step
+    if body.auth_config:
+        parsed["auth_config"] = body.auth_config
+    else:
+        parsed["auth_config"] = {}
+
+    return parsed
+
+
+@router.post(
+    "/openapi-import/save",
+    response_model=Dict[str, Any],
+    status_code=201,
+)
+def api_save_openapi_import(
+    body: Dict[str, Any],
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Save an OpenAPI import as a custom connector.
+
+    After the client reviews and edits the parsed spec from /openapi-import,
+    they send the final version here to create the connector.
+
+    BC-001: Scoped to user's company_id.
+    """
+    from app.services.custom_connector_service import CustomConnectorService
+
+    service = CustomConnectorService(db)
+    return service.create_connector(
+        company_id=user.company_id,
+        name=body.get("name", "Imported API"),
+        base_url=body.get("base_url", ""),
+        auth_type=body.get("auth_type", "bearer"),
+        auth_config=body.get("auth_config", {}),
+        actions=body.get("actions", []),
+        description=body.get("description", ""),
+        source="openapi_import",
+        test_endpoint=body.get("test_endpoint", ""),
+    )
+
+
+# ── Outbound Webhook Endpoints (Phase 6) ────────────────────────────
+
+
+class CreateOutboundWebhookRequest(BaseModel):
+    """Request to register an outbound webhook endpoint."""
+    url: str = Field(..., min_length=1, max_length=2048, description="Webhook URL to receive events")
+    events: List[str] = Field(..., min_length=1, description="Event types to subscribe to")
+    description: str = Field(default="", max_length=255, description="Optional description")
+
+
+class UpdateOutboundWebhookRequest(BaseModel):
+    """Request to update an outbound webhook."""
+    url: str | None = None
+    events: List[str] | None = None
+    active: bool | None = None
+    description: str | None = None
+
+
+class OutboundWebhookResponse(BaseModel):
+    """Response for an outbound webhook."""
+    id: str
+    url: str
+    events: List[str]
+    secret: str | None = None
+    active: bool
+    last_triggered_at: str | None = None
+    failure_count: int = 0
+    description: str | None = None
+    created_at: str
+
+
+@router.get(
+    "/webhooks",
+    response_model=List[OutboundWebhookResponse],
+)
+def api_list_outbound_webhooks(
+    user: User = Depends(require_roles("owner", "admin")),
+    db: Session = Depends(get_db),
+) -> List[OutboundWebhookResponse]:
+    """List all outbound webhooks for the authenticated user's company.
+
+    BC-001: Scoped to user's company_id.
+    """
+    from database.models.outbound_webhook import OutboundWebhook
+
+    webhooks = (
+        db.query(OutboundWebhook)
+        .filter(OutboundWebhook.company_id == user.company_id)
+        .order_by(OutboundWebhook.created_at.desc())
+        .all()
+    )
+
+    return [
+        OutboundWebhookResponse(
+            id=wh.id,
+            url=wh.url,
+            events=wh.events or [],
+            secret=None,
+            active=wh.active,
+            last_triggered_at=wh.last_triggered_at.isoformat() if wh.last_triggered_at else None,
+            failure_count=wh.failure_count,
+            description=wh.description,
+            created_at=wh.created_at.isoformat() if wh.created_at else "",
+        )
+        for wh in webhooks
+    ]
+
+
+@router.post(
+    "/webhooks",
+    response_model=OutboundWebhookResponse,
+    status_code=201,
+)
+def api_create_outbound_webhook(
+    body: CreateOutboundWebhookRequest,
+    user: User = Depends(require_roles("owner", "admin")),
+    db: Session = Depends(get_db),
+) -> OutboundWebhookResponse:
+    """Register a new outbound webhook endpoint.
+
+    Per Phase 6: Client configures webhook URL + events.
+    The system sends HTTP POST with HMAC signature when events fire.
+    BC-001: Scoped to user's company_id.
+    BC-003: HMAC signing secret auto-generated.
+    """
+    from database.models.outbound_webhook import OutboundWebhook
+    from app.security.outbound_url import validate_public_https_url
+
+    try:
+        safe_url = validate_public_https_url(body.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    # Validate event types
+    valid_events = set(OutboundWebhook.VALID_EVENTS)
+    invalid_events = set(body.events) - valid_events
+    if invalid_events:
+        from app.exceptions import ValidationError
+        raise ValidationError(
+            message=f"Invalid event types: {', '.join(invalid_events)}",
+            details={"valid_events": OutboundWebhook.VALID_EVENTS},
+        )
+
+    webhook = OutboundWebhook(
+        company_id=user.company_id,
+        url=safe_url,
+        events=body.events,
+        description=body.description,
+    )
+    db.add(webhook)
+    db.commit()
+    db.refresh(webhook)
+
+    # Register webhook with third-party providers if applicable
+    _register_webhook_with_providers(webhook, user.company_id, db)
+
+    return OutboundWebhookResponse(
+        id=webhook.id,
+        url=webhook.url,
+        events=webhook.events or [],
+        secret=webhook.secret,
+        active=webhook.active,
+        last_triggered_at=None,
+        failure_count=0,
+        description=webhook.description,
+        created_at=webhook.created_at.isoformat() if webhook.created_at else "",
+    )
+
+
+@router.delete(
+    "/webhooks/{webhook_id}",
+    response_model=MessageResponse,
+)
+def api_delete_outbound_webhook(
+    webhook_id: str,
+    user: User = Depends(require_roles("owner", "admin")),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Delete an outbound webhook.
+
+    BC-001: Scoped to user's company_id.
+    """
+    from database.models.outbound_webhook import OutboundWebhook
+
+    webhook = (
+        db.query(OutboundWebhook)
+        .filter(
+            OutboundWebhook.id == webhook_id,
+            OutboundWebhook.company_id == user.company_id,
+        )
+        .first()
+    )
+    if not webhook:
+        from app.exceptions import NotFoundError
+        raise NotFoundError(message="Webhook not found")
+
+    db.delete(webhook)
+    db.commit()
+    return MessageResponse(message="Webhook deleted successfully.")
+
+
+@router.post(
+    "/webhooks/{webhook_id}/test",
+    response_model=Dict[str, Any],
+)
+def api_test_outbound_webhook(
+    webhook_id: str,
+    user: User = Depends(require_roles("owner", "admin")),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Send a test event to an outbound webhook endpoint.
+
+    Per Phase 6: Verifies the endpoint is reachable and accepts payloads.
+    Sends a ping event with HMAC signature.
+    BC-001: Scoped to user's company_id.
+    """
+    import hmac
+    import hashlib
+    import json as json_lib
+    from database.models.outbound_webhook import OutboundWebhook
+    from app.security.outbound_url import (
+        post_public_https_url,
+        validate_public_https_url,
+    )
+
+    webhook = (
+        db.query(OutboundWebhook)
+        .filter(
+            OutboundWebhook.id == webhook_id,
+            OutboundWebhook.company_id == user.company_id,
+        )
+        .first()
+    )
+    if not webhook:
+        from app.exceptions import NotFoundError
+        raise NotFoundError(message="Webhook not found")
+
+    try:
+        safe_url = validate_public_https_url(webhook.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    # Build test payload
+    test_payload = {
+        "event": "webhook.test",
+        "webhook_id": webhook.id,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "data": {
+            "message": "This is a test event from PARWA",
+            "company_id": user.company_id,
+        },
+    }
+
+    payload_str = json_lib.dumps(test_payload, separators=(",", ":"))
+    signature = hmac.new(
+        webhook.secret.encode("utf-8"),
+        payload_str.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    headers = {
+        "Content-Type": "application/json",
+        "X-Parwa-Signature": f"sha256={signature}",
+        "X-Parwa-Event": "webhook.test",
+        "X-Parwa-Delivery": str(uuid.uuid4()),
+    }
+
+    try:
+        status_code, _response_body = post_public_https_url(
+            safe_url,
+            payload_str,
+            headers,
+            timeout=10.0,
+        )
+        success = 200 <= status_code < 300
+        result = {
+            "success": success,
+            "status_code": status_code,
+            "message": "Test event delivered successfully" if success else f"Endpoint returned {status_code}",
+            "webhook_id": webhook.id,
+        }
+    except Exception as e:
+        result = {
+            "success": False,
+            "status_code": 0,
+            "message": f"Failed to reach endpoint: {str(e)[:200]}",
+            "webhook_id": webhook.id,
+        }
+
+    # Update failure count if needed
+    if not result["success"]:
+        webhook.failure_count = (webhook.failure_count or 0) + 1
+        webhook.last_error = result["message"][:500]
+        db.commit()
+
+    return result
+
+
+def _register_webhook_with_providers(webhook, company_id: str, db: Session) -> None:
+    """Register the webhook URL with third-party providers.
+
+    Per Phase 6: When client connects a tool, Parwa registers the webhook
+    URL with that provider so Parwa receives real-time events.
+
+    This is a best-effort operation — if registration fails, the webhook
+    still works for PARWA-originated events. Provider registration enables
+    incoming events from the third party.
+    """
+    import logging
+    logger = logging.getLogger("parwa.webhooks.registration")
+
+    # Get connected integrations for this company
+    try:
+        service = IntegrationService(db)
+        integrations = service.get_integrations(company_id=company_id, active_only=True)
+    except Exception:
+        integrations = []
+
+    for integration in integrations:
+        integration_type = integration.get("type", "")
+        try:
+            if integration_type == "shopify":
+                # Shopify webhook registration
+                _register_shopify_webhook(webhook, integration)
+            elif integration_type in ("hubspot", "salesforce"):
+                # CRM webhook registration (contact.created, deal.updated)
+                _register_crm_webhook(webhook, integration)
+            # Other providers can be added here
+        except Exception as e:
+            logger.warning(
+                f"Failed to register webhook with {integration_type}: {e}",
+                extra={"webhook_id": webhook.id, "integration_type": integration_type},
+            )
+
+
+def _register_shopify_webhook(webhook, integration) -> None:
+    """Register webhook URL with Shopify for order events."""
+    import json
+    from app.security.outbound_url import (
+        request_public_https_url,
+        validate_public_https_url,
+    )
+
+    config = integration.get("config", {})
+    shop_domain = config.get("shop_domain", "")
+    access_token = config.get("access_token", "")
+    if not shop_domain or not access_token:
+        return
+
+    # Shopify will call this address later, so reject private or non-HTTPS
+    # callback destinations before registering them with the provider.
+    callback_url = validate_public_https_url(webhook.url)
+
+    # Map PARWA events to Shopify webhook topics
+    event_mapping = {
+        "ticket.created": "orders/create",
+        "ticket.resolved": "orders/fulfilled",
+        "integration.error": "app/uninstalled",
+    }
+
+    shopify_url = f"https://{shop_domain}/admin/api/2024-01/webhooks.json"
+    for parwa_event in (webhook.events or []):
+        shopify_topic = event_mapping.get(parwa_event)
+        if not shopify_topic:
+            continue
+        try:
+            request_public_https_url(
+                "POST",
+                shopify_url,
+                headers={
+                    "X-Shopify-Access-Token": access_token,
+                    "Content-Type": "application/json",
+                },
+                payload=json.dumps({
+                    "webhook": {
+                        "topic": shopify_topic,
+                        "address": callback_url,
+                        "format": "json",
+                    }
+                }),
+                timeout=10.0,
+            )
+        except Exception:
+            pass  # Best-effort
+
+
+def _register_crm_webhook(webhook, integration) -> None:
+    """Register webhook URL with CRM providers (HubSpot/Salesforce)."""
+    # CRM webhook registration requires OAuth and specific API calls
+    # This is a placeholder that logs the registration attempt
+    import logging
+    logger = logging.getLogger("parwa.webhooks.crm_registration")
+    logger.info(
+        f"CRM webhook registration requested for {integration.get('type', 'unknown')}",
+        extra={"webhook_id": webhook.id, "integration_type": integration.get("type")},
+    )
+
+
+# ── CRM Analysis Endpoint ─────────────────────────────────────────────
+
+
+class AnalyzeIntegrationsResponse(BaseModel):
+    """Response from CRM analysis with recommendations."""
+
+    company_id: str
+    analyzed_at: str
+    connected_integrations: List[Dict[str, Any]]
+    data_profile: Dict[str, Any]
+    detected_gaps: List[Dict[str, Any]]
+    recommendations: List[Dict[str, Any]]
+    recommended_agents: List[Dict[str, Any]] = Field(default_factory=list)
+    analysis_id: Optional[str] = None
+    analysis_summary: str
+
+
+@router.post(
+    "/analyze",
+    response_model=AnalyzeIntegrationsResponse,
+)
+async def api_analyze_integrations(
+    user: User = Depends(require_roles("owner", "admin")),
+    db: Session = Depends(get_db),
+) -> AnalyzeIntegrationsResponse:
+    """Analyze the available customer-support data and recommend relevant integrations.
+
+    PARWA gathers the available tenant ticket snapshot and sends it to the
+    external CRM Analyzer. The Analyzer receives no PARWA connection inventory.
+    PARWA joins its own verified connection statuses only after analysis.
+
+    Business Impact:
+    - Reduces user confusion about which integrations to connect
+    - Increases activation rate (more integrations = more value locked in)
+    - Personalized suggestions based on actual data patterns
+
+    BC-001: Scoped to authenticated user's company_id.
+    """
+    # ── EXTERNAL CRM ANALYSER (not local code) ──
+    from app.core.crm_analyser_client import (
+        analyze_crm_external,
+        collect_tenant_tickets,
+        get_crm_analyser_url,
+    )
+
+    analyser_url = get_crm_analyser_url()
+
+    # Connection state belongs to PARWA. The CRM Analyzer receives no tenant
+    # connection inventory; it analyses the CRM data and returns provider needs.
+    # PARWA joins its own connection status only after the final result arrives.
+    if analyser_url:
+        tickets = collect_tenant_tickets(db, str(user.company_id), days=30)
+        result = await analyze_crm_external(
+            tickets=tickets,
+            company_name=getattr(user, "company_name", "Unknown"),
+        )
+    else:
+        result = {
+            "error": "CRM analyser not configured with a secure HTTPS endpoint and API key",
+            "integrations": [],
+            "integrations_needed": [],
+            "agents": [],
+            "tools": [],
+            "tickets_scanned": 0,
+        }
+
+    from database.models.integration import Integration
+
+    try:
+        connected_rows = db.query(Integration).filter(
+            Integration.company_id == str(user.company_id),
+            Integration.status.in_(["active", "verified"]),
+        ).all()
+    except Exception as exc:
+        import logging
+        logging.getLogger("parwa.integrations").warning(
+            "Failed to load PARWA integration status after CRM analysis: %s",
+            str(exc)[:200],
+        )
+        connected_rows = []
+
+    def _system_id(name: str) -> str:
+        slug = re.sub(r"[^a-z0-9]+", "-", str(name).strip().lower()).strip("-")
+        aliases = {
+            "postgresql": "postgres",
+            "postgres-db": "postgres",
+            "mongo-db": "mongodb",
+            "google-mail": "gmail",
+            "google-workspace-mail": "gmail",
+            "google-analytics": "google_analytics",
+        }
+        return aliases.get(slug, slug.replace("-", "_"))
+
+    connected_by_key = {
+        _system_id(row.integration_type): row
+        for row in connected_rows
+        if row.integration_type
+    }
+
+    def _category_key(value: Any, fallback: str = "custom") -> str:
+        raw = str(value or fallback).strip().lower().replace("&", "and")
+        normalized = re.sub(r"[^a-z0-9]+", "_", raw).strip("_")
+        aliases = {
+            "e_commerce": "ecommerce",
+            "customer_support": "helpdesk",
+            "support": "helpdesk",
+            "email": "marketing",
+            "email_marketing": "marketing",
+            "messaging": "communication",
+            "voice": "communication",
+            "database": "productivity",
+            "data_warehouse": "analytics",
+            "dev_tools": "dev_tools",
+            "project_management": "dev_tools",
+        }
+        return aliases.get(normalized, normalized)
+
+    from app.api.superglue_systems import POPULAR_SYSTEMS
+    popular_systems = {item["id"]: item for item in POPULAR_SYSTEMS}
+    full_result = result.get("full_result") or {}
+    analyser_recommendations = (
+        result.get("integrations_needed")
+        or full_result.get("integrations_needed")
+        or result.get("integrations", [])
+    )
+    analyser_catalogs = result.get("catalogs") or full_result.get("catalogs") or []
+    superglue_catalogs = {
+        _system_id(item.get("integration_key") or item.get("system_id") or item.get("name")): item
+        for item in analyser_catalogs
+        if isinstance(item, dict)
+    }
+
+    recommendations = []
+    for item in analyser_recommendations:
+        if isinstance(item, dict):
+            raw_name = item.get("name") or item.get("system_id") or item.get("key") or item.get("integration_key")
+            raw_system_id = item.get("integration_key") or item.get("system_id") or item.get("key")
+        else:
+            raw_name = str(item)
+            raw_system_id = None
+        if not raw_name:
+            continue
+
+        system_id = _system_id(str(raw_system_id or raw_name))
+        catalog_entry = get_integration_by_key(system_id)
+        superglue_key = system_id.replace("_", "-")
+        superglue_entry = popular_systems.get(system_id) or popular_systems.get(superglue_key, {})
+        superglue_catalog = superglue_catalogs.get(system_id) or superglue_catalogs.get(superglue_key, {})
+        connection = connected_by_key.get(system_id)
+        is_connected = bool(connection and connection.status in {"active", "verified"})
+
+        display_name = (
+            catalog_entry.name if catalog_entry
+            else superglue_entry.get("name")
+            or str(raw_name).replace("-", " ").replace("_", " ").title()
+        )
+        category = _category_key(
+            item.get("category") if isinstance(item, dict) else None,
+            catalog_entry.category.value if catalog_entry else superglue_entry.get("category", "custom"),
+        )
+        # A curated login template is not proof that Superglue can execute
+        # the provider operations needed by this recommendation. Trust only
+        # the Analyzer's provider-specific catalog availability result.
+        superglue_supported = superglue_catalog.get("available") is True
+        recommendations.append({
+            "integration_key": system_id,
+            "name": display_name,
+            "system_id": system_id,
+            "category": category,
+            "db_type": superglue_entry.get("db_type") or {
+                "postgres": "postgresql",
+                "supabase-db": "postgresql",
+                "mysql": "mysql",
+                "mongodb": "mongodb",
+                "snowflake": "snowflake",
+                "bigquery": "bigquery",
+            }.get(system_id),
+            "auth_type": superglue_entry.get("auth_type"),
+            "auth_schema": superglue_entry.get("auth_schema", []),
+            "url_hint": superglue_entry.get("url_hint", ""),
+            "icon": superglue_entry.get("icon", "🔌"),
+            "priority": item.get("priority", "medium") if isinstance(item, dict) else "medium",
+            "reason": item.get("reason", "Recommended by CRM analysis") if isinstance(item, dict) else "Recommended by CRM analysis",
+            "business_impact": item.get("business_impact", "") if isinstance(item, dict) else "",
+            "how_to_connect": item.get("how_to_connect", "") if isinstance(item, dict) else "",
+            # This status is calculated by PARWA after analysis. It is never
+            # sent to or used by the independent CRM Analyzer.
+            "already_connected": is_connected,
+            "connection_status": connection.status if connection else "not_connected",
+            "connection_method": "native" if catalog_entry else "superglue" if superglue_supported else "unsupported",
+            "superglue_supported": superglue_supported,
+            "superglue_available": bool(superglue_catalog.get("available")),
+            "superglue_operations": superglue_catalog.get("operations", []),
+            "superglue_documentation": superglue_catalog.get("documentation", ""),
+        })
+    recommended_agents = [
+        item if isinstance(item, dict) else {"name": str(item)}
+        for item in (result.get("agents") or [])
+        if isinstance(item, (dict, str)) and str(item).strip()
+    ]
+
+    from app.api.onboarding_build import STARTER_AGENT_PACK
+    if not recommended_agents:
+        recommended_agents = [
+            {"name": name, "capabilities": capabilities, "priority": "medium"}
+            for name, capabilities in STARTER_AGENT_PACK.items()
+        ]
+
+    if result.get("error"):
+        analysis_summary = (
+            "CRM Analyser unavailable — showing starter support-agent suggestions. "
+            "Configure the secure analyser to receive personalized integration recommendations."
+        )
+    elif not result.get("tickets_scanned"):
+        analysis_summary = (
+            "No ticket history was available to analyze. Connect your CRM or import customer-support tickets, then run the analysis again for personalized recommendations."
+        )
+    else:
+        analysis_summary = (
+            result.get("analysis_summary")
+            or full_result.get("analysis_summary")
+            or f"Analyzed {result.get('tickets_scanned', 0)} tickets. "
+               f"Found {len(recommendations)} integration recommendations and {len(recommended_agents)} agent capabilities."
+        )
+
+    # Return PARWA's own verified connections separately from Analyzer output.
+    connected_list = [
+        {"type": r.integration_type, "name": r.name, "status": r.status}
+        for r in connected_rows
+    ]
+
+    data_profile = {
+        "total_tickets": result.get("tickets_scanned", 0),
+        "recommended_agents": recommended_agents,
+    }
+
+    # ── Save to CRMAnalysisResult table (persists across logins) ──
+    # Stores the full analysis so the user can see their recommendations
+    # on the dashboard later, not just during onboarding.
+    analysis_id = None
+    try:
+        from database.models.crm_analysis import CRMAnalysisResult
+        analysis_record = CRMAnalysisResult(
+            company_id=str(user.company_id),
+            data_profile=data_profile,
+            connected_integrations=connected_list,
+            detected_gaps=[],
+            recommendations=recommendations,
+            analysis_summary=analysis_summary,
+            is_actioned=False,
+            recommendations_accepted=[],
+        )
+        db.add(analysis_record)
+        db.commit()
+        db.refresh(analysis_record)
+        analysis_id = str(analysis_record.id)
+    except Exception as exc:
+        # Don't fail the whole request if DB save fails — the analysis
+        # result is still returned to the frontend.
+        import logging
+        logging.getLogger("parwa.integrations").warning(
+            "Failed to save CRMAnalysisResult: %s", str(exc)[:200]
+        )
+
+    # Convert to response format
+    return AnalyzeIntegrationsResponse(
+        company_id=str(user.company_id),
+        analyzed_at=datetime.now(timezone.utc).isoformat(),
+        connected_integrations=connected_list,
+        data_profile=data_profile,
+        detected_gaps=[],
+        recommendations=recommendations,
+        recommended_agents=recommended_agents,
+        analysis_id=analysis_id,
+        analysis_summary=analysis_summary,
+    )
+
+
+@router.get(
+    "/analyze/stored",
+)
+async def api_get_stored_analysis(
+    user: User = Depends(require_roles("owner", "admin")),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Retrieve most recent stored CRM analysis for dashboard display.
+
+    Returns the analysis that was saved during onboarding so users can
+    see their recommendations in the dashboard without re-running analysis.
+
+    BC-001: Scoped to authenticated user's company_id.
+    """
+    from app.services.crm_analyzer_service import CRMAnalyzerService
+
+    result = CRMAnalyzerService(db).get_stored_analysis(str(user.company_id))
+    if not result:
+        return {
+            "success": False,
+            "message": "No stored analysis found. Run analysis first.",
+        }
+
+    # The saved Analyzer result is reusable, but connection state can change
+    # after analysis. Refresh that display-only state from PARWA's own records.
+    from database.models.integration import Integration
+
+    connected_rows = db.query(Integration).filter(
+        Integration.company_id == str(user.company_id),
+        Integration.status.in_(["active", "verified"]),
+    ).all()
+
+    def _provider_key(value: Any) -> str:
+        slug = re.sub(r"[^a-z0-9]+", "-", str(value or "").strip().lower()).strip("-")
+        aliases = {"google-analytics": "google_analytics", "google-mail": "gmail"}
+        return aliases.get(slug, slug.replace("-", "_"))
+
+    connected_by_key = {
+        _provider_key(row.integration_type): row
+        for row in connected_rows
+        if row.integration_type
+    }
+    recommendations = []
+    for item in result.get("recommendations", []) or []:
+        if not isinstance(item, dict):
+            continue
+        recommendation = dict(item)
+        key = _provider_key(
+            recommendation.get("integration_key")
+            or recommendation.get("system_id")
+            or recommendation.get("key")
+            or recommendation.get("name")
+        )
+        connection = connected_by_key.get(key)
+        recommendation["already_connected"] = bool(connection)
+        recommendation["connection_status"] = connection.status if connection else "not_connected"
+        recommendations.append(recommendation)
+
+    return {
+        "success": True,
+        **result,
+        "recommendations": recommendations,
+        "connected_integrations": [
+            {"type": row.integration_type, "name": row.name, "status": row.status}
+            for row in connected_rows
+        ],
+    }
