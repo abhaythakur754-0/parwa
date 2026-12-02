@@ -366,8 +366,8 @@ async def create_system(
     shared_system_ids = {item["id"] for item in POPULAR_SYSTEMS if item["id"] != "custom"}
     is_shared_system = req.system_id in shared_system_ids
     if is_database:
-        # The shared system definition is generic; the tenant-specific URL
-        # and credentials are stored on that tenant's service-account connection.
+        # The shared provider definition is generic; tenant-specific URLs
+        # and credentials are stored on this tenant's namespaced OSS System.
         definition_url = f"{req.db_type or 'postgresql'}://localhost:{req.db_port or 5432}/{req.db_name}"
     else:
         definition_url = (
