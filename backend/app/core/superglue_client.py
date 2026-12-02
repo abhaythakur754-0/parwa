@@ -264,13 +264,16 @@ async def verify_tool_exists(tool_id: str, tenant_id: Optional[str] = None) -> b
 
     Returns True if tool exists + is not archived. False otherwise.
     """
-    if not is_configured():
+    if not is_configured() or not tenant_id:
         return False
 
     url, token = _get_config()
     if not url or not token:
         return False
-    actual_tool_id = namespaced_tool_id(tool_id, tenant_id) if tenant_id else tool_id
+    try:
+        actual_tool_id = namespaced_tool_id(tool_id, tenant_id)
+    except ValueError:
+        return False
 
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -861,11 +864,16 @@ async def _execute_tool_raw(tool_id: str, input_data: dict, tenant_id: str = Non
     """
     if not is_configured():
         return {"success": False, "error": "Superglue not configured"}
+    if not tenant_id:
+        return {"success": False, "error": "Tenant context is required for tool execution"}
 
     url, token = _get_config()
     if not token:
         return {"success": False, "error": "Superglue backend credentials are unavailable"}
-    actual_tool_id = namespaced_tool_id(tool_id, tenant_id) if tenant_id else tool_id
+    try:
+        actual_tool_id = namespaced_tool_id(tool_id, tenant_id)
+    except ValueError:
+        return {"success": False, "error": "Tool ID belongs to a different tenant"}
 
     try:
         payload = {"inputs": input_data}
