@@ -25,7 +25,7 @@ class _Response:
 
     @staticmethod
     def json():
-        return {"status": "RUNNING", "runId": "run-async-1"}
+        return {"status": "running", "runId": "run-async-1"}
 
 
 class _HTTPClient:
@@ -58,7 +58,7 @@ class _SyncSuccessResponse:
     @staticmethod
     def json():
         return {
-            "status": "SUCCESS",
+            "status": "success",
             "runId": "run-sync-1",
             "data": {"updated": True},
             "stepResults": [{"stepId": "update_contact", "success": True}],
