@@ -16,7 +16,9 @@ test('integrations dashboard shows CRM recommendations and one searchable provid
   const apiStatuses = new Map<string, number>();
   page.on('response', (response) => {
     const pathname = new URL(response.url()).pathname;
-    if (['/api/auth/me-proxy','/api/integrations','/api/superglue/systems/catalog','/api/integrations/analyze','/api/integrations/analyze/stored'].includes(pathname)) apiStatuses.set(pathname, response.status());
+    if (['/api/auth/me-proxy','/api/integrations','/api/superglue/systems','/api/superglue/systems/catalog','/api/integrations/analyze','/api/integrations/analyze/stored'].includes(pathname)) {
+      apiStatuses.set(pathname, response.status());
+    }
   });
 
   await page.goto('/dashboard/integrations');
@@ -26,10 +28,17 @@ test('integrations dashboard shows CRM recommendations and one searchable provid
   await expect(page.getByPlaceholder('Search integrations...')).toBeVisible();
   await expect(page.getByText(/CRM Analyser unavailable/i).first()).toBeVisible({ timeout: 30000 });
 
-  await page.getByPlaceholder('Search integrations...').fill('Shopify');
+  const search = page.getByPlaceholder('Search integrations...');
+  await search.fill('Shopify');
   await expect(page.getByTestId('integration-card-shopify')).toBeVisible();
+  await search.fill('Custom SMTP');
+  const smtpCard = page.getByTestId('integration-card-custom-smtp');
+  await expect(smtpCard).toBeVisible();
+  await smtpCard.getByRole('button').first().click();
+  await expect(smtpCard.getByText('SMTP Host')).toBeVisible();
+  await expect(smtpCard.getByText('SMTP App Password')).toBeVisible();
 
-  for (const pathname of ['/api/auth/me-proxy','/api/integrations','/api/superglue/systems/catalog','/api/integrations/analyze','/api/integrations/analyze/stored']) {
+  for (const pathname of ['/api/auth/me-proxy','/api/integrations','/api/superglue/systems','/api/superglue/systems/catalog','/api/integrations/analyze','/api/integrations/analyze/stored']) {
     await expect.poll(() => apiStatuses.get(pathname), { message: pathname + ' must be served by the isolated backend', timeout: 30000 }).toBe(200);
   }
 
@@ -45,7 +54,9 @@ test('customer can authorize, verify and disconnect Gmail through Superglue OAut
   const apiStatuses = new Map<string, number>();
   page.on('response', (response) => {
     const pathname = new URL(response.url()).pathname;
-    if (pathname.startsWith('/api/superglue/systems') || pathname.startsWith('/api/integrations/')) apiStatuses.set(response.request().method() + ' ' + pathname, response.status());
+    if (pathname.startsWith('/api/superglue/systems') || pathname.startsWith('/api/integrations/')) {
+      apiStatuses.set(response.request().method() + ' ' + pathname, response.status());
+    }
   });
 
   await page.goto('/dashboard/integrations');
@@ -68,7 +79,8 @@ test('customer can authorize, verify and disconnect Gmail through Superglue OAut
   await expect(disconnectButton).toBeVisible();
   await disconnectButton.click();
   await expect(page.getByText(/disconnected/i).last()).toBeVisible({ timeout: 30000 });
-
-  const disconnectPath = [...apiStatuses.keys()].find((key) => key.startsWith('POST /api/integrations/') && key.endsWith('/disconnect'));
-  await expect.poll(() => disconnectPath ? apiStatuses.get(disconnectPath) : undefined, { message: 'PARWA must revoke the Superglue-managed OAuth connection', timeout: 30000 }).toBe(200);
+  await expect.poll(() => apiStatuses.get('DELETE /api/superglue/systems/gmail'), {
+    message: 'PARWA must revoke the Superglue-managed OAuth connection',
+    timeout: 30000,
+  }).toBe(200);
 });

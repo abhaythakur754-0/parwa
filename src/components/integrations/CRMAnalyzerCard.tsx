@@ -343,7 +343,7 @@ export function CRMAnalyzerCard({
           <CardContent>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <DataPoint label="Tickets scanned" value={analysis.data_profile.total_tickets ?? 0} icon={<MessageSquare className="h-3.5 w-3.5" />} />
-              <DataPoint label="Connected" value={analysis.connected_integrations.length} icon={<CheckCircle2 className="h-3.5 w-3.5" />} />
+              <DataPoint label="Connected in PARWA" value={analysis.connected_integrations.length} icon={<CheckCircle2 className="h-3.5 w-3.5" />} />
               <DataPoint label="Recommended apps" value={analysis.recommendations.length} icon={<Plug className="h-3.5 w-3.5" />} />
               <DataPoint label="Agent capabilities" value={analysis.recommended_agents?.length ?? analysis.data_profile.recommended_agents?.length ?? 0} icon={<Users className="h-3.5 w-3.5" />} />
             </div>
@@ -543,7 +543,7 @@ function RecommendationCard({
             {recommendation.already_connected ? (
               <>
                 <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
-                Connected
+                Connected in PARWA
               </>
             ) : recommendation.connection_method === 'unsupported' ? (
               'Not supported yet'

@@ -85,15 +85,15 @@ export function CustomIntegrationForm({ onSaved, initialName = '', initialCatego
         const discoveredBaseUrl = data.url_hint || data.fields.find((field: CredentialField) => fieldId(field) === 'base_url')?.placeholder;
         if (discoveredBaseUrl && !baseUrl) setBaseUrl(discoveredBaseUrl);
         if (data.auth_type && AUTH_TYPES.some((type) => type.value === data.auth_type)) setAuthType(data.auth_type);
-        toast.success(`Superglue found auth schema for "${integrationName}"`);
+        toast.success(`Connection details found for "${integrationName}"`);
       } else {
         // Superglue doesn't know this platform → fallback to manual
         setSuperglueFields([]);
-        toast(`Superglue doesn't know "${integrationName}" — select auth type manually`, { icon: 'ℹ️' });
+        toast(`Automatic setup details weren't found for "${integrationName}" — enter the connection details manually`, { icon: 'ℹ️' });
       }
     } catch {
       setSuperglueFields([]);
-      toast.error('Failed to ask Superglue. Select auth type manually.');
+      toast.error('Could not look up connection details. You can enter them manually.');
     } finally {
       setAskingSuperglue(false);
     }
@@ -213,19 +213,19 @@ export function CustomIntegrationForm({ onSaved, initialName = '', initialCatego
         className="flex items-center gap-2 w-full px-4 py-2.5 rounded-lg bg-purple-500/20 text-purple-400 text-sm font-medium border border-purple-500/30 hover:bg-purple-500/30 transition-colors disabled:opacity-50"
       >
         {askingSuperglue ? (
-          <><Loader2 className="w-4 h-4 animate-spin" /> Asking Superglue...</>
+          <><Loader2 className="w-4 h-4 animate-spin" /> Looking up connection details...</>
         ) : (
-          <><Sparkles className="w-4 h-4" /> Ask Superglue for Auth Schema</>
+          <><Sparkles className="w-4 h-4" /> Find connection details</>
         )}
       </button>
       <p className="text-[10px] text-zinc-500 -mt-2">
-        Superglue will find the right auth type &amp; fields for this platform
+        PARWA will look up the connection method and required fields for this provider
       </p>
 
       {/* Show Superglue-discovered fields if available */}
       {superglueFields.length > 0 && (
         <div className="rounded-lg border border-purple-500/20 bg-purple-500/5 p-3 space-y-2">
-          <p className="text-xs text-purple-300 font-medium">Superglue discovered these fields:</p>
+          <p className="text-xs text-purple-300 font-medium">Connection details found:</p>
           {superglueFields.map((field) => (
             <div key={fieldId(field)}>
               <label className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium block mb-1">

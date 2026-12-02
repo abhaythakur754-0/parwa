@@ -41,6 +41,7 @@ interface ConnectedIntegration {
   name: string | null;
   status: string;
   last_test_result?: string | null;
+  is_superglue_managed?: boolean;
 }
 
 interface SuperglueCatalogSystem {
@@ -52,6 +53,40 @@ interface SuperglueCatalogSystem {
   auth_type?: string;
   auth_schema?: Array<{ key: string; label: string; type: string; required?: boolean; placeholder?: string }>;
   db_type?: string;
+}
+
+function mergeConnectionRecords(nativeResponse: unknown, superglueResponse: unknown): ConnectedIntegration[] {
+  const nativeData = Array.isArray(nativeResponse)
+    ? nativeResponse as ConnectedIntegration[]
+    : nativeResponse && typeof nativeResponse === 'object' && Array.isArray((nativeResponse as { items?: unknown }).items)
+      ? (nativeResponse as { items: ConnectedIntegration[] }).items
+      : [];
+  const superglueData = superglueResponse && typeof superglueResponse === 'object'
+    && Array.isArray((superglueResponse as { systems?: unknown }).systems)
+      ? (superglueResponse as { systems: Array<{ id?: string; name?: string; metadata?: { local_status?: string; auth_type?: string } }> }).systems
+      : [];
+
+  const merged = [...nativeData];
+  for (const system of superglueData) {
+    if (!system.id) continue;
+    const managed = Boolean(system.metadata?.auth_type);
+    const existingIndex = merged.findIndex((item) => (item.type || item.integration_type) === system.id);
+    if (existingIndex >= 0) {
+      merged[existingIndex] = {
+        ...merged[existingIndex],
+        is_superglue_managed: Boolean(merged[existingIndex].is_superglue_managed || managed),
+      };
+      continue;
+    }
+    merged.push({
+      id: system.id,
+      type: system.id,
+      name: system.name || system.id,
+      status: system.metadata?.local_status || 'connected',
+      is_superglue_managed: managed,
+    });
+  }
+  return merged;
 }
 
 // ── Category icons ───────────────────────────────────────────────────
@@ -85,17 +120,19 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
   const [verifyResults, setVerifyResults] = useState<Record<string, { verified: boolean; message: string }>>({});
   const [showCustomForm, setShowCustomForm] = useState(false);
 
-  // Load tenant connections and Superglue's OAuth connection options together.
+  // Load both connection stores plus the provider catalogue for one unified dashboard.
   useEffect(() => {
     Promise.all([
       fetch('/api/integrations', { credentials: 'include' }),
+      fetch('/api/superglue/systems', { credentials: 'include' }),
       fetch('/api/superglue/systems/catalog', { credentials: 'include' }),
     ])
-      .then(async ([integrationsRes, catalogRes]) => {
-        if (integrationsRes.ok) {
-          const data = await integrationsRes.json();
-          setExistingIntegrations(Array.isArray(data) ? data : (data?.items || []));
-        }
+      .then(async ([integrationsRes, systemsRes, catalogRes]) => {
+        const [integrationsData, systemsData] = await Promise.all([
+          integrationsRes.ok ? integrationsRes.json() : Promise.resolve([]),
+          systemsRes.ok ? systemsRes.json() : Promise.resolve({ systems: [] }),
+        ]);
+        setExistingIntegrations(mergeConnectionRecords(integrationsData, systemsData));
         if (catalogRes.ok) {
           const data = await catalogRes.json();
           setSuperglueCatalog(Array.isArray(data?.systems) ? data.systems : []);
@@ -177,11 +214,15 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
   };
 
   const refreshIntegrations = async () => {
-    const response = await fetch('/api/integrations', { credentials: 'include' });
-    if (response.ok) {
-      const data = await response.json();
-      setExistingIntegrations(Array.isArray(data) ? data : (data?.items || []));
-    }
+    const [integrationsResponse, systemsResponse] = await Promise.all([
+      fetch('/api/integrations', { credentials: 'include' }),
+      fetch('/api/superglue/systems', { credentials: 'include' }),
+    ]);
+    const [integrationsData, systemsData] = await Promise.all([
+      integrationsResponse.ok ? integrationsResponse.json() : Promise.resolve([]),
+      systemsResponse.ok ? systemsResponse.json() : Promise.resolve({ systems: [] }),
+    ]);
+    setExistingIntegrations(mergeConnectionRecords(integrationsData, systemsData));
   };
 
   const handleSuperglueOAuthConnect = async (integration: { key: string; name: string }, system: SuperglueCatalogSystem) => {
@@ -346,15 +387,35 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
   const handleDisconnectIntegration = async (connection: ConnectedIntegration) => {
     setDisconnectingId(connection.id);
     try {
-      const response = await fetch(`/api/integrations/${encodeURIComponent(connection.id)}/disconnect`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ reason: 'user_action' }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || data.success !== true) throw new Error(data.error || data.detail || 'This provider could not be safely disconnected');
-      toast.success(`${connection.name || connection.type || 'Provider'} disconnected`);
+      const providerKey = connection.type || connection.integration_type || '';
+      const nativeProvider = INTEGRATION_CATALOG.find((item) => item.key === providerKey);
+      const superglueSystem = getSuperglueSystem(providerKey);
+      const shouldRevokeThroughSuperglue = Boolean(
+        connection.is_superglue_managed ||
+        (superglueSystem && (!nativeProvider || superglueSystem.auth_type === 'oauth'))
+      );
+
+      if (shouldRevokeThroughSuperglue) {
+        const systemId = superglueSystem?.id || providerKey;
+        const response = await fetch(`/api/superglue/systems/${encodeURIComponent(systemId)}`, {
+          method: 'DELETE',
+          credentials: 'include',
+        });
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          throw new Error(data.detail || 'Could not revoke this provider connection');
+        }
+      } else {
+        const response = await fetch(`/api/integrations/${encodeURIComponent(connection.id)}/disconnect`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ reason: 'user_action' }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.success !== true) throw new Error(data.error || data.detail || 'This provider could not be safely disconnected');
+      }
+      toast.success(`${connection.name || providerKey || 'Provider'} disconnected`);
       await refreshIntegrations();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not disconnect provider');
@@ -595,7 +656,10 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                             <CheckCircle2 className="w-3 h-3" /> Verified
                           </span>
                         )}
-                        {existing && !existingIsVerified && (
+                        {existing && existing.status === 'connected' && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.05] text-zinc-300 border border-white/[0.08]">Connected</span>
+                        )}
+                        {existing && !existingIsVerified && existing.status !== 'connected' && (
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center gap-1">
                             <AlertTriangle className="w-3 h-3" />
                             {existing.status === 'error' ? 'Needs attention' : 'Pending verification'}
@@ -719,7 +783,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
           && matchesCategory && matchesQuery;
       }).length > 0 && (
         <div className="space-y-3 mb-6">
-          <h3 className="text-xs text-zinc-600 uppercase tracking-wider font-medium">More providers available through Superglue</h3>
+          <h3 className="text-xs text-zinc-600 uppercase tracking-wider font-medium">Additional integrations</h3>
           <div className="space-y-2">
             {superglueCatalog.filter((system) => {
               const nativeKeys = new Set(INTEGRATION_CATALOG.map((item) => item.key));
@@ -756,11 +820,11 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                       <span className="text-xl">{system.icon || '🔌'}</span>
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-white">{system.name}</p>
-                        <p className="text-[10px] text-zinc-500">{system.category} · Superglue connection</p>
+                        <p className="text-[10px] text-zinc-500">{system.category}</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      {existing && <span className="text-[10px] text-emerald-400">{['active', 'verified'].includes(existing.status) ? 'Verified' : 'Needs attention'}</span>}
+                      {existing && <span className="text-[10px] text-emerald-400">{['active', 'verified'].includes(existing.status) ? 'Verified' : existing.status === 'connected' ? 'Connected' : 'Needs attention'}</span>}
                       {isExpanded ? <ChevronUp className="w-4 h-4 text-zinc-500" /> : <ChevronDown className="w-4 h-4 text-zinc-500" />}
                     </div>
                   </button>
@@ -849,7 +913,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
           className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.03] border border-dashed border-white/[0.12] text-sm text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors w-full justify-center"
         >
           <Plus className="w-4 h-4" />
-          {showCustomForm ? 'Cancel custom provider' : 'Add another provider with Superglue'}
+          {showCustomForm ? 'Cancel custom provider' : 'Add a custom provider'}
         </button>
       </div>
 
@@ -857,7 +921,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
       {showCustomForm && (
         <div className="mb-6 rounded-xl bg-white/[0.02] border border-orange-500/15 p-5">
           <h3 className="text-sm font-semibold text-white mb-2">Add another provider</h3>
-          <p className="text-xs text-zinc-500 mb-4">Superglue can help discover the provider's authentication fields. PARWA requires an authenticated test endpoint before it marks the connection verified.</p>
+          <p className="text-xs text-zinc-500 mb-4">PARWA can help identify the provider's connection details and verifies the account before marking it connected.</p>
           <CustomIntegrationForm
             initialName={focusName || ''}
             initialCategory={focusCategory || ''}
