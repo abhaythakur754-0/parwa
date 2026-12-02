@@ -71,10 +71,10 @@ def _builder_headers() -> Dict[str, str]:
 
 
 def get_builder_url() -> str:
-    """Get an explicitly configured Builder service URL.
+    """Get the configured Builder URL or the current deployment default.
 
-    BUILDER_SERVICE_URL is the canonical runtime setting. BUILDER_API_URL
-    remains accepted for compatibility with the sandbox workflow.
+    BUILDER_SERVICE_URL is the canonical runtime override. BUILDER_API_URL
+    remains accepted for compatibility with existing deployments.
     """
     url = (
         os.environ.get("BUILDER_SERVICE_URL")
