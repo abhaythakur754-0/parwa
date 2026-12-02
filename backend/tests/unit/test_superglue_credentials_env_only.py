@@ -113,3 +113,16 @@ def test_production_e2e_mutating_phases_require_explicit_opt_in(monkeypatch):
 
     with pytest.raises(SystemExit, match="Refusing to mutate external test tenants"):
         script.main()
+
+
+def test_superglue_session_header_has_runtime_default_and_env_override(monkeypatch):
+    from app.core import superglue_client
+
+    monkeypatch.delenv("SUPERGLUE_SESSION_ID", raising=False)
+    assert superglue_client._session_headers() == {"x-session-id": "parwa-runtime"}
+
+    monkeypatch.setenv("SUPERGLUE_SESSION_ID", "custom-session")
+    assert superglue_client._session_headers() == {"x-session-id": "custom-session"}
+
+    monkeypatch.setenv("SUPERGLUE_SESSION_ID", " ")
+    assert superglue_client._session_headers() == {"x-session-id": "parwa-runtime"}
