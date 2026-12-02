@@ -43,7 +43,6 @@ jobs:
 
           superglue_url, superglue_token = superglue_client._get_config()
           builder_url = remote_builder_client.get_builder_url()
-          builder_headers = remote_builder_client._builder_headers()
 
           def validate_base(name, value):
               parsed = urlsplit(value)
@@ -213,6 +212,7 @@ jobs:
           print("Checking Builder Agent health and LLM readiness...")
           try:
               builder_base = validate_base("Builder API URL", builder_url)
+              builder_headers = remote_builder_client._builder_headers()
               _, payload = request_json("GET", builder_base + "/api/health", builder_headers)
               if not isinstance(payload, dict):
                   raise RuntimeError("health response was not a JSON object")
