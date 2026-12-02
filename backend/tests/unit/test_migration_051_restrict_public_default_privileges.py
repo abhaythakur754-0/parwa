@@ -46,13 +46,14 @@ def test_migration_051_revokes_anon_and_authenticated_defaults_only(monkeypatch)
     assert "ADD COLUMN IF NOT EXISTS human_guidance TEXT" in sql
     assert "ADD COLUMN IF NOT EXISTS crm_response TEXT" in sql
     assert "ix_parwa_escalation_vault_tenant_status" in sql
-    assert "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public" in sql
-    assert "REVOKE ALL ON TABLES FROM anon, authenticated" in sql
-    assert "REVOKE ALL ON SEQUENCES FROM anon, authenticated" in sql
-    assert "REVOKE ALL ON FUNCTIONS FROM anon, authenticated" in sql
-    assert (
-        "ALTER DEFAULT PRIVILEGES FOR ROLE postgres\n"
-        "        REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC"
-    ) in sql
-    assert "FROM anon, authenticated, service_role" not in sql
-    assert "REVOKE ALL ON TABLES FROM service_role" not in sql
+    assert "DO $" in sql
+    assert "FROM pg_roles" in sql
+    assert "rolname = current_user" in sql
+    assert "pg_has_role(current_user, oid, 'MEMBER')" in sql
+    assert "rolname IN ('anon', 'authenticated')" in sql
+    assert "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public" in sql
+    assert "REVOKE ALL ON TABLES FROM %s" in sql
+    assert "REVOKE ALL ON SEQUENCES FROM %s" in sql
+    assert "REVOKE ALL ON FUNCTIONS FROM %s" in sql
+    assert "REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC" in sql
+    assert "service_role" not in sql

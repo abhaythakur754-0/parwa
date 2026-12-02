@@ -59,34 +59,54 @@ def upgrade() -> None:
         "ON public.parwa_escalation_vault (tenant_id, human_status, reprocess_status)"
     )
 
-    # Keep service_role grants intact: server-side application helpers use the
-    # service key. Remove automatic public/API-role access only.
+    # CI PostgreSQL and Supabase do not necessarily use the same owner
+    # role. Harden the current migration owner and (when it exists and is
+    # accessible) the conventional Supabase `postgres` owner. Only revoke
+    # API-role defaults when those roles exist; keep service_role untouched.
     op.execute(
         """
-        ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
-        REVOKE ALL ON TABLES FROM anon, authenticated
-        """
-    )
-    op.execute(
-        """
-        ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
-        REVOKE ALL ON SEQUENCES FROM anon, authenticated
-        """
-    )
-    op.execute(
-        """
-        ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
-        REVOKE ALL ON FUNCTIONS FROM anon, authenticated
-        """
-    )
+        DO $
+        DECLARE
+            target_owner name;
+            api_grantees text;
+        BEGIN
+            SELECT string_agg(format('%I', rolname), ', ')
+              INTO api_grantees
+            FROM pg_roles
+            WHERE rolname IN ('anon', 'authenticated');
 
-    # PostgreSQL grants EXECUTE to PUBLIC on newly created functions globally
-    # by default. This revoke must be global (not IN SCHEMA); grant EXECUTE
-    # explicitly to any API role that needs to call a new function.
-    op.execute(
-        """
-        ALTER DEFAULT PRIVILEGES FOR ROLE postgres
-        REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC
+            FOR target_owner IN
+                SELECT rolname::name
+                FROM pg_roles
+                WHERE (rolname = current_user OR rolname = 'postgres')
+                  AND (
+                    rolname = current_user
+                    OR pg_has_role(current_user, oid, 'MEMBER')
+                  )
+            LOOP
+                IF api_grantees IS NOT NULL THEN
+                    EXECUTE format(
+                        'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON TABLES FROM %s',
+                        target_owner, api_grantees
+                    );
+                    EXECUTE format(
+                        'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON SEQUENCES FROM %s',
+                        target_owner, api_grantees
+                    );
+                    EXECUTE format(
+                        'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM %s',
+                        target_owner, api_grantees
+                    );
+                END IF;
+
+                -- PUBLIC has a separate, global default EXECUTE grant.
+                EXECUTE format(
+                    'ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC',
+                    target_owner
+                );
+            END LOOP;
+        END
+        $;
         """
     )
 
