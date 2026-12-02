@@ -676,6 +676,7 @@ async def _superglue_llm_ask(system: str, user: str) -> Optional[str]:
                 headers={
                     "Authorization": f"Bearer {_get_llm_key()}",
                     "Content-Type": "application/json",
+                    **_session_headers(),
                 },
                 json={
                     "model": _get_llm_model(),
