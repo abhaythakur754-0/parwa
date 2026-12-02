@@ -924,6 +924,15 @@ async def _generate_tool_via_superglue_llm(
         # execute_tool()/verify_tool_exists() (which always look the
         # namespaced id up) find it. Saves under RAW ids were 404ing on
         # every execution.
+        try:
+            _scope_tool_system_ids(tool_def, tenant_id)
+        except ValueError as exc:
+            return {
+                "success": False,
+                "error": str(exc),
+                "tool_id": None,
+                "tool_definition": None,
+            }
         if tenant_id and tool_def.get("id"):
             tool_def["id"] = namespaced_tool_id(str(tool_def["id"]), tenant_id)
 
@@ -976,6 +985,27 @@ async def _generate_tool_via_superglue_llm(
         )
 
     return result
+
+
+def _scope_tool_system_ids(
+    tool_definition: Dict[str, Any],
+    tenant_id: Optional[str],
+) -> None:
+    """Force every stored-system reference in a generated tool into this tenant's namespace."""
+    steps = tool_definition.get("steps") or []
+    system_refs = [
+        step.get("config", {}).get("systemId")
+        for step in steps
+        if isinstance(step, dict) and isinstance(step.get("config"), dict)
+    ]
+    if any(system_refs) and not tenant_id:
+        raise ValueError("Tenant context is required for tools that use connected systems")
+    if not tenant_id:
+        return
+    for step in steps:
+        config = step.get("config") if isinstance(step, dict) else None
+        if isinstance(config, dict) and config.get("systemId"):
+            config["systemId"] = namespaced_system_id(str(config["systemId"]), tenant_id)
 
 
 def _namespace_tenant_integrations(
@@ -1255,7 +1285,16 @@ Generate ONLY the JSON. No markdown fences, no explanation."""
                     "tool_definition": None,
                 }
 
-        # 2026-09 namespace-at-save (same as the Superglue-LLM path)
+        # Keep both tool IDs and referenced systems inside the authenticated tenant namespace.
+        try:
+            _scope_tool_system_ids(tool_def, tenant_id)
+        except ValueError as exc:
+            return {
+                "success": False,
+                "error": str(exc),
+                "tool_id": None,
+                "tool_definition": None,
+            }
         if tenant_id and tool_def.get("id"):
             tool_def["id"] = namespaced_tool_id(str(tool_def["id"]), tenant_id)
 
