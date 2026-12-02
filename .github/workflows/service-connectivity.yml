@@ -89,28 +89,40 @@ jobs:
                   # Do not print request headers or credential values.
                   raise RuntimeError(type(exc).__name__ + ": " + str(exc)[:180])
 
-          print("Checking Superglue authenticated API access...")
+          def collection_from(payload, collection_name):
+              data = payload.get("data", payload) if isinstance(payload, dict) else payload
+              if isinstance(data, dict):
+                  collection = data.get(collection_name)
+              else:
+                  collection = data
+              if not isinstance(collection, list):
+                  raise RuntimeError(
+                      "HTTP 200 but the " + collection_name + " response was not a list"
+                  )
+              return collection
+
+          print("Checking Superglue authenticated read-only API access...")
           try:
               base = validate_base("SUPERGLUE_API_URL")
-              payload = get_json(
-                  "Superglue",
-                  base + "/v1/tools",
-                  {
-                      "Authorization": "Bearer " + os.environ["SUPERGLUE_AUTH_TOKEN"].strip(),
-                      "x-session-id": os.environ["SUPERGLUE_SESSION_ID"],
-                  },
-              )
-              data = payload.get("data") if isinstance(payload, dict) else None
-              if isinstance(data, dict):
-                  tools = data.get("tools")
-              else:
-                  tools = data
-              if not isinstance(tools, list):
-                  raise RuntimeError(
-                      "HTTP 200 but the tools response did not contain the expected list"
+              headers = {
+                  "Authorization": "Bearer " + os.environ["SUPERGLUE_AUTH_TOKEN"].strip(),
+                  "x-session-id": os.environ["SUPERGLUE_SESSION_ID"],
+              }
+              for endpoint, collection_name in (
+                  ("/v1/tools", "tools"),
+                  ("/v1/systems", "systems"),
+                  ("/v1/connections", "connections"),
+              ):
+                  payload = get_json(
+                      "Superglue",
+                      base + endpoint,
+                      headers,
                   )
-              print("PASS: Superglue authenticated; tools endpoint returned HTTP 200.")
-              print("Superglue tools visible: " + str(len(tools)))
+                  items = collection_from(payload, collection_name)
+                  print(
+                      "PASS: Superglue " + endpoint
+                      + " authenticated; visible items: " + str(len(items))
+                  )
           except Exception as exc:
               failures.append("Superglue: " + str(exc))
               print("FAIL: Superglue — " + str(exc))
