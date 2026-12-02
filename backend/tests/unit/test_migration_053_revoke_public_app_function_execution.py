@@ -8,7 +8,13 @@ from alembic.operations import Operations
 from sqlalchemy import create_engine
 from sqlalchemy.dialects import postgresql
 
-_MIGRATION_PATH = Path(__file__).resolve().parents[2] / "database" / "alembic" / "versions" / "053_revoke_public_app_function_execution.py"
+_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "database"
+    / "alembic"
+    / "versions"
+    / "053_revoke_public_app_function_execution.py"
+)
 _SPEC = importlib.util.spec_from_file_location("migration_053", _MIGRATION_PATH)
 _MIGRATION = importlib.util.module_from_spec(_SPEC)
 assert _SPEC.loader is not None
@@ -60,8 +66,13 @@ def test_migration_053_revokes_app_functions_but_keeps_service_role(monkeypatch)
     monkeypatch.setattr(_MIGRATION.op, "get_bind", lambda: bind)
 
     _MIGRATION.upgrade()
-    revokes = [statement for statement in bind.statements if statement.startswith("REVOKE")]
+    function_query = next(
+        statement for statement in bind.statements if "FROM pg_proc" in statement
+    )
+    assert "quote_ident(n.nspname)" in function_query
+    assert "%" not in function_query  # psycopg treats percent tokens as placeholders
 
+    revokes = [statement for statement in bind.statements if statement.startswith("REVOKE")]
     assert len(revokes) == 3
     assert all("FROM PUBLIC, anon, authenticated" in statement for statement in revokes)
     assert any("cascade_delete_agent" in statement for statement in revokes)

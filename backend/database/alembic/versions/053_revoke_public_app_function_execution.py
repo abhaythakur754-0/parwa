@@ -23,12 +23,8 @@ def upgrade() -> None:
         row[0]
         for row in bind.exec_driver_sql(
             """
-            SELECT format(
-                '%I.%I(%s)',
-                n.nspname,
-                p.proname,
-                pg_get_function_identity_arguments(p.oid)
-            ) AS signature
+            SELECT quote_ident(n.nspname) || '.' || quote_ident(p.proname)
+                   || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS signature
             FROM pg_proc p
             JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE n.nspname = 'public'
