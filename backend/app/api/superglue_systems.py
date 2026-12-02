@@ -289,6 +289,14 @@ async def create_system(
     # Curated providers always use the server-owned auth method. Custom
     # providers may use the auth method discovered by Superglue.
     auth_type = system_definition.get("auth_type") or str(req.metadata.get("auth_type") or "api_key")
+    if auth_type == "oauth":
+        raise HTTPException(
+            status_code=501,
+            detail=(
+                "Managed OAuth is not available in this Superglue OSS API version. "
+                "This provider needs a PARWA-owned OAuth callback before it can be connected."
+            ),
+        )
     if not system_definition and req.metadata.get("custom_provider"):
         if auth_type == "oauth":
             raise HTTPException(
