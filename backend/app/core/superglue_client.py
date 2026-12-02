@@ -1093,13 +1093,36 @@ def _system_headers() -> Dict[str, str]:
     }
 
 
+def _safe_system_metadata(value: Any) -> Dict[str, Any]:
+    """Remove secret-like values even if a caller put them in metadata."""
+    if not isinstance(value, dict):
+        return {}
+    sensitive_fragments = ("secret", "token", "password", "credential", "api_key", "apikey")
+    safe: Dict[str, Any] = {}
+    for key, item in value.items():
+        key_text = str(key).lower()
+        if any(fragment in key_text for fragment in sensitive_fragments):
+            continue
+        if isinstance(item, dict):
+            safe[key] = _safe_system_metadata(item)
+        elif isinstance(item, list):
+            safe[key] = [
+                _safe_system_metadata(entry) if isinstance(entry, dict) else entry
+                for entry in item
+            ]
+        else:
+            safe[key] = item
+    return safe
+
+
 def _safe_system_data(record: Dict[str, Any], system_id: str) -> Dict[str, Any]:
     """Project a system record without ever returning stored credentials."""
     safe_keys = (
-        "name", "url", "icon", "specificInstructions", "metadata",
+        "name", "url", "icon", "specificInstructions",
         "createdAt", "updatedAt", "created_at", "updated_at", "environment",
     )
     safe = {key: record[key] for key in safe_keys if key in record}
+    safe["metadata"] = _safe_system_metadata(record.get("metadata"))
     safe["id"] = system_id
     safe["systemId"] = system_id
     safe["credentials"] = {}
