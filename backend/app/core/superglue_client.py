@@ -437,6 +437,14 @@ async def execute_tool(
     else:
         actual_tool_id = tool_id
 
+    # Enforce tenant system ownership at the execution boundary, including
+    # callers other than Node 5. This also migrates safe legacy system refs.
+    if not await verify_tool_exists(actual_tool_id, tenant_id=tenant_id):
+        return {
+            "success": False,
+            "error": "Tool is unavailable or its tenant integration is not connected; action was not executed",
+        }
+
     # ── DB-BACKED QUEUE: persist before HTTP call (survives Render restart) ──
     # User vision: 'and other data also' — same pattern as LLM queue
     import uuid as _uuid
@@ -929,6 +937,12 @@ async def _execute_tool_raw(tool_id: str, input_data: dict, tenant_id: str = Non
         actual_tool_id = namespaced_tool_id(tool_id, tenant_id)
     except ValueError:
         return {"success": False, "error": "Tool ID belongs to a different tenant"}
+
+    if not await verify_tool_exists(actual_tool_id, tenant_id=tenant_id):
+        return {
+            "success": False,
+            "error": "Queued tool is unavailable or its tenant integration is not connected; retry was not executed",
+        }
 
     try:
         payload = {"inputs": input_data}
