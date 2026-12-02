@@ -24,18 +24,20 @@ Execution endpoint:
 
 Env vars (set on Render — one URL is enough, the rest derive from it):
   SUPERGLUE_API_URL=https://<your-superglue-host>/sgapi
-  SUPERGLUE_AUTH_TOKEN=<optional environment override>
+  SUPERGLUE_AUTH_TOKEN=<required backend runtime secret>
   SUPERGLUE_LLM_API_KEY=<set in environment ONLY — never in code>  (required by the LLM lane)
 
-Runtime configuration uses the connected Superglue deployment default, with
-SUPERGLUE_API_URL and SUPERGLUE_AUTH_TOKEN environment overrides. The separate
+Runtime configuration uses the connected Superglue URL default. The backend API key
+must be supplied through SUPERGLUE_AUTH_TOKEN at runtime; it is never embedded in source. The separate
 SUPERGLUE_LLM_API_KEY for Superglue's LLM lane still comes from the environment.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import uuid
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -1154,6 +1156,7 @@ async def create_system(
             "metadata": system_metadata,
             "environment": "prod",
             "multiTenancyMode": "disabled",
+            "templateName": template_id or "",
         }
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
             existing = await client.get(
@@ -1240,7 +1243,7 @@ async def list_tenant_systems(tenant_id: str) -> List[Dict[str, Any]]:
         return []
 
 
-# ── Superglue Catalog Discovery (for Custom integrations/databases) ─────# ── Superglue Catalog Discovery (for Custom integrations/databases) ─────
+# ── Superglue Catalog Discovery (for Custom integrations/databases) ─────
 # When a user wants to connect a platform NOT in our curated catalog,
 # we ask Superglue "what auth does this platform need?" and get back
 # the auth type + required fields. This is the "Ask Superglue" flow.
