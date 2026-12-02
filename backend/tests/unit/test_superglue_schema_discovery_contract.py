@@ -6,20 +6,99 @@ from app.core import superglue_client
 from app.api.superglue_systems import _sanitize_schema_metadata
 
 
-def test_oss_database_schema_discovery_fails_closed_without_hosted_endpoint(monkeypatch):
-    import asyncio
+class _Response:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self._body = body
 
+    def json(self):
+        return self._body
+
+
+class _Client:
+    def __init__(self, get_response, post_response, captured):
+        self.get_response = get_response
+        self.post_response = post_response
+        self.captured = captured
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return None
+
+    async def get(self, url, **kwargs):
+        self.captured["get"] = {"url": url, **kwargs}
+        return self.get_response
+
+    async def post(self, url, **kwargs):
+        self.captured["post"] = {"url": url, **kwargs}
+        return self.post_response
+
+
+@pytest.mark.asyncio
+async def test_postgres_schema_probe_uses_tenant_system_and_read_only_metadata_query(monkeypatch):
+    captured = {}
+    system_id = "tenant_tenant-123__postgres"
     monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
-    result = asyncio.run(superglue_client.analyze_db_schema(
-        db_connection_id="tenant_tenant-123__postgres",
+    monkeypatch.setattr(superglue_client, "_get_config", lambda: ("https://sg.test/sgapi", "admin-secret"))
+    monkeypatch.setattr(superglue_client, "_session_headers", lambda: {"x-session-id": "parwa-test"})
+    client = _Client(
+        _Response(200, {"success": True, "data": {
+            "id": system_id,
+            "url": f"postgresql://<<{system_id}_username>>:<<{system_id}_password>>@db.test:5432/app",
+            "credentials": {"username": "db-user", "password": "db-secret"},
+        }}),
+        _Response(200, {"status": "success", "stepResults": [{
+            "stepId": "read_schema",
+            "success": True,
+            "data": [
+                {"table_schema": "public", "table_name": "customers", "column_name": "id", "data_type": "uuid"},
+                {"table_schema": "public", "table_name": "customers", "column_name": "email", "data_type": "text"},
+                {"table_schema": "public", "table_name": "orders", "column_name": "id", "data_type": "uuid"},
+            ],
+        }]}),
+        captured,
+    )
+    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", lambda **kwargs: client)
+
+    result = await superglue_client.analyze_db_schema(
+        db_connection_id="postgres",
         tenant_id="tenant-123",
         db_type="postgresql",
         connection_config={"host": "db.test", "readonly": True},
-    ))
+    )
+
+    assert result["success"] is True
+    assert result["schema"]["source"] == "superglue"
+    assert len(result["schema"]["tables"]) == 2
+    assert result["schema"]["tables"][0]["columns"] == [
+        {"name": "id", "type": "uuid"},
+        {"name": "email", "type": "text"},
+    ]
+    request = captured["post"]
+    assert request["url"] == "https://sg.test/sgapi/v1/tools/run"
+    assert request["headers"]["Authorization"] == "Bearer admin-secret"
+    tool_step = request["json"]["tool"]["steps"][0]
+    assert tool_step["config"]["systemId"] == system_id
+    assert "information_schema.columns" in tool_step["config"]["body"]
+    assert "SELECT *" not in tool_step["config"]["body"]
+
+
+@pytest.mark.asyncio
+async def test_non_postgres_schema_probe_fails_closed_until_runtime_support_is_verified(monkeypatch):
+    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
+
+    result = await superglue_client.analyze_db_schema(
+        db_connection_id="warehouse",
+        tenant_id="tenant-123",
+        db_type="snowflake",
+        connection_config={"account": "warehouse.test", "readonly": True},
+    )
 
     assert result["success"] is False
     assert result["schema"] is None
-    assert "not exposed by this Superglue OSS REST API" in result["error"]
+    assert "not yet supported" in result["error"]
 
 
 def test_schema_persistence_removes_sample_rows_and_values():
