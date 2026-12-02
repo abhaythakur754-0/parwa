@@ -10,7 +10,7 @@ jobs:
   service-connectivity:
     if: github.ref == 'refs/heads/two'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - name: Check out branch two
         uses: actions/checkout@v4
@@ -20,18 +20,24 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Check Superglue and Builder Agent using application runtime configuration (read-only)
+      - name: Verify Superglue OSS systems lifecycle and Builder health
         working-directory: backend
         env:
           SUPERGLUE_SESSION_ID: parwa-service-connectivity-check
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          BUILDER_API_KEY: ${{ secrets.BUILDER_API_KEY }}
           PYTHONPATH: .
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           python - <<'PY'
           import json
+          import os
           import sys
           import urllib.error
           import urllib.request
-          from urllib.parse import urlencode, urlsplit
+          import uuid
+          from urllib.parse import quote, urlsplit
 
           from app.core import remote_builder_client, superglue_client
 
@@ -53,105 +59,121 @@ jobs:
               return value.rstrip("/")
 
           class HttpStatusError(RuntimeError):
-              def __init__(self, status_code):
+              def __init__(self, status_code, body=""):
                   self.status_code = status_code
-                  super().__init__("HTTP " + str(status_code))
+                  super().__init__("HTTP " + str(status_code) + (": " + body[:180] if body else ""))
 
-          def get_json(url, headers, timeout=25):
+          def request_json(method, url, headers, payload=None, timeout=25):
+              data = None if payload is None else json.dumps(payload).encode("utf-8")
               request = urllib.request.Request(
                   url,
-                  headers={"Accept": "application/json", **headers},
-                  method="GET",
+                  data=data,
+                  headers={"Accept": "application/json", "Content-Type": "application/json", **headers},
+                  method=method,
               )
               try:
                   with urllib.request.urlopen(request, timeout=timeout) as response:
                       raw = response.read(1024 * 1024)
-                  return json.loads(raw.decode("utf-8"))
+                      status = response.status
+                  parsed = json.loads(raw.decode("utf-8")) if raw else {}
+                  return status, parsed
               except urllib.error.HTTPError as exc:
-                  raise HttpStatusError(exc.code)
+                  body = exc.read(1024).decode("utf-8", errors="replace")
+                  raise HttpStatusError(exc.code, body)
               except Exception as exc:
                   raise RuntimeError(type(exc).__name__ + ": " + str(exc)[:180])
 
-          def collection_from(payload, collection_name):
-              data = payload.get("data", payload) if isinstance(payload, dict) else payload
-              if isinstance(data, dict):
-                  collection = data.get(collection_name)
-              else:
-                  collection = data
-              if not isinstance(collection, list):
-                  raise RuntimeError(
-                      "HTTP 200 but the " + collection_name + " response was not a list"
-                  )
-              return collection
+          def response_data(payload):
+              return payload.get("data", payload) if isinstance(payload, dict) else payload
 
           failures = []
-          print("Checking Superglue authenticated read-only API access...")
+          print("Checking Superglue OSS authenticated API access and Systems CRUD...")
+          superglue_base = None
+          probe_id = "parwa_ci_probe_" + uuid.uuid4().hex
+          probe_created = False
           try:
-              base = validate_base("Superglue API URL", superglue_url)
+              superglue_base = validate_base("Superglue API URL", superglue_url)
               if not superglue_token:
-                  raise RuntimeError("application runtime has no Superglue API credential")
+                  raise RuntimeError("SUPERGLUE_AUTH_TOKEN is not configured for this Actions run")
               headers = {
                   "Authorization": "Bearer " + superglue_token,
                   **superglue_client._session_headers(),
               }
-              systems = []
-              for endpoint, collection_name in (
-                  ("/v1/tools", "tools"),
-                  ("/v1/systems", "systems"),
-              ):
-                  payload = get_json(base + endpoint, headers)
-                  items = collection_from(payload, collection_name)
-                  if endpoint == "/v1/systems":
-                      systems = items
-                  print(
-                      "PASS: Superglue " + endpoint
-                      + " authenticated; visible items: " + str(len(items))
-                  )
 
-              # Older OSS builds expose per-system credential metadata via
-              # /v1/credentials?systemId=... instead of /v1/connections.
-              try:
-                  payload = get_json(base + "/v1/connections", headers)
-                  items = collection_from(payload, "connections")
-                  print(
-                      "PASS: Superglue /v1/connections authenticated; visible items: "
-                      + str(len(items))
-                  )
-              except HttpStatusError as exc:
-                  if exc.status_code != 404:
-                      raise
-                  print("INFO: /v1/connections is absent; checking OSS per-system credentials endpoint.")
-                  system_id = next(
-                      (
-                          item.get("id") or item.get("systemId")
-                          for item in systems
-                          if isinstance(item, dict) and (item.get("id") or item.get("systemId"))
-                      ),
-                      None,
-                  )
-                  if not system_id:
-                      raise RuntimeError("No Superglue system ID is available for the legacy credentials check")
-                  credentials_url = base + "/v1/credentials?" + urlencode({"systemId": str(system_id)})
-                  payload = get_json(credentials_url, headers)
-                  data = payload.get("data", payload) if isinstance(payload, dict) else payload
-                  if not isinstance(data, (dict, list)):
-                      raise RuntimeError("HTTP 200 but the credentials response had an invalid JSON shape")
-                  credential_keys = []
+              for endpoint, expected_key in (("/v1/tools", "tools"), ("/v1/systems", "systems")):
+                  _, payload = request_json("GET", superglue_base + endpoint, headers)
+                  data = response_data(payload)
                   if isinstance(data, dict):
-                      credential_keys = data.get("credentialKeys") or data.get("credentials") or []
-                  count = len(credential_keys) if isinstance(credential_keys, (dict, list)) else 0
-                  print(
-                      "PASS: Superglue /v1/credentials authenticated for system "
-                      + str(system_id) + "; credential metadata entries: " + str(count)
-                  )
+                      data = data.get("items", data.get(expected_key))
+                  if not isinstance(data, list):
+                      raise RuntimeError(endpoint + " did not return a list")
+                  print("PASS: Superglue " + endpoint + " authenticated; visible items: " + str(len(data)))
+
+              system_body = {
+                  "id": probe_id,
+                  "name": "PARWA CI lifecycle probe",
+                  "url": "https://example.com",
+                  "credentials": {},
+                  "specificInstructions": "Temporary non-secret CI connectivity record.",
+                  "icon": "",
+                  "metadata": {"purpose": "ci-connectivity-probe"},
+                  "environment": "prod",
+                  "multiTenancyMode": "disabled",
+              }
+              _, created = request_json("POST", superglue_base + "/v1/systems", headers, system_body)
+              created_data = response_data(created)
+              if not isinstance(created_data, dict) or created_data.get("id") != probe_id:
+                  raise RuntimeError("Superglue did not confirm creation of the temporary system")
+              probe_created = True
+              print("PASS: Superglue created a temporary OSS system record.")
+
+              encoded_id = quote(probe_id, safe="")
+              _, fetched = request_json(
+                  "GET", superglue_base + "/v1/systems/" + encoded_id + "?env=prod", headers
+              )
+              fetched_data = response_data(fetched)
+              if not isinstance(fetched_data, dict) or fetched_data.get("id") != probe_id:
+                  raise RuntimeError("Superglue did not return the temporary system record")
+              print("PASS: Superglue read the temporary system record.")
+
+              _, updated = request_json(
+                  "PATCH",
+                  superglue_base + "/v1/systems/" + encoded_id + "?env=prod",
+                  headers,
+                  {"specificInstructions": "Temporary CI update verified."},
+              )
+              updated_data = response_data(updated)
+              if not isinstance(updated_data, dict) or updated_data.get("specificInstructions") != "Temporary CI update verified.":
+                  raise RuntimeError("Superglue did not confirm the temporary system update")
+              print("PASS: Superglue updated the temporary system record.")
+
+              _, deleted = request_json(
+                  "DELETE", superglue_base + "/v1/systems/" + encoded_id + "?env=prod", headers
+              )
+              if isinstance(deleted, dict) and deleted.get("success") is False:
+                  raise RuntimeError("Superglue did not confirm temporary system deletion")
+              probe_created = False
+              print("PASS: Superglue deleted the temporary system record.")
           except Exception as exc:
-              failures.append("Superglue: " + str(exc))
-              print("FAIL: Superglue — " + str(exc))
+              failures.append("Superglue OSS systems lifecycle: " + str(exc))
+              print("FAIL: Superglue OSS systems lifecycle — " + str(exc))
+          finally:
+              if probe_created and superglue_base:
+                  try:
+                      request_json(
+                          "DELETE",
+                          superglue_base + "/v1/systems/" + quote(probe_id, safe="") + "?env=prod",
+                          headers,
+                      )
+                      print("CLEANUP: removed the temporary Superglue system record.")
+                  except Exception as cleanup_error:
+                      failures.append("Superglue probe cleanup: " + str(cleanup_error))
+                      print("FAIL: Could not clean up temporary system record: " + str(cleanup_error))
 
           print("Checking Builder Agent health and LLM readiness...")
           try:
-              base = validate_base("Builder API URL", builder_url)
-              payload = get_json(base + "/api/health", builder_headers)
+              builder_base = validate_base("Builder API URL", builder_url)
+              _, payload = request_json("GET", builder_base + "/api/health", builder_headers)
               if not isinstance(payload, dict):
                   raise RuntimeError("health response was not a JSON object")
               print("Builder health status: " + str(payload.get("status", "not reported")))
@@ -170,5 +192,6 @@ jobs:
               sys.exit(1)
 
           print("\nConnectivity result: PASS — both services are reachable.")
-          print("No tools were created and no Builder/LLM jobs were started.")
+          print("Only a temporary Superglue system record was created and removed.")
+          print("No customer integrations, provider accounts, agents, or Builder LLM jobs were created.")
           PY
