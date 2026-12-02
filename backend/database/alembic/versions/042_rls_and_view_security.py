@@ -97,18 +97,7 @@ def upgrade() -> None:
     # C. Do not create public or anon access policies for application-owned
     # Jarvis and vault tables. Existing databases are hardened in migration 050.
 
-    # D. Vault RPC: grant only the exact typed function to service_role.
-    op.execute(
-        """
-        DO $
-        BEGIN
-          IF to_regprocedure('public.increment_reprocess_attempts(text)') IS NOT NULL THEN
-            EXECUTE 'REVOKE ALL ON FUNCTION public.increment_reprocess_attempts(text) FROM PUBLIC, anon, authenticated';
-            EXECUTE 'GRANT EXECUTE ON FUNCTION public.increment_reprocess_attempts(text) TO service_role';
-          END IF;
-        END $;
-        """
-    )
+    # D. Vault RPC is created and granted by the forward-only migration 050.
 
     # E. security_invoker on every public view matching linter rule 0011
     op.execute(
