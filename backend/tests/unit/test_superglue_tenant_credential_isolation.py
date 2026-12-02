@@ -202,6 +202,28 @@ async def test_oss_oauth_exchange_fails_closed_and_status_does_not_leak_tokens(m
     assert "customer-secret" not in str(status)
 
 
+def test_generated_tool_system_references_cannot_cross_tenant_namespaces():
+    from app.core.superglue_tool_generator import _scope_tool_system_ids
+
+    tool = {
+        "steps": [{
+            "id": "read_customer",
+            "config": {"type": "request", "systemId": "hubspot"},
+        }],
+    }
+    _scope_tool_system_ids(tool, "tenant-a")
+    assert tool["steps"][0]["config"]["systemId"] == "tenant_tenant-a__hubspot"
+
+    cross_tenant_tool = {
+        "steps": [{
+            "id": "read_customer",
+            "config": {"type": "request", "systemId": "tenant_tenant-b__hubspot"},
+        }],
+    }
+    with pytest.raises(ValueError, match="different tenant"):
+        _scope_tool_system_ids(cross_tenant_tool, "tenant-a")
+
+
 def test_tool_generator_maps_connected_systems_to_tenant_namespace():
     from app.core.superglue_tool_generator import (
         _format_integrations,
