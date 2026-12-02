@@ -319,64 +319,41 @@ async def create_system(
             detail="Provider credentials are required for this integration.",
         )
 
-    # For databases, build the URL + credentials from the DB-specific fields
+    # The connected Superglue OSS runtime currently has a verified PostgreSQL
+    # strategy. Reject other database engines before saving any remote or local
+    # connection state; a green "connected" badge must mean the engine can run.
     if is_database:
-        db_type = req.db_type or "postgresql"
-        missing_database_fields = (
-            not req.db_host
-            or not req.db_name
-            or (db_type != "bigquery" and not req.db_username)
-        )
-        if missing_database_fields:
+        db_type = str(req.db_type or system_definition.get("db_type") or "postgresql").lower()
+        if db_type not in {"postgres", "postgresql"}:
+            raise HTTPException(
+                status_code=501,
+                detail=(
+                    f"{db_type} connections are not supported by the connected Superglue OSS runtime yet. "
+                    "PostgreSQL is currently supported; this connection was not saved."
+                ),
+            )
+        db_type = "postgresql"
+        if not req.db_host or not req.db_name or not req.db_username:
             raise HTTPException(
                 status_code=400,
-                detail="Database connections require host and database name; username is also required except for BigQuery service accounts.",
+                detail="PostgreSQL connections require host, database name and username.",
             )
-        # Superglue resolves <<systemId_secretName>> placeholders from the
-        # tenant-owned encrypted connection. Never embed DB passwords in URLs.
-        db_port = req.db_port or (443 if db_type in {"snowflake", "bigquery"} else 5432)
+        db_port = req.db_port or 5432
         db_credentials = dict(req.credentials or {})
         db_credentials.update({
             "db_type": db_type,
             "host": req.db_host,
             "port": db_port,
             "database": req.db_name,
-            "username": req.db_username or "",
+            "username": req.db_username,
             "password": req.db_password or "",
             "readonly": True,
         })
-        if db_type in {"postgres", "postgresql"}:
-            req.url = (
-                f"postgresql://<<{superglue_system_id}_username>>:<<{req.system_id}_password>>"
-                f"@{req.db_host}:{db_port}/{req.db_name}"
-            )
-        elif db_type == "mysql":
-            req.url = (
-                f"mysql://<<{req.system_id}_username>>:<<{req.system_id}_password>>"
-                f"@{req.db_host}:{db_port}/{req.db_name}"
-            )
-        elif db_type == "mongodb":
-            req.url = (
-                f"mongodb://<<{req.system_id}_username>>:<<{req.system_id}_password>>"
-                f"@{req.db_host}:{db_port}/{req.db_name}?authSource=admin"
-            )
-        elif db_type == "snowflake":
-            db_credentials["account"] = req.db_host
-            db_credentials["warehouse"] = db_credentials.get("warehouse", "")
-            db_credentials["schema"] = db_credentials.get("schema", "")
-            req.url = (
-                f"snowflake://<<{req.system_id}_username>>:<<{req.system_id}_password>>"
-                f"@<<{req.system_id}_account>>/?warehouse=<<{req.system_id}_warehouse>>"
-                f"&database={req.db_name}&schema=<<{req.system_id}_schema>>"
-            )
-        elif db_type == "bigquery":
-            req.url = f"bigquery://<<{req.system_id}_project_id>>"
-        else:
-            raise HTTPException(status_code=422, detail="Unsupported database connector type")
+        req.url = (
+            f"postgresql://<<{superglue_system_id}_username>>:<<{superglue_system_id}_password>>"
+            f"@{req.db_host}:{db_port}/{req.db_name}"
+        )
         req.credentials = db_credentials
-        # Tell Superglue this is a database — it will auto-read the schema
-        if not req.metadata:
-            req.metadata = {}
         req.metadata["system_type"] = "database"
         req.metadata["db_type"] = db_type
 
