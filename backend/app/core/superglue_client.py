@@ -24,14 +24,12 @@ Execution endpoint:
 
 Env vars (set on Render — one URL is enough, the rest derive from it):
   SUPERGLUE_API_URL=https://<your-superglue-host>/sgapi
-  SUPERGLUE_AUTH_TOKEN=<set in environment ONLY — never in code>
+  SUPERGLUE_AUTH_TOKEN=<optional environment override>
   SUPERGLUE_LLM_API_KEY=<set in environment ONLY — never in code>  (required by the LLM lane)
 
-SECURITY (2026-09-27): credentials are resolved from the environment ONLY.
-No default tokens exist in this file. Missing SUPERGLUE_AUTH_TOKEN disables
-all Superglue calls (fail-closed); missing SUPERGLUE_LLM_API_KEY disables
-the LLM lane. If a token ever leaks, rotate it on the Superglue side and
-update the env var — never paste secrets into source.
+Runtime configuration uses the connected Superglue deployment default, with
+SUPERGLUE_API_URL and SUPERGLUE_AUTH_TOKEN environment overrides. The separate
+SUPERGLUE_LLM_API_KEY for Superglue's LLM lane still comes from the environment.
 """
 
 from __future__ import annotations
