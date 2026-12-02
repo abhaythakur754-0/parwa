@@ -25,7 +25,7 @@ class _Response:
 
     @staticmethod
     def json():
-        return {"status": "running", "runId": "run-async-1"}
+        return {"status": "RUNNING", "runId": "run-async-1"}
 
 
 class _HTTPClient:
@@ -50,6 +50,55 @@ def execute_tool_dependencies(monkeypatch):
     monkeypatch.setattr(superglue_client, "_get_core_url", lambda: "https://sg.test/sgapi/v1/tools")
     monkeypatch.setattr(superglue_client, "_session_headers", lambda: {})
     monkeypatch.setattr(superglue_client.httpx, "AsyncClient", _HTTPClient)
+
+
+class _SyncSuccessResponse:
+    status_code = 200
+
+    @staticmethod
+    def json():
+        return {
+            "status": "SUCCESS",
+            "runId": "run-sync-1",
+            "data": {"updated": True},
+            "stepResults": [{"stepId": "update_contact", "success": True}],
+        }
+
+
+class _SyncSuccessClient(_HTTPClient):
+    def __init__(self, **_kwargs):
+        self.post = AsyncMock(return_value=_SyncSuccessResponse())
+
+
+@pytest.mark.asyncio
+async def test_sync_oss_success_status_completes_durable_queue_record(
+    monkeypatch, execute_tool_dependencies,
+):
+    deleted = []
+    failed = []
+    monkeypatch.setattr(
+        superglue_client,
+        "httpx",
+        superglue_client.httpx,
+    )
+    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", _SyncSuccessClient)
+    monkeypatch.setattr(
+        superglue_client,
+        "_delete_superglue_call_row",
+        lambda call_id, tenant: deleted.append((call_id, tenant)),
+    )
+    monkeypatch.setattr(superglue_client, "_mark_superglue_call_failed", lambda *args: failed.append(args))
+
+    result = await superglue_client.execute_tool(
+        "read-contact", {}, tenant_id="tenant-a", safety_level="read",
+    )
+
+    assert result["success"] is True
+    assert result["data"] == {"updated": True}
+    assert result["run_id"] == "run-sync-1"
+    assert len(deleted) == 1
+    assert deleted[0][1] == "tenant-a"
+    assert failed == []
 
 
 @pytest.mark.asyncio
