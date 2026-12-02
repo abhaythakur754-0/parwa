@@ -68,7 +68,7 @@ def _system_record(system_id="tenant_tenant-1__hubspot"):
         "url": "https://api.hubapi.com",
         "icon": "",
         "metadata": {"parwa_tenant_id": "tenant-1", "parwa_system_id": "hubspot"},
-        "credentials": {"api_key": "customer-secret"},
+        "credentials": {"api_key": "customer-secret", "access_token": "oauth-customer-secret"},
         "environment": "prod",
     }
 
