@@ -40,6 +40,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 logger = logging.getLogger("parwa.superglue_client")
 
@@ -49,7 +50,6 @@ HTTP_TIMEOUT = 30.0
 # Runtime defaults for the currently connected Superglue OSS deployment.
 # Environment variables override these values for staging/production deployments.
 DEFAULT_SUPERGLUE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
-DEFAULT_SUPERGLUE_AUTH_TOKEN = "22f7a82816fe42509cd66629f8edb2e1"
 DEFAULT_SUPERGLUE_QUEUE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgq/jobs"
 DEFAULT_SUPERGLUE_STATUS_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgq/jobs"
 DEFAULT_SUPERGLUE_CORE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi/v1/tools"
@@ -94,12 +94,9 @@ def _get_tenant_api_key(tenant_id: Optional[str]) -> str:
 
 
 def _get_config() -> tuple[str, str]:
-    """Get Superglue URL + token.
-
-    SUPERGLUE_AUTH_TOKEN from the environment overrides the deployment default.
-    """
+    """Get the Superglue URL and backend-only API token from runtime config."""
     url = os.environ.get("SUPERGLUE_API_URL", DEFAULT_SUPERGLUE_URL).strip().rstrip("/")
-    token = (os.environ.get("SUPERGLUE_AUTH_TOKEN") or DEFAULT_SUPERGLUE_AUTH_TOKEN).strip()
+    token = os.environ.get("SUPERGLUE_AUTH_TOKEN", "").strip()
     if not token:
         logger.error("SUPERGLUE_AUTH_TOKEN is empty — Superglue calls are disabled.")
     return url, token
@@ -270,8 +267,7 @@ async def verify_tool_exists(tool_id: str, tenant_id: Optional[str] = None) -> b
     if not is_configured():
         return False
 
-    url, admin_token = _get_config()
-    token = _get_tenant_api_key(tenant_id) if tenant_id else admin_token
+    url, token = _get_config()
     if not url or not token:
         return False
     actual_tool_id = namespaced_tool_id(tool_id, tenant_id) if tenant_id else tool_id
@@ -378,12 +374,11 @@ async def execute_tool(
         - For async mode (long-running tools), pass options.async=true and poll separately.
         - Tenant isolation: tenant_id and its service-account key are mandatory.
     """
-    url, _admin_token = _get_config()
+    url, token = _get_config()
     if not tenant_id:
         return {"success": False, "error": "Tenant context is required for tool execution"}
-    token = _get_tenant_api_key(tenant_id)
     if not url or not token:
-        return {"success": False, "error": "Tenant Superglue credentials are unavailable"}
+        return {"success": False, "error": "Superglue backend credentials are unavailable"}
     if safety_level not in {"read", "sensitive_pii"} and not idempotency_key:
         return {
             "success": False,
@@ -881,10 +876,9 @@ async def _execute_tool_raw(tool_id: str, input_data: dict, tenant_id: str = Non
     if not is_configured():
         return {"success": False, "error": "Superglue not configured"}
 
-    url, _admin_token = _get_config()
-    token = _get_tenant_api_key(tenant_id)
+    url, token = _get_config()
     if not token:
-        return {"success": False, "error": "Tenant Superglue credentials are unavailable"}
+        return {"success": False, "error": "Superglue backend credentials are unavailable"}
     actual_tool_id = namespaced_tool_id(tool_id, tenant_id) if tenant_id else tool_id
 
     try:
