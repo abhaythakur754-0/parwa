@@ -1407,23 +1407,16 @@ async def start_oauth_exchange(
 
 
 async def check_oauth_credentials(system_id: str, tenant_id: str) -> Dict[str, Any]:
-    """Check stored OAuth token presence without returning credential values."""
-    result = await _fetch_system_record(system_id, tenant_id)
-    if not result.get("success"):
-        return {"success": False, "connected": False, "error": result.get("error")}
-    credentials = result["record"].get("credentials") or {}
-    token_present = bool(
-        credentials.get("access_token")
-        or credentials.get("accessToken")
-        or credentials.get("refresh_token")
-        or credentials.get("refreshToken")
-    )
+    """Fail closed because managed OAuth status is absent from this OSS API."""
     return {
-        "success": True,
-        "connected": token_present,
-        "error": None if token_present else "No OAuth token is stored for this tenant system",
+        "success": False,
+        "connected": False,
+        "unsupported": True,
+        "error": (
+            "Managed OAuth status is not available in this Superglue OSS API version. "
+            "A PARWA-owned OAuth callback is required before this provider can be marked connected."
+        ),
     }
-
 
 async def analyze_db_schema(
     db_connection_id: str,
