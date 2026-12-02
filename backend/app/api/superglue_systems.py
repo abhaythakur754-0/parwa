@@ -368,7 +368,7 @@ async def create_system(
     if is_database:
         # The shared provider definition is generic; tenant-specific URLs
         # and credentials are stored on this tenant's namespaced OSS System.
-        definition_url = f"{req.db_type or 'postgresql'}://localhost:{req.db_port or 5432}/{req.db_name}"
+        definition_url = f"{db_type}://localhost:{db_port}/{req.db_name}"
     else:
         definition_url = (
             req.url if auth_type == "smtp"
