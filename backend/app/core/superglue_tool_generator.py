@@ -773,29 +773,43 @@ async def _trial_run_tool(tool_id: str, inputs: Optional[Dict[str, Any]]) -> Dic
 
 
 async def _save_tool_to_superglue(tool_def: Dict[str, Any]) -> Dict[str, Any]:
-    """POST a tool definition to Superglue /v1/tools (create).
-
-    Returns the generator result dict (success/tool_id/tool_definition/error).
-    """
+    """Create or update a tenant-owned Superglue tool definition."""
     url, token = _get_config()
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        **_session_headers(),
+    }
+    tool_id = str(tool_def.get("id") or "")
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
         res = await client.post(
             f"{url}/v1/tools",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                **_session_headers(),
-            },
+            headers=headers,
             json=tool_def,
         )
+        if res.status_code == 409 and tool_id.startswith("tenant_") and "__" in tool_id:
+            update_body = {
+                key: tool_def[key]
+                for key in (
+                    "name", "steps", "instruction", "inputSchema",
+                    "outputSchema", "outputTransform", "folder", "responseFilters",
+                )
+                if key in tool_def
+            }
+            update_body["archived"] = False
+            res = await client.put(
+                f"{url}/v1/tools/{tool_id}",
+                headers=headers,
+                json=update_body,
+            )
 
     if res.status_code in (200, 201):
         result = res.json()
-        tool_id = result.get("id") or tool_def.get("id")
-        logger.info("superglue_tool_saved: tool_id=%s", tool_id)
+        saved_tool_id = result.get("id") or tool_id
+        logger.info("superglue_tool_saved: tool_id=%s", saved_tool_id)
         return {
             "success": True,
-            "tool_id": tool_id,
+            "tool_id": saved_tool_id,
             "tool_definition": tool_def,
             "error": None,
         }
