@@ -539,7 +539,7 @@ async def create_guidance_ticket(
 
         # ── Step 5: Build guidance-centric context ─────────
         from app.core.escalation_vault.vault_db import (
-            REPROCESS_PROCESSING, REPROCESS_EXHAUSTED, get_vault_db,
+            REPROCESS_PROCESSING, REPROCESS_FAILED, REPROCESS_EXHAUSTED, get_vault_db,
         )
         vault_db = get_vault_db()
         await vault_db.update_reprocess_status_direct(escalation_id, REPROCESS_PROCESSING)
