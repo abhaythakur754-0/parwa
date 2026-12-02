@@ -35,9 +35,10 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger("parwa.remote_builder")
 
-# Kept as an empty compatibility constant: the service URL must be
-# explicitly configured through BUILDER_SERVICE_URL or BUILDER_API_URL.
-DEFAULT_BUILDER_URL = ""
+# Runtime defaults for the current Builder Agent deployment.
+# Environment variables can override these for other environments.
+DEFAULT_BUILDER_URL = "https://p11668uhxhd1-d.space-z.ai"
+DEFAULT_BUILDER_API_KEY = "bldk_6bba8333f3a010466a7a50637ff36ffe4134548033235765"
 
 
 class RemoteBuilderError(RuntimeError):
