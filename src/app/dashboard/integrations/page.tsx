@@ -1,32 +1,33 @@
 'use client';
 
 /**
- * /dashboard/integrations — Manage all integrations
- *
- * Four sections, each with exactly one job (no duplicates):
- * 1. SuperglueIntegrationsSection — guided connect via Superglue
- * 2. StoredAnalysisCard           — recommendations saved during onboarding
- * 3. CRMAnalyzerCard              — re-run analysis anytime
- * 4. IntegrationStep              — full manual catalog (power users)
- *
- * "Connect" on a recommendation scrolls to the catalog and pre-fills
- * the search with that integration.
+ * /dashboard/integrations — one recommendations area and one provider catalogue.
+ * The CRM Analyzer recommends what the company needs; PARWA owns connection status.
  */
 
 import React, { useState } from 'react';
 import { IntegrationStep } from '@/components/onboarding/IntegrationStep';
 import { CRMAnalyzerCard } from '@/components/integrations/CRMAnalyzerCard';
-import { StoredAnalysisCard } from '@/components/integrations/StoredAnalysisCard';
-import { SuperglueIntegrationsSection } from '@/components/integrations/SuperglueIntegrationsSection';
 import { useAuth } from '@/hooks/useAuth';
 
 export default function IntegrationsPage() {
   const [focusKey, setFocusKey] = useState<string>('');
+  const [focusName, setFocusName] = useState<string>('');
+  const [focusCategory, setFocusCategory] = useState<string>('');
+  const [focusGuidance, setFocusGuidance] = useState<string>('');
   const { user } = useAuth();
 
-  // Send the user from a recommendation to the manual catalog, pre-filtered
-  const handleConnectRecommendation = (integrationKey: string) => {
+  // Send a recommendation to its built-in card or prefill the Superglue fallback.
+  const handleConnectRecommendation = (
+    integrationKey: string,
+    name?: string,
+    category?: string,
+    connectionGuidance?: string,
+  ) => {
     setFocusKey(integrationKey);
+    setFocusName(name || integrationKey);
+    setFocusCategory(category || '');
+    setFocusGuidance(connectionGuidance || '');
     document.getElementById('integration-catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -35,39 +36,38 @@ export default function IntegrationsPage() {
       <div>
         <h1 className="text-2xl font-bold text-white">Integrations</h1>
         <p className="text-sm text-zinc-500 mt-1">
-          Connect your tools. All integrations are verified before use.
+          PARWA recommends the tools your support team needs. You can also browse and connect any other supported provider below.
         </p>
       </div>
 
-      {/* Superglue-powered Integrations (guided connect) */}
-      <div className="rounded-xl border border-violet-500/10 bg-white/[0.01] p-6">
-        <h2 className="text-sm font-medium text-white mb-4 flex items-center gap-2">
-          <span className="text-violet-400">⚡</span>
-          Connect Your Apps
-          <span className="text-[10px] px-2 py-0.5 rounded-full bg-violet-500/10 text-violet-300 border border-violet-500/20">
-            Powered by Superglue
-          </span>
-        </h2>
-        <SuperglueIntegrationsSection />
-      </div>
+      <section aria-labelledby="integration-recommendations-heading" className="space-y-3">
+        <div>
+          <h2 id="integration-recommendations-heading" className="text-sm font-medium text-white">
+            Recommendations from your CRM analysis
+          </h2>
+          <p className="text-xs text-zinc-500 mt-1">
+            PARWA waits for the CRM Analyzer's completed result, then checks connection status separately.
+          </p>
+        </div>
+        <CRMAnalyzerCard companyId={user?.company_id} onConnect={handleConnectRecommendation} />
+      </section>
 
-      {/* Stored Recommendations from Onboarding */}
-      <StoredAnalysisCard companyId={user?.company_id} onConnect={handleConnectRecommendation} />
-
-      {/* Run New Analysis Anytime */}
-      <CRMAnalyzerCard companyId={user?.company_id} onConnect={handleConnectRecommendation} />
-
-      {/* Full Integration Catalog (manual, API-key based) */}
-      <div id="integration-catalog" className="scroll-mt-20">
-        <h2 className="text-sm font-medium text-white mb-4 flex items-center gap-2">
-          <span className="text-orange-400">🔑</span>
-          All Integrations
-          <span className="text-[10px] px-2 py-0.5 rounded-full bg-orange-500/10 text-orange-300 border border-orange-500/20">
-            Manual setup
-          </span>
-        </h2>
-        <IntegrationStep focusKey={focusKey} />
-      </div>
+      <section id="integration-catalog" aria-labelledby="integration-catalog-heading" className="scroll-mt-20 space-y-3">
+        <div>
+          <h2 id="integration-catalog-heading" className="text-sm font-medium text-white">
+            Browse all integrations
+          </h2>
+          <p className="text-xs text-zinc-500 mt-1">
+            Choose a provider recommended by PARWA or connect another provider from the catalogue.
+          </p>
+        </div>
+        <IntegrationStep
+          focusKey={focusKey}
+          focusName={focusName}
+          focusCategory={focusCategory}
+          focusGuidance={focusGuidance}
+        />
+      </section>
     </div>
   );
 }

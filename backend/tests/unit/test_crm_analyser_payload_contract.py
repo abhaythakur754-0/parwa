@@ -1,4 +1,4 @@
-"""CRM analyser request contract: pass the tenant's existing integration inventory."""
+"""CRM Analyzer recommends providers; PARWA owns connection status."""
 
 from pathlib import Path
 
@@ -9,7 +9,7 @@ from app.core import crm_analyser_client
 
 
 @pytest.mark.asyncio
-async def test_external_analyser_receives_connected_integration_keys(monkeypatch):
+async def test_external_analyser_receives_no_parwa_connection_status_and_returns_rich_recommendations(monkeypatch):
     captured = []
     captured_headers = []
 
@@ -45,6 +45,20 @@ async def test_external_analyser_receives_connected_integration_keys(monkeypatch
                     "status": "completed",
                     "result": {
                         "tickets_scanned": 1,
+                        "integrations_needed": [
+                            {
+                                "integration_key": "shopify",
+                                "name": "Shopify",
+                                "category": "ecommerce",
+                                "priority": "high",
+                                "reason": "Order status questions are common",
+                                "business_impact": "Give support staff order context",
+                                "how_to_connect": "Authorize the Shopify store",
+                                "already_connected": False,
+                            }
+                        ],
+                        "analysis_summary": "Analyzed 1 ticket and identified Shopify.",
+                        "catalogs": [{"integration_key": "shopify", "available": True, "operations": ["list orders"]}],
                         "work_order": {
                             "integrations": ["shopify"],
                             "agents": [],
@@ -61,42 +75,51 @@ async def test_external_analyser_receives_connected_integration_keys(monkeypatch
     result = await crm_analyser_client.analyze_crm_external(
         tickets=[{"subject": "Where is my order?"}],
         company_name="Example tenant",
-        connected_integrations=["hubspot", "zendesk"],
         poll_interval=0,
         max_poll_attempts=1,
     )
 
-    assert captured[0]["data"]["connected_integrations"] == ["hubspot", "zendesk"]
+    assert captured[0]["data"]["connected_integrations"] == []
     assert result["integrations"] == ["shopify"]
+    assert result["integrations_needed"][0]["category"] == "ecommerce"
+    assert result["integrations_needed"][0]["business_impact"] == "Give support staff order context"
+    assert result["catalogs"][0]["operations"] == ["list orders"]
     assert captured_headers == [
         {"Authorization": "Bearer test-analyser-key"},
         {"Authorization": "Bearer test-analyser-key"},
     ]
 
 
-def test_integrations_endpoint_passes_connected_keys_to_analyser():
+def test_integrations_endpoint_keeps_connection_status_on_the_parwa_side():
     backend_root = Path(__file__).resolve().parents[2]
-    source = (backend_root / "app/api/integrations.py").read_text(encoding="utf-8")
-    assert "connected_integrations=connected_keys" in source
-    assert 'Integration.status.in_(["active", "verified"])' in source
+    endpoint_source = (backend_root / "app/api/integrations.py").read_text(encoding="utf-8")
+    client_source = (backend_root / "app/core/crm_analyser_client.py").read_text(encoding="utf-8")
+    assert "connected_integrations=connected_keys" not in endpoint_source
+    assert '"connected_integrations": []' in client_source
+    assert 'Integration.status.in_(["active", "verified"])' in endpoint_source
+    assert '"connected_integrations": connected_list' not in client_source
 
 
 def test_analyser_keeps_integration_and_agent_recommendations_separate():
     backend_root = Path(__file__).resolve().parents[2]
     source = (backend_root / "app/api/integrations.py").read_text(encoding="utf-8")
     assert 'result.get("integrations", [])' in source
+    assert 'result.get("integrations_needed")' in source
     assert 'result.get("agents")' in source
     assert '"recommended_agents": recommended_agents' in source
     assert '"system_id": system_id' in source
     assert "system_id = _system_id(str(raw_system_id or raw_name))" in source
 
 
-def test_analyser_never_recommends_already_connected_integrations_or_fills_false_gaps():
+def test_analyser_recommendations_are_kept_and_parwa_joins_status_after_analysis():
     backend_root = Path(__file__).resolve().parents[2]
     source = (backend_root / "app/api/integrations.py").read_text(encoding="utf-8")
-    assert "if system_id in connected_keys:" in source
-    assert "not result.get(\"tickets_scanned\") and not recommendations" in source
-    assert "if _system_id(name) not in connected_keys" in source
+    assert "if system_id in connected_keys:" not in source
+    assert "if _system_id(name) not in connected_keys" not in source
+    assert '"already_connected": is_connected' in source
+    assert '"connection_status": connection.status if connection else "not_connected"' in source
+    assert 'if system_id in connected_keys:' not in source
+    assert 'starter_integrations = ("Stripe", "Shopify", "Gmail", "Slack")' not in source
 
 
 def test_agent_builder_uses_agent_capabilities_not_integration_names():
@@ -198,8 +221,26 @@ def test_analyser_unavailable_still_persists_starter_agent_build_context():
     assert '"recommended_agents": recommended_agents' in source
 
 
-def test_starter_integrations_are_optional_when_there_is_no_ticket_history():
+def test_no_unrelated_provider_recommendations_are_invented_without_analyzer_results():
     backend_root = Path(__file__).resolve().parents[2]
     source = (backend_root / "app/api/integrations.py").read_text(encoding="utf-8")
-    assert '"required": False' in source
-    assert 'if not result.get("error") and (not result.get("tickets_scanned") and not recommendations)' in source
+    assert 'starter_integrations = ("Stripe", "Shopify", "Gmail", "Slack")' not in source
+    assert "No ticket history was available to analyze" in source
+
+
+def test_stored_analyzer_recommendations_refresh_parwa_connection_status():
+    backend_root = Path(__file__).resolve().parents[2]
+    source = (backend_root / "app/api/integrations.py").read_text(encoding="utf-8")
+    stored_endpoint = source.split('async def api_get_stored_analysis', 1)[1]
+    assert 'Integration.status.in_(["active", "verified"])' in stored_endpoint
+    assert 'recommendation["already_connected"] = bool(connection)' in stored_endpoint
+    assert '"connected_integrations": [' in stored_endpoint
+
+
+def test_onboarding_analyzer_enqueue_does_not_send_parwa_connection_inventory():
+    backend_root = Path(__file__).resolve().parents[2]
+    source = (backend_root / "app/api/onboarding_recommendations.py").read_text(encoding="utf-8")
+    assert '"connected_integrations": []' in source
+    assert 'connected_integrations": connected_names' not in source
+    assert 'headers={"Authorization": f"Bearer {api_key}"}' in source
+    assert 'CRM_ANALYSER_API_KEY not configured' in source

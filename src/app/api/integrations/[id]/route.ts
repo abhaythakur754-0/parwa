@@ -69,3 +69,24 @@ export async function DELETE(
     return NextResponse.json({ detail: 'Backend unavailable' }, { status: 502 });
   }
 }
+
+export async function PATCH(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  const headers = getAuthHeaders(req);
+
+  try {
+    const body = await req.text();
+    const res = await fetch(`${BACKEND_URL}/api/integrations/${id}`, {
+      method: 'PATCH',
+      headers,
+      body,
+    });
+    const data = await res.json();
+    return NextResponse.json(data, { status: res.status });
+  } catch {
+    return NextResponse.json({ detail: 'Backend unavailable' }, { status: 502 });
+  }
+}

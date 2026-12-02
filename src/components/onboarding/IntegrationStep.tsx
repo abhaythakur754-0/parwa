@@ -1,15 +1,9 @@
 'use client';
 
 /**
- * IntegrationStep — manual integration catalog.
- *
- * Used by /dashboard/integrations as the power-user path: browse the full
- * catalog, search, paste credentials, Save & Verify.
- *
- * NOTE: the guided / automatic path is SuperglueOnboardingFlow (onboarding
- * Step 2 + SuperglueIntegrationsSection on the dashboard). This component
- * intentionally contains NO analysis or recommendation UI — that lives in
- * StoredAnalysisCard / CRMAnalyzerCard so each surface has exactly one job.
+ * IntegrationStep — the single customer-facing provider catalogue.
+ * Native connectors use PARWA's provider checks; supported OAuth and custom
+ * providers use the tenant-scoped Superglue connection flow.
  *
  * `focusKey` (optional): when the recommendation cards send a user here,
  * the search box is pre-filled with that integration's key.
@@ -34,15 +28,29 @@ import { CustomIntegrationForm } from './CustomIntegrationForm';
 // ── Props ────────────────────────────────────────────────────────────
 
 interface IntegrationStepProps {
-  focusKey?: string; // pre-fill search with this integration key
+  focusKey?: string; // provider identifier from a CRM Analyzer recommendation
+  focusName?: string;
+  focusCategory?: string;
+  focusGuidance?: string;
 }
 
 interface ConnectedIntegration {
   id: string;
-  integration_type: string;
+  type?: string;
+  integration_type?: string;
   name: string | null;
   status: string;
   last_test_result?: string | null;
+}
+
+interface SuperglueCatalogSystem {
+  id: string;
+  name: string;
+  icon: string;
+  url_hint: string;
+  category: string;
+  auth_type?: string;
+  auth_schema?: Array<{ key: string; label: string; type: string; required?: boolean; placeholder?: string }>;
 }
 
 // ── Category icons ───────────────────────────────────────────────────
@@ -63,8 +71,10 @@ const CATEGORY_ICONS: Record<IntegrationCategory, string> = {
 
 // ── Component ────────────────────────────────────────────────────────
 
-export function IntegrationStep({ focusKey }: IntegrationStepProps) {
+export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuidance }: IntegrationStepProps) {
   const [existingIntegrations, setExistingIntegrations] = useState<ConnectedIntegration[]>([]);
+  const [superglueCatalog, setSuperglueCatalog] = useState<SuperglueCatalogSystem[]>([]);
+  const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<IntegrationCategory | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -74,13 +84,21 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
   const [verifyResults, setVerifyResults] = useState<Record<string, { verified: boolean; message: string }>>({});
   const [showCustomForm, setShowCustomForm] = useState(false);
 
-  // Fetch existing integrations
+  // Load tenant connections and Superglue's OAuth connection options together.
   useEffect(() => {
-    fetch('/api/integrations', { credentials: 'include' })
-      .then((res) => res.ok ? res.json() : null)
-      .then((data) => {
-        const items = Array.isArray(data) ? data : (data?.items || []);
-        setExistingIntegrations(items);
+    Promise.all([
+      fetch('/api/integrations', { credentials: 'include' }),
+      fetch('/api/superglue/systems/catalog', { credentials: 'include' }),
+    ])
+      .then(async ([integrationsRes, catalogRes]) => {
+        if (integrationsRes.ok) {
+          const data = await integrationsRes.json();
+          setExistingIntegrations(Array.isArray(data) ? data : (data?.items || []));
+        }
+        if (catalogRes.ok) {
+          const data = await catalogRes.json();
+          setSuperglueCatalog(Array.isArray(data?.systems) ? data.systems : []);
+        }
       })
       .catch(() => {})
       .finally(() => setIsLoading(false));
@@ -88,11 +106,15 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
 
   // Pre-fill search when a recommendation card points the user here
   useEffect(() => {
-    if (focusKey) {
-      setSearchQuery(focusKey);
-      setSelectedCategory('all');
-      setExpandedIntegration(null);
-    }
+    if (!focusKey) return;
+    const normalizedKey = focusKey.toLowerCase().replace(/-/g, '_');
+    const nativeConnector = INTEGRATION_CATALOG.find(
+      (integration) => integration.key === focusKey || integration.key === normalizedKey,
+    );
+    setSearchQuery(nativeConnector?.key || '');
+    setSelectedCategory('all');
+    setExpandedIntegration(nativeConnector?.key || null);
+    if (!nativeConnector) setShowCustomForm(true);
   }, [focusKey]);
 
   // Filter integrations by category + search
@@ -103,7 +125,11 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
     }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
-      list = list.filter(i => i.name.toLowerCase().includes(q) || i.description.toLowerCase().includes(q));
+      list = list.filter(i =>
+        i.key.toLowerCase().includes(q) ||
+        i.name.toLowerCase().includes(q) ||
+        i.description.toLowerCase().includes(q)
+      );
     }
     return list;
   }, [selectedCategory, searchQuery]);
@@ -124,8 +150,136 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
   }, [filteredIntegrations]);
 
   // Check if an integration is already connected
+  const getSuperglueSystem = (key: string): SuperglueCatalogSystem | null => {
+    const aliases: Record<string, string> = { google_analytics: 'google-analytics' };
+    const id = aliases[key] || key;
+    return superglueCatalog.find((system) => system.id === id) || null;
+  };
+
   const getExistingStatus = (key: string): ConnectedIntegration | null => {
-    return existingIntegrations.find((i) => i.integration_type === key) || null;
+    const superglueId = getSuperglueSystem(key)?.id;
+    return existingIntegrations.find((item) =>
+      (item.type || item.integration_type) === key ||
+      Boolean(superglueId && (item.type || item.integration_type) === superglueId)
+    ) || null;
+  };
+
+  const refreshIntegrations = async () => {
+    const response = await fetch('/api/integrations', { credentials: 'include' });
+    if (response.ok) {
+      const data = await response.json();
+      setExistingIntegrations(Array.isArray(data) ? data : (data?.items || []));
+    }
+  };
+
+  const handleSuperglueOAuthConnect = async (integration: IntegrationDefinition, system: SuperglueCatalogSystem) => {
+    const values = credentialValues[integration.key] || {};
+    const missingField = system.auth_schema?.find((field) => field.required && !values[field.key]?.trim());
+    if (missingField) {
+      toast.error(`${missingField.label} is required`);
+      return;
+    }
+
+    const popup = window.open('about:blank', 'parwa-provider-oauth', 'width=620,height=760');
+    if (!popup) {
+      toast.error('Allow popups for PARWA to authorize this provider securely');
+      return;
+    }
+
+    setSavingKey(integration.key);
+    try {
+      let url = system.url_hint || '';
+      for (const [key, value] of Object.entries(values)) {
+        url = url.replaceAll(`{${key}}`, value.trim());
+      }
+
+      const createRes = await fetch('/api/superglue/systems', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          system_id: system.id,
+          name: integration.name,
+          url,
+          credentials: {},
+          icon: system.icon,
+          metadata: { auth_type: 'oauth' },
+        }),
+      });
+      const createData = await createRes.json().catch(() => ({}));
+      if (!createRes.ok) throw new Error(createData.detail || 'Could not prepare provider connection');
+
+      const startRes = await fetch(`/api/superglue/systems/${encodeURIComponent(system.id)}/oauth/start`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const startData = await startRes.json().catch(() => ({}));
+      if (!startRes.ok || !startData.authorization_url) {
+        throw new Error(startData.detail || 'Could not start provider authorization');
+      }
+      popup.location.href = startData.authorization_url;
+
+      let authorized = false;
+      for (let attempt = 0; attempt < 90; attempt += 1) {
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2000));
+        const statusRes = await fetch(`/api/superglue/systems/${encodeURIComponent(system.id)}/oauth/status`, {
+          credentials: 'include',
+        });
+        if (statusRes.ok) {
+          const statusData = await statusRes.json();
+          if (statusData.connected === true) {
+            authorized = true;
+            break;
+          }
+        }
+      }
+      popup.close();
+      if (!authorized) throw new Error('Authorization was not completed. Reconnect and approve access to continue.');
+
+      const testRes = await fetch(`/api/superglue/systems/${encodeURIComponent(system.id)}/test`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const testData = await testRes.json().catch(() => ({}));
+      if (!testRes.ok || testData.works !== true) {
+        throw new Error(testData.message || 'The provider account could not be verified');
+      }
+
+      setVerifyResults((previous) => ({
+        ...previous,
+        [integration.key]: { verified: true, message: testData.message || 'Verified' },
+      }));
+      toast.success(`${integration.name} connected and verified`);
+      await refreshIntegrations();
+    } catch (error) {
+      popup.close();
+      toast.error(error instanceof Error ? error.message : 'Provider authorization failed');
+      await refreshIntegrations();
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const handleDisconnectCustom = async (connection: ConnectedIntegration) => {
+    const systemId = connection.type || connection.integration_type;
+    if (!systemId) return;
+    setDisconnectingId(systemId);
+    try {
+      const response = await fetch(`/api/superglue/systems/${encodeURIComponent(systemId)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || 'Could not disconnect this provider');
+      }
+      toast.success(`${connection.name || systemId} disconnected`);
+      await refreshIntegrations();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not disconnect provider');
+    } finally {
+      setDisconnectingId(null);
+    }
   };
 
   // Handle credential field change
@@ -179,18 +333,16 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
         const created = await createRes.json();
         integrationId = created.id;
       } else {
-        // Update existing integration credentials
+        // Replace credentials on an existing native connection, then run a fresh test.
         const updateRes = await fetch(`/api/integrations/${integrationId}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify({
-            config: values,
-          }),
+          body: JSON.stringify({ config: values }),
         });
-
         if (!updateRes.ok) {
-          throw new Error('Failed to update integration');
+          const err = await updateRes.json().catch(() => ({}));
+          throw new Error(err.detail || 'Failed to update integration credentials');
         }
       }
 
@@ -216,13 +368,7 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
         toast.error(`${integration.name} verification failed: ${testData.message || testData.error || 'Invalid credentials'}`);
       }
 
-      // Refresh integrations list
-      const refreshed = await fetch('/api/integrations', { credentials: 'include' });
-      if (refreshed.ok) {
-        const data = await refreshed.json();
-        const items = Array.isArray(data) ? data : (data?.items || []);
-        setExistingIntegrations(items);
-      }
+      await refreshIntegrations();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save integration');
     } finally {
@@ -309,15 +455,18 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
                 const verifyResult = verifyResults[integration.key];
                 const isSaving = savingKey === integration.key;
                 const values = credentialValues[integration.key] || {};
+                const oauthSystem = getSuperglueSystem(integration.key);
+                const useSuperglueOAuth = oauthSystem?.auth_type === 'oauth';
+                const existingIsVerified = Boolean(existing && ['active', 'verified'].includes(existing.status));
 
                 return (
                   <div
                     key={integration.key}
                     className={cn(
                       'rounded-xl border overflow-hidden transition-all duration-200',
-                      existing?.status === 'active' && verifyResult?.verified
+                      existingIsVerified
                         ? 'border-emerald-500/20 bg-emerald-500/[0.02] hover:border-emerald-500/30'
-                        : existing?.status === 'active'
+                        : existing
                         ? 'border-amber-500/20 bg-amber-500/[0.02] hover:border-amber-500/30'
                         : 'border-white/[0.06] bg-white/[0.02] hover:border-white/[0.12] hover:bg-white/[0.03]'
                     )}
@@ -336,14 +485,15 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         {/* Status badge */}
-                        {existing?.status === 'active' && verifyResult?.verified && (
+                        {existingIsVerified && (
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
                             <CheckCircle2 className="w-3 h-3" /> Verified
                           </span>
                         )}
-                        {existing?.status === 'active' && !verifyResult?.verified && (
+                        {existing && !existingIsVerified && (
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center gap-1">
-                            <AlertTriangle className="w-3 h-3" /> Not Verified
+                            <AlertTriangle className="w-3 h-3" />
+                            {existing.status === 'error' ? 'Needs attention' : 'Pending verification'}
                           </span>
                         )}
                         {isExpanded ? <ChevronUp className="w-4 h-4 text-zinc-500 transition-transform" /> : <ChevronDown className="w-4 h-4 text-zinc-500 transition-transform group-hover:text-zinc-400" />}
@@ -353,7 +503,35 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
                     {/* Expanded credential form */}
                     {isExpanded && (
                       <div className="px-4 pb-4 pt-2 border-t border-white/[0.04] space-y-3">
-                        {integration.authSchema.fields.map((field: AuthField) => (
+                        {useSuperglueOAuth ? (
+                          <>
+                            <div className="rounded-lg border border-violet-500/20 bg-violet-500/5 p-3 space-y-1">
+                              <p className="text-xs font-medium text-violet-300">Secure authorization</p>
+                              <p className="text-xs text-zinc-400">PARWA will open {integration.name} so you can approve access. You do not need to copy an access token.</p>
+                            </div>
+                            {oauthSystem?.auth_schema?.map((field) => (
+                              <div key={field.key}>
+                                <label className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium block mb-1">
+                                  {field.label} {field.required && <span className="text-red-400">*</span>}
+                                </label>
+                                <input
+                                  type={field.type === 'password' ? 'password' : 'text'}
+                                  value={values[field.key] || ''}
+                                  onChange={(e) => handleFieldChange(integration.key, field.key, e.target.value)}
+                                  placeholder={field.placeholder || ''}
+                                  className="w-full px-3 py-2 rounded-lg bg-white/[0.03] border border-white/[0.08] text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-orange-500/40 transition-colors"
+                                />
+                              </div>
+                            ))}
+                            <button
+                              onClick={() => oauthSystem && handleSuperglueOAuthConnect(integration, oauthSystem)}
+                              disabled={isSaving || Boolean(oauthSystem?.auth_schema?.some((field) => field.required && !values[field.key]?.trim()))}
+                              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-500/20 text-violet-300 text-xs font-medium border border-violet-500/30 hover:bg-violet-500/30 transition-colors disabled:opacity-50"
+                            >
+                              {isSaving ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Authorizing...</> : <><ShieldCheck className="w-3.5 h-3.5" /> Connect with {integration.name}</>}
+                            </button>
+                          </>
+                        ) : integration.authSchema.fields.map((field: AuthField) => (
                           <div key={field.name}>
                             <label className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium block mb-1">
                               {field.label} {field.required && <span className="text-red-400">*</span>}
@@ -380,18 +558,19 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
                           </div>
                         )}
 
-                        {/* Save & Verify button */}
-                        <button
-                          onClick={() => handleSaveAndVerify(integration)}
-                          disabled={isSaving}
-                          className="flex items-center gap-2 px-4 py-2 rounded-lg bg-orange-500/20 text-orange-400 text-xs font-medium border border-orange-500/30 hover:bg-orange-500/30 transition-colors disabled:opacity-50"
-                        >
-                          {isSaving ? (
-                            <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving...</>
-                          ) : (
-                            <><ShieldCheck className="w-3.5 h-3.5" /> Save & Verify</>
-                          )}
-                        </button>
+                        {!useSuperglueOAuth && (
+                          <button
+                            onClick={() => handleSaveAndVerify(integration)}
+                            disabled={isSaving}
+                            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-orange-500/20 text-orange-400 text-xs font-medium border border-orange-500/30 hover:bg-orange-500/30 transition-colors disabled:opacity-50"
+                          >
+                            {isSaving ? (
+                              <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving...</>
+                            ) : (
+                              <><ShieldCheck className="w-3.5 h-3.5" /> Save & Verify</>
+                            )}
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -402,6 +581,43 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
         ))}
       </div>
 
+      {/* Providers added by the customer through Superglue */}
+      {existingIntegrations.filter((item) => {
+        const key = item.type || item.integration_type || '';
+        return key.startsWith('custom-');
+      }).length > 0 && (
+        <div className="space-y-2 mb-6">
+          <h3 className="text-xs text-zinc-600 uppercase tracking-wider font-medium">Other connected providers</h3>
+          {existingIntegrations.filter((item) => {
+            const key = item.type || item.integration_type || '';
+            return key.startsWith('custom-');
+          }).map((item) => {
+            const systemId = item.type || item.integration_type || item.id;
+            const verified = ['active', 'verified'].includes(item.status);
+            return (
+              <div key={systemId} className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-white truncate">{item.name || systemId}</p>
+                  <p className="text-[10px] text-zinc-500">{systemId.replace(/^custom-/, '').replace(/-/g, ' ')}</p>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className={cn('text-[10px]', verified ? 'text-emerald-400' : 'text-amber-400')}>
+                    {verified ? 'Verified' : item.status === 'error' ? 'Needs attention' : 'Pending verification'}
+                  </span>
+                  <button
+                    onClick={() => handleDisconnectCustom(item)}
+                    disabled={disconnectingId === systemId}
+                    className="text-xs text-zinc-400 hover:text-red-400 disabled:opacity-50"
+                  >
+                    {disconnectingId === systemId ? 'Disconnecting...' : 'Disconnect'}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Add Custom Integration button */}
       <div className="mb-6">
         <button
@@ -409,19 +625,26 @@ export function IntegrationStep({ focusKey }: IntegrationStepProps) {
           className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.03] border border-dashed border-white/[0.12] text-sm text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors w-full justify-center"
         >
           <Plus className="w-4 h-4" />
-          {showCustomForm ? 'Cancel Custom Integration' : 'Add Custom Integration + Category'}
+          {showCustomForm ? 'Cancel custom provider' : 'Add another provider with Superglue'}
         </button>
       </div>
 
       {/* Custom Integration Form */}
       {showCustomForm && (
         <div className="mb-6 rounded-xl bg-white/[0.02] border border-orange-500/15 p-5">
-          <h3 className="text-sm font-semibold text-white mb-4">Create Custom Integration</h3>
+          <h3 className="text-sm font-semibold text-white mb-2">Add another provider</h3>
+          <p className="text-xs text-zinc-500 mb-4">Superglue can help discover the provider's authentication fields. PARWA requires an authenticated test endpoint before it marks the connection verified.</p>
           <CustomIntegrationForm
+            initialName={focusName || ''}
+            initialCategory={focusCategory || ''}
+            initialUseCase={focusGuidance || ''}
             onSaved={(newIntegration) => {
-              setExistingIntegrations((prev) => [...prev, newIntegration]);
+              setExistingIntegrations((prev) => [
+                ...prev.filter((item) => (item.type || item.integration_type) !== newIntegration.integration_type),
+                newIntegration,
+              ]);
               setShowCustomForm(false);
-              toast.success('Custom integration saved!');
+              toast.success(newIntegration.status === 'verified' ? 'Custom provider connected and verified' : 'Custom provider saved; verification is still needed.');
             }}
           />
         </div>

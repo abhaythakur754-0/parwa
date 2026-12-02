@@ -62,7 +62,6 @@ def get_crm_analyser_url() -> str:
 async def analyze_crm_external(
     tickets: List[Dict[str, Any]],
     company_name: str = "Unknown",
-    connected_integrations: Optional[List[str]] = None,
     poll_interval: float = 5.0,
     max_poll_attempts: int = 60,
 ) -> Dict[str, Any]:
@@ -71,13 +70,14 @@ async def analyze_crm_external(
     Args:
         tickets: List of ticket dicts (subject, description, status, etc.)
         company_name: Name of the company being analyzed.
-        connected_integrations: List of already-connected integration keys.
         poll_interval: How often to poll for status (seconds).
         max_poll_attempts: Max polling attempts before giving up.
 
     Returns:
         Work order dict with:
-          - integrations: list of integration names to connect
+          - integrations_needed: full provider recommendations, including categories
+            and reasons returned by the Analyzer
+          - integrations: legacy work-order provider keys
           - agents: list of agent keys to build
           - tools: list of tool keys to create
           - tickets_scanned: total tickets analyzed
@@ -89,6 +89,7 @@ async def analyze_crm_external(
         return {
             "error": "CRM_ANALYSER_URL not configured with a secure HTTPS endpoint",
             "integrations": [],
+            "integrations_needed": [],
             "agents": [],
             "tools": [],
             "tickets_scanned": 0,
@@ -99,6 +100,7 @@ async def analyze_crm_external(
         return {
             "error": "CRM_ANALYSER_API_KEY not configured; customer ticket data was not sent",
             "integrations": [],
+            "integrations_needed": [],
             "agents": [],
             "tools": [],
             "tickets_scanned": 0,
@@ -127,7 +129,10 @@ async def analyze_crm_external(
             "industries_detected": [],
             "payment_methods_seen": [],
         },
-        "connected_integrations": connected_integrations or [],
+        # Connection status belongs to PARWA, not the CRM Analyzer. The live
+        # Analyzer currently requires this field in its snapshot contract, so
+        # send an empty list and let PARWA join its own status after analysis.
+        "connected_integrations": [],
     }
 
     logger.info(
@@ -150,6 +155,7 @@ async def analyze_crm_external(
             return {
                 "error": f"Failed to enqueue: {str(exc)[:100]}",
                 "integrations": [],
+                "integrations_needed": [],
                 "agents": [],
                 "tools": [],
                 "tickets_scanned": len(tickets),
@@ -160,6 +166,7 @@ async def analyze_crm_external(
         return {
             "error": "No request_id returned",
             "integrations": [],
+            "integrations_needed": [],
             "agents": [],
             "tools": [],
             "tickets_scanned": len(tickets),
@@ -198,10 +205,16 @@ async def analyze_crm_external(
                     len(work_order.get("tools", [])),
                 )
                 return {
+                    # Keep the rich recommendations: the key-only work order
+                    # drops category, priority, business impact and connect guidance.
+                    "integrations_needed": result.get("integrations_needed", []),
                     "integrations": work_order.get("integrations", []),
                     "agents": work_order.get("agents", []),
                     "tools": work_order.get("tools", []),
                     "tickets_scanned": result.get("tickets_scanned", len(tickets)),
+                    "analysis_summary": result.get("analysis_summary", ""),
+                    "catalogs": result.get("catalogs", []),
+                    "superglue_reachable": result.get("superglue_reachable", False),
                     "full_result": result,
                 }
 
@@ -211,6 +224,7 @@ async def analyze_crm_external(
                 return {
                     "error": error,
                     "integrations": [],
+                    "integrations_needed": [],
                     "agents": [],
                     "tools": [],
                     "tickets_scanned": len(tickets),
@@ -231,6 +245,7 @@ async def analyze_crm_external(
     return {
         "error": f"Analysis timed out after {max_poll_attempts * poll_interval}s",
         "integrations": [],
+        "integrations_needed": [],
         "agents": [],
         "tools": [],
         "tickets_scanned": len(tickets),
