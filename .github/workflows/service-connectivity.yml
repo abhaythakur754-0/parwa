@@ -173,19 +173,14 @@ jobs:
                   {"tool": execution_tool, "payload": {}},
                   timeout=90,
               )
-              if not isinstance(run_result, dict) or str(run_result.get("status", "")).upper() != "SUCCESS":
+              if not isinstance(run_result, dict) or str(run_result.get("status", "")).lower() != "success":
                   raise RuntimeError(
                       "Superglue inline tool execution did not succeed: "
                       + str(run_result.get("error", "no success status"))[:180]
                   )
-              step_results = run_result.get("stepResults") or []
-              read_step = next(
-                  (step for step in step_results if isinstance(step, dict) and step.get("stepId") == "read_repository"),
-                  None,
-              )
-              if not read_step or read_step.get("success") is not True:
-                  raise RuntimeError("Superglue could not execute the read-only system-bound tool step")
-              result_data = read_step.get("data")
+              # OSS OpenAPI run responses return final data at the top level.
+              # buildRunResponse intentionally omits per-step data from inline responses.
+              result_data = run_result.get("data")
               if isinstance(result_data, dict) and isinstance(result_data.get("data"), dict):
                   result_data = result_data["data"]
               if not isinstance(result_data, dict) or result_data.get("full_name") != "superglue-ai/superglue":
