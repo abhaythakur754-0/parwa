@@ -74,6 +74,26 @@ def _system_record(system_id="tenant_tenant-1__hubspot"):
 
 
 @pytest.mark.asyncio
+async def test_tool_listing_only_returns_authenticated_tenant_tools(monkeypatch):
+    calls = []
+
+    class ToolListClient(_Client):
+        async def get(self, url, **kwargs):
+            calls.append(("GET", url, kwargs))
+            return _Response(200, {"success": True, "data": [
+                {"id": "tenant_tenant-1__refund-tool", "name": "Refund"},
+                {"id": "tenant_tenant-2__refund-tool", "name": "Other tenant refund"},
+                {"id": "shared-admin-tool", "name": "Unscoped tool"},
+            ]})
+
+    _configure(monkeypatch, calls, ToolListClient(calls))
+    tools = await superglue_client.list_tools("tenant-1")
+
+    assert [tool["id"] for tool in tools] == ["tenant_tenant-1__refund-tool"]
+    assert calls[0][1].endswith("/v1/tools")
+
+
+@pytest.mark.asyncio
 async def test_customer_credentials_create_tenant_namespaced_oss_system(monkeypatch):
     calls = []
     record = _system_record()
