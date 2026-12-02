@@ -51,6 +51,7 @@ interface SuperglueCatalogSystem {
   category: string;
   auth_type?: string;
   auth_schema?: Array<{ key: string; label: string; type: string; required?: boolean; placeholder?: string }>;
+  db_type?: string;
 }
 
 // ── Category icons ───────────────────────────────────────────────────
@@ -114,8 +115,18 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
     setSearchQuery(nativeConnector?.key || '');
     setSelectedCategory('all');
     setExpandedIntegration(nativeConnector?.key || null);
-    if (!nativeConnector) setShowCustomForm(true);
-  }, [focusKey]);
+    if (!nativeConnector) {
+      const superglueMatch = superglueCatalog.find((system) =>
+        system.id === focusKey || system.id.replace(/-/g, '_') === normalizedKey
+      );
+      if (superglueMatch) {
+        setExpandedIntegration(`superglue:${superglueMatch.id}`);
+        setShowCustomForm(false);
+      } else {
+        setShowCustomForm(true);
+      }
+    }
+  }, [focusKey, superglueCatalog]);
 
   // Filter integrations by category + search
   const filteredIntegrations = useMemo(() => {
@@ -159,8 +170,9 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
   const getExistingStatus = (key: string): ConnectedIntegration | null => {
     const superglueId = getSuperglueSystem(key)?.id;
     return existingIntegrations.find((item) =>
-      (item.type || item.integration_type) === key ||
-      Boolean(superglueId && (item.type || item.integration_type) === superglueId)
+      item.status !== 'disconnected' &&
+      ((item.type || item.integration_type) === key ||
+        Boolean(superglueId && (item.type || item.integration_type) === superglueId))
     ) || null;
   };
 
@@ -172,7 +184,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
     }
   };
 
-  const handleSuperglueOAuthConnect = async (integration: IntegrationDefinition, system: SuperglueCatalogSystem) => {
+  const handleSuperglueOAuthConnect = async (integration: { key: string; name: string }, system: SuperglueCatalogSystem) => {
     const values = credentialValues[integration.key] || {};
     const missingField = system.auth_schema?.find((field) => field.required && !values[field.key]?.trim());
     if (missingField) {
@@ -257,6 +269,98 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
       await refreshIntegrations();
     } finally {
       setSavingKey(null);
+    }
+  };
+
+  const handleSuperglueCatalogConnect = async (system: SuperglueCatalogSystem) => {
+    if (system.auth_type === 'oauth') {
+      await handleSuperglueOAuthConnect({ key: system.id, name: system.name }, system);
+      return;
+    }
+    const values = credentialValues[system.id] || {};
+    const fields = system.auth_schema?.length
+      ? system.auth_schema
+      : system.auth_type === 'api_key'
+        ? [{ key: 'api_key', label: 'API Key', type: 'password', required: true }]
+        : [];
+    const missingField = fields.find((field) => field.required && !values[field.key]?.trim());
+    if (missingField) {
+      toast.error(`${missingField.label} is required`);
+      return;
+    }
+    if (system.auth_type === 'database') {
+      const requiredDatabaseFields = ['db_host', 'db_name', 'db_username', 'db_password'];
+      const missingDatabaseField = requiredDatabaseFields.find((field) => !values[field]?.trim());
+      if (missingDatabaseField) {
+        toast.error(`${missingDatabaseField.replace('db_', '').replace('_', ' ')} is required`);
+        return;
+      }
+    }
+
+    setSavingKey(system.id);
+    try {
+      let url = system.url_hint || '';
+      for (const [key, value] of Object.entries(values)) url = url.replaceAll(`{${key}}`, value.trim());
+      const payload: Record<string, unknown> = {
+        system_id: system.id,
+        name: system.name,
+        url,
+        credentials: values,
+        icon: system.icon,
+        metadata: { auth_type: system.auth_type || 'api_key' },
+      };
+      if (system.auth_type === 'database') {
+        payload.db_type = system.db_type || 'postgresql';
+        payload.db_host = values.db_host?.trim() || '';
+        payload.db_port = Number(values.db_port) || 5432;
+        payload.db_name = values.db_name?.trim() || '';
+        payload.db_username = values.db_username?.trim() || '';
+        payload.db_password = values.db_password || '';
+        payload.url = '';
+      }
+      const createRes = await fetch('/api/superglue/systems', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const createData = await createRes.json().catch(() => ({}));
+      if (!createRes.ok) throw new Error(createData.detail || 'Could not create provider connection');
+      const testRes = await fetch(`/api/superglue/systems/${encodeURIComponent(system.id)}/test`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const testData = await testRes.json().catch(() => ({}));
+      if (!testRes.ok || testData.works !== true) throw new Error(testData.message || 'The provider connection could not be verified');
+      setVerifyResults((previous) => ({ ...previous, [system.id]: { verified: true, message: testData.message || 'Verified' } }));
+      toast.success(`${system.name} connected and verified`);
+      await refreshIntegrations();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Provider connection failed');
+      await refreshIntegrations();
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const handleDisconnectIntegration = async (connection: ConnectedIntegration) => {
+    setDisconnectingId(connection.id);
+    try {
+      const response = await fetch(`/api/integrations/${encodeURIComponent(connection.id)}/disconnect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ reason: 'user_action' }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.success !== true) throw new Error(data.error || data.detail || 'This provider could not be safely disconnected');
+      toast.success(`${connection.name || connection.type || 'Provider'} disconnected`);
+      await refreshIntegrations();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not disconnect provider');
+      await refreshIntegrations();
+    } finally {
+      setDisconnectingId(null);
     }
   };
 
@@ -462,6 +566,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                 return (
                   <div
                     key={integration.key}
+                    data-testid={`integration-card-${integration.key}`}
                     className={cn(
                       'rounded-xl border overflow-hidden transition-all duration-200',
                       existingIsVerified
@@ -571,6 +676,17 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                             )}
                           </button>
                         )}
+
+                        {existing && (
+                          <button
+                            type="button"
+                            onClick={() => handleDisconnectIntegration(existing)}
+                            disabled={disconnectingId === existing.id}
+                            className="px-4 py-2 rounded-lg border border-red-500/20 text-red-300 text-xs disabled:opacity-50"
+                          >
+                            {disconnectingId === existing.id ? 'Disconnecting...' : 'Disconnect'}
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -580,6 +696,114 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
           </div>
         ))}
       </div>
+
+
+      {/* Extra Superglue providers are searchable here alongside PARWA's native catalogue. */}
+      {superglueCatalog.filter((system) => {
+        const nativeKeys = new Set(INTEGRATION_CATALOG.map((item) => item.key));
+        const normalizedId = system.id.toLowerCase().replace(/-/g, '_');
+        const category = system.category.toLowerCase();
+        const categoryKey = category.includes('crm') ? 'crm'
+          : category.includes('e-commerce') || category.includes('ecommerce') ? 'ecommerce'
+          : category.includes('helpdesk') || category.includes('support') ? 'helpdesk'
+          : category.includes('email') || category.includes('communication') ? 'communication'
+          : category.includes('payment') ? 'payments'
+          : category.includes('shipping') ? 'shipping'
+          : category.includes('analytics') || category.includes('warehouse') ? 'analytics'
+          : category.includes('dev') || category.includes('project') ? 'dev_tools'
+          : category.includes('productivity') ? 'productivity' : 'custom';
+        const matchesCategory = selectedCategory === 'all' || selectedCategory === categoryKey;
+        const query = searchQuery.trim().toLowerCase();
+        const matchesQuery = !query || system.name.toLowerCase().includes(query) || category.includes(query);
+        return system.id !== 'custom' && !nativeKeys.has(system.id) && !nativeKeys.has(normalizedId)
+          && matchesCategory && matchesQuery;
+      }).length > 0 && (
+        <div className="space-y-3 mb-6">
+          <h3 className="text-xs text-zinc-600 uppercase tracking-wider font-medium">More providers available through Superglue</h3>
+          <div className="space-y-2">
+            {superglueCatalog.filter((system) => {
+              const nativeKeys = new Set(INTEGRATION_CATALOG.map((item) => item.key));
+              const normalizedId = system.id.toLowerCase().replace(/-/g, '_');
+              const category = system.category.toLowerCase();
+              const categoryKey = category.includes('crm') ? 'crm'
+                : category.includes('e-commerce') || category.includes('ecommerce') ? 'ecommerce'
+                : category.includes('helpdesk') || category.includes('support') ? 'helpdesk'
+                : category.includes('email') || category.includes('communication') ? 'communication'
+                : category.includes('payment') ? 'payments'
+                : category.includes('shipping') ? 'shipping'
+                : category.includes('analytics') || category.includes('warehouse') ? 'analytics'
+                : category.includes('dev') || category.includes('project') ? 'dev_tools'
+                : category.includes('productivity') ? 'productivity' : 'custom';
+              const matchesCategory = selectedCategory === 'all' || selectedCategory === categoryKey;
+              const query = searchQuery.trim().toLowerCase();
+              const matchesQuery = !query || system.name.toLowerCase().includes(query) || category.includes(query);
+              return system.id !== 'custom' && !nativeKeys.has(system.id) && !nativeKeys.has(normalizedId)
+                && matchesCategory && matchesQuery;
+            }).map((system) => {
+              const key = `superglue:${system.id}`;
+              const isExpanded = expandedIntegration === key;
+              const existing = getExistingStatus(system.id);
+              const fields = system.auth_schema?.length ? system.auth_schema
+                : system.auth_type === 'api_key'
+                  ? [{ key: 'api_key', label: 'API Key', type: 'password', required: true }]
+                  : [];
+              const values = credentialValues[system.id] || {};
+              const verifyResult = verifyResults[system.id];
+              return (
+                <div key={system.id} data-testid={`integration-card-${system.id}`} className="rounded-xl border border-white/[0.06] bg-white/[0.02] overflow-hidden">
+                  <button type="button" onClick={() => setExpandedIntegration(isExpanded ? null : key)} className="w-full flex items-center justify-between px-4 py-3.5 text-left hover:bg-white/[0.02]">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="text-xl">{system.icon || '🔌'}</span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-white">{system.name}</p>
+                        <p className="text-[10px] text-zinc-500">{system.category} · Superglue connection</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {existing && <span className="text-[10px] text-emerald-400">{['active', 'verified'].includes(existing.status) ? 'Verified' : 'Needs attention'}</span>}
+                      {isExpanded ? <ChevronUp className="w-4 h-4 text-zinc-500" /> : <ChevronDown className="w-4 h-4 text-zinc-500" />}
+                    </div>
+                  </button>
+                  {isExpanded && (
+                    <div className="px-4 pb-4 pt-3 border-t border-white/[0.04] space-y-3">
+                      {system.auth_type === 'oauth' && <p className="text-xs text-zinc-400">Secure authorization: PARWA will open {system.name} so you can approve access.</p>}
+                      {system.auth_type === 'database' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {([
+                            ['db_host', 'Database host', 'db.example.com'],
+                            ['db_port', 'Port', system.db_type === 'mysql' ? '3306' : system.db_type === 'mongodb' ? '27017' : '5432'],
+                            ['db_name', 'Database name', 'customer_support'],
+                            ['db_username', 'Read-only username', 'parwa_readonly'],
+                            ['db_password', 'Password', ''],
+                          ] as const).map(([field, label, placeholder]) => (
+                            <div key={field}>
+                              <label className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium block mb-1">{label}</label>
+                              <input type={field === 'db_password' ? 'password' : 'text'} value={values[field] || ''} onChange={(event) => handleFieldChange(system.id, field, event.target.value)} placeholder={placeholder} className="w-full px-3 py-2 rounded-lg bg-white/[0.03] border border-white/[0.08] text-sm text-white" />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {fields.map((field) => (
+                        <div key={field.key}>
+                          <label className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium block mb-1">{field.label} {field.required && <span className="text-red-400">*</span>}</label>
+                          <input type={field.type === 'password' ? 'password' : 'text'} value={values[field.key] || ''} onChange={(event) => handleFieldChange(system.id, field.key, event.target.value)} placeholder={field.placeholder || ''} className="w-full px-3 py-2 rounded-lg bg-white/[0.03] border border-white/[0.08] text-sm text-white" />
+                        </div>
+                      ))}
+                      {verifyResult && <p className={verifyResult.verified ? 'text-xs text-emerald-400' : 'text-xs text-red-400'}>{verifyResult.message}</p>}
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" onClick={() => handleSuperglueCatalogConnect(system)} disabled={Boolean(savingKey === system.id) || Boolean(existing) || Boolean(fields.some((field) => field.required && !values[field.key]?.trim()))} className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-500/20 text-violet-300 text-xs font-medium border border-violet-500/30 disabled:opacity-50">
+                          {savingKey === system.id ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Connecting...</> : <><ShieldCheck className="w-3.5 h-3.5" /> Connect & Verify</>}
+                        </button>
+                        {existing && <button type="button" onClick={() => handleDisconnectIntegration(existing)} disabled={disconnectingId === existing.id} className="px-4 py-2 rounded-lg border border-red-500/20 text-red-300 text-xs disabled:opacity-50">{disconnectingId === existing.id ? 'Disconnecting...' : 'Disconnect'}</button>}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Providers added by the customer through Superglue */}
       {existingIntegrations.filter((item) => {

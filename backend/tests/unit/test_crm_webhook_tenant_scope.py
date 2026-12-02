@@ -171,7 +171,8 @@ def test_analyze_stored_delegates_to_crm_analyzer_service(monkeypatch):
             return expected
 
     monkeypatch.setattr(crm_analyzer_service, "CRMAnalyzerService", StubService)
-    sentinel_db = object()
+    sentinel_db = MagicMock()
+    sentinel_db.query.return_value.filter.return_value.all.return_value = []
     result = asyncio.run(
         integrations.api_get_stored_analysis(
             user=SimpleNamespace(company_id="tenant-a"),
