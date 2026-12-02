@@ -370,6 +370,51 @@ async def test_tool_verification_uses_backend_key_and_namespaced_tool_id(monkeyp
     assert request["headers"]["Authorization"] == "Bearer admin-secret"
 
 
+@pytest.mark.asyncio
+async def test_tool_regeneration_updates_existing_tenant_tool_after_duplicate_id(monkeypatch):
+    from app.core import superglue_tool_generator
+
+    calls = []
+    client = _Client(
+        calls,
+        post_response=_Response(409, {"error": "Tool already exists"}),
+    )
+    monkeypatch.setattr(
+        superglue_tool_generator,
+        "_get_config",
+        lambda: ("https://sg.test/sgapi", "admin-secret"),
+    )
+    monkeypatch.setattr(
+        superglue_tool_generator,
+        "_session_headers",
+        lambda: {"x-session-id": "parwa-test"},
+    )
+    monkeypatch.setattr(
+        superglue_tool_generator.httpx,
+        "AsyncClient",
+        lambda **kwargs: client,
+    )
+    tool = {
+        "id": "tenant_tenant-1__refund-tool",
+        "name": "Refund",
+        "instruction": "Issue a customer refund",
+        "steps": [{
+            "id": "find_payment",
+            "config": {"type": "request", "method": "GET", "url": "https://api.stripe.com/v1/charges"},
+        }],
+        "inputSchema": {"type": "object", "properties": {}},
+    }
+
+    result = await superglue_tool_generator._save_tool_to_superglue(tool)
+
+    assert result["success"] is True
+    assert result["tool_id"] == tool["id"]
+    assert [call[0] for call in calls] == ["POST", "PUT"]
+    assert calls[1][1].endswith("/v1/tools/tenant_tenant-1__refund-tool")
+    assert calls[1][2]["json"]["archived"] is False
+    assert calls[1][2]["json"]["steps"] == tool["steps"]
+
+
 def test_recovery_reconciles_outer_idempotency_record_in_tenant_scope():
     from app.core.superglue_client import _sync_ticket_tool_execution_status
 
