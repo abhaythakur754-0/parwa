@@ -244,6 +244,7 @@ async def list_tools(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
             res = await client.get(
                 f"{url}/v1/tools",
                 headers={"Authorization": f"Bearer {token}", **_session_headers()},
+                params={"page": 1, "limit": 1000},
             )
         if res.status_code == 200:
             payload = res.json()
