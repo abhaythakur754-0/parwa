@@ -48,6 +48,7 @@ def execute_tool_dependencies(monkeypatch):
     monkeypatch.setattr(superglue_client, "_get_config", lambda: ("https://sg.test", "admin-token"))
     monkeypatch.setattr(superglue_client, "_get_tenant_api_key", lambda _tenant: "tenant-token")
     monkeypatch.setattr(superglue_client, "_get_core_url", lambda: "https://sg.test/sgapi/v1/tools")
+    monkeypatch.setattr(superglue_client, "verify_tool_exists", AsyncMock(return_value=True))
     monkeypatch.setattr(superglue_client, "_session_headers", lambda: {})
     monkeypatch.setattr(superglue_client.httpx, "AsyncClient", _HTTPClient)
 
