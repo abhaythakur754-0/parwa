@@ -1,0 +1,149 @@
+name: Service Connectivity Checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - two
+    paths:
+      - ".github/workflows/service-connectivity.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  service-connectivity:
+    if: github.ref == 'refs/heads/two'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out branch two
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Superglue and Builder Agent (read-only)
+        env:
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          SUPERGLUE_SESSION_ID: parwa-service-connectivity-check
+          BUILDER_API_URL: ${{ secrets.BUILDER_API_URL }}
+          BUILDER_API_KEY: ${{ secrets.BUILDER_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+          from urllib.parse import urlsplit
+
+          required = (
+              "SUPERGLUE_API_URL",
+              "SUPERGLUE_AUTH_TOKEN",
+              "BUILDER_API_URL",
+              "BUILDER_API_KEY",
+          )
+          missing = [name for name in required if not os.environ.get(name, "").strip()]
+          if missing:
+              print("FAIL: missing GitHub Actions secrets: " + ", ".join(missing))
+              sys.exit(1)
+
+          def validate_base(name):
+              value = os.environ[name].strip().rstrip("/")
+              parsed = urlsplit(value)
+              if (
+                  parsed.scheme != "https"
+                  or not parsed.hostname
+                  or parsed.username
+                  or parsed.password
+                  or parsed.query
+                  or parsed.fragment
+              ):
+                  raise ValueError(name + " must be a valid HTTPS base URL")
+              return value
+
+          failures = []
+
+          def get_json(label, url, headers, timeout=25):
+              request = urllib.request.Request(
+                  url,
+                  headers={"Accept": "application/json", **headers},
+                  method="GET",
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=timeout) as response:
+                      status = response.status
+                      raw = response.read(1024 * 1024)
+                  if status != 200:
+                      raise RuntimeError("HTTP " + str(status))
+                  try:
+                      return json.loads(raw.decode("utf-8"))
+                  except Exception:
+                      raise RuntimeError("response was not valid JSON")
+              except urllib.error.HTTPError as exc:
+                  raise RuntimeError("HTTP " + str(exc.code))
+              except Exception as exc:
+                  # Do not print request headers or credential values.
+                  raise RuntimeError(type(exc).__name__ + ": " + str(exc)[:180])
+
+          print("Checking Superglue authenticated API access...")
+          try:
+              base = validate_base("SUPERGLUE_API_URL")
+              payload = get_json(
+                  "Superglue",
+                  base + "/v1/tools",
+                  {
+                      "Authorization": "Bearer " + os.environ["SUPERGLUE_AUTH_TOKEN"].strip(),
+                      "x-session-id": os.environ["SUPERGLUE_SESSION_ID"],
+                  },
+              )
+              data = payload.get("data") if isinstance(payload, dict) else None
+              if isinstance(data, dict):
+                  tools = data.get("tools")
+              else:
+                  tools = data
+              if not isinstance(tools, list):
+                  raise RuntimeError(
+                      "HTTP 200 but the tools response did not contain the expected list"
+                  )
+              print("PASS: Superglue authenticated; tools endpoint returned HTTP 200.")
+              print("Superglue tools visible: " + str(len(tools)))
+          except Exception as exc:
+              failures.append("Superglue: " + str(exc))
+              print("FAIL: Superglue — " + str(exc))
+
+          print("Checking Builder Agent health and LLM readiness...")
+          try:
+              base = validate_base("BUILDER_API_URL")
+              payload = get_json(
+                  "Builder Agent",
+                  base + "/api/health",
+                  {"X-API-Key": os.environ["BUILDER_API_KEY"].strip()},
+              )
+              if not isinstance(payload, dict):
+                  raise RuntimeError("health response was not a JSON object")
+              print(
+                  "Builder health status: "
+                  + str(payload.get("status", "not reported"))
+              )
+              print("Builder LLM ready: " + str(payload.get("llm_ready")))
+              if payload.get("llm_ready") is not True:
+                  raise RuntimeError("health endpoint did not report llm_ready=true")
+              print("PASS: Builder Agent authenticated and its LLM is ready.")
+          except Exception as exc:
+              failures.append("Builder Agent: " + str(exc))
+              print("FAIL: Builder Agent — " + str(exc))
+
+          if failures:
+              print("\nConnectivity result: FAIL")
+              for failure in failures:
+                  print("- " + failure)
+              sys.exit(1)
+
+          print("\nConnectivity result: PASS — both services are reachable.")
+          print("No tools were created and no Builder/LLM jobs were started.")
+          PY
