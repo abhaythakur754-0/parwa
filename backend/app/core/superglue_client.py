@@ -327,25 +327,11 @@ async def get_tenant_tool_ids(tenant_id: Optional[str] = None) -> set:
     return ids
 
 
-async def list_systems() -> List[Dict[str, Any]]:
-    """List all connected systems in Superglue."""
-    url, token = _get_config()
-    if not url or not token:
+async def list_systems(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """List only systems that belong to the authenticated PARWA tenant."""
+    if not tenant_id:
         return []
-
-    try:
-        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
-            res = await client.get(
-                f"{url}/v1/systems",
-                headers={"Authorization": f"Bearer {token}", **_session_headers()},
-            )
-        if res.status_code == 200:
-            data = res.json()
-            return data.get("data", [])
-        return []
-    except Exception as exc:
-        logger.warning("superglue_list_systems error: %s", str(exc)[:200])
-        return []
+    return await list_tenant_systems(str(tenant_id))
 
 
 async def execute_tool(
