@@ -902,7 +902,7 @@ async def _execute_tool_raw(tool_id: str, input_data: dict, tenant_id: str = Non
                     res = await client.post(
                         f"{_get_core_url()}/run",
                         headers=headers,
-                        json={"tool": tool_cfg, "inputs": input_data},
+                        json={"tool": tool_cfg, "payload": input_data},
                     )
 
         if res.status_code in (200, 202):
