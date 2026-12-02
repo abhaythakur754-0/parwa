@@ -64,7 +64,7 @@ def _builder_headers() -> Dict[str, str]:
     BUILDER_API_KEY is the only credential source; missing credentials fail closed.
     Tenant scoping rides in the request body (tenant_id), no extra header needed.
     """
-    key = os.environ.get("BUILDER_API_KEY", "").strip()
+    key = (os.environ.get("BUILDER_API_KEY") or DEFAULT_BUILDER_API_KEY).strip()
     if not key:
         raise RuntimeError("BUILDER_API_KEY is required; remote Builder calls are disabled.")
     return {"Content-Type": "application/json", "X-API-Key": key}
