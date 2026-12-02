@@ -101,7 +101,7 @@ def _get_config() -> tuple[str, str]:
     SUPERGLUE_AUTH_TOKEN from the environment overrides the deployment default.
     """
     url = os.environ.get("SUPERGLUE_API_URL", DEFAULT_SUPERGLUE_URL).strip().rstrip("/")
-    token = os.environ.get("SUPERGLUE_AUTH_TOKEN", DEFAULT_SUPERGLUE_AUTH_TOKEN).strip()
+    token = (os.environ.get("SUPERGLUE_AUTH_TOKEN") or DEFAULT_SUPERGLUE_AUTH_TOKEN).strip()
     if not token:
         logger.error("SUPERGLUE_AUTH_TOKEN is empty — Superglue calls are disabled.")
     return url, token
