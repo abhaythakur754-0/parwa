@@ -1,4 +1,6 @@
-"""Superglue tenant credential API isolation tests."""
+"""Superglue OSS systems API and PARWA tenant-isolation tests."""
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,8 +18,12 @@ class _Response:
 
 
 class _Client:
-    def __init__(self, calls):
+    def __init__(self, calls, *, get_responses=None, post_response=None, patch_response=None, delete_response=None):
         self.calls = calls
+        self.get_responses = list(get_responses or [])
+        self.post_response = post_response or _Response(201, {"data": {}})
+        self.patch_response = patch_response or _Response(200, {"data": {}})
+        self.delete_response = delete_response or _Response(204, {})
 
     async def __aenter__(self):
         return self
@@ -27,35 +33,56 @@ class _Client:
 
     async def get(self, url, **kwargs):
         self.calls.append(("GET", url, kwargs))
+        if self.get_responses:
+            return self.get_responses.pop(0)
         return _Response(404, {})
 
     async def post(self, url, **kwargs):
         self.calls.append(("POST", url, kwargs))
-        return _Response(201, {"data": {"id": "connection-1", "systemId": "hubspot"}})
+        return self.post_response
 
     async def patch(self, url, **kwargs):
         self.calls.append(("PATCH", url, kwargs))
-        return _Response(200, {"data": {"id": "connection-1", "systemId": "hubspot"}})
+        return self.patch_response
 
     async def delete(self, url, **kwargs):
         self.calls.append(("DELETE", url, kwargs))
-        return _Response(204, {})
+        return self.delete_response
+
+
+def _configure(monkeypatch, calls, client):
+    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
+    monkeypatch.setattr(
+        superglue_client,
+        "_get_config",
+        lambda: ("https://sg.test/sgapi", "admin-secret"),
+    )
+    monkeypatch.setattr(superglue_client, "_session_headers", lambda: {"x-session-id": "parwa-test"})
+    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", lambda **kwargs: client)
+
+
+def _system_record(system_id="tenant_tenant-1__hubspot"):
+    return {
+        "id": system_id,
+        "name": "HubSpot",
+        "url": "https://api.hubapi.com",
+        "icon": "",
+        "metadata": {"parwa_tenant_id": "tenant-1", "parwa_system_id": "hubspot"},
+        "credentials": {"api_key": "customer-secret"},
+        "environment": "prod",
+    }
 
 
 @pytest.mark.asyncio
-async def test_customer_secrets_are_posted_to_connections_with_tenant_key(monkeypatch):
+async def test_customer_credentials_create_tenant_namespaced_oss_system(monkeypatch):
     calls = []
-    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
-    monkeypatch.setattr(
-        superglue_client, "_get_config",
-        lambda: ("https://sg.test/sgapi", "admin-secret"),
+    record = _system_record()
+    client = _Client(
+        calls,
+        get_responses=[_Response(404, {})],
+        post_response=_Response(201, {"success": True, "data": record}),
     )
-    monkeypatch.setattr(superglue_client, "_session_headers", lambda: {})
-    monkeypatch.setattr(
-        superglue_client.httpx,
-        "AsyncClient",
-        lambda **kwargs: _Client(calls),
-    )
+    _configure(monkeypatch, calls, client)
 
     result = await superglue_client.create_system(
         system_id="hubspot",
@@ -64,86 +91,140 @@ async def test_customer_secrets_are_posted_to_connections_with_tenant_key(monkey
         tenant_id="tenant-1",
         credentials={"api_key": "customer-secret"},
         metadata={"auth_type": "api_key"},
-        customer_api_key="tenant-service-account-key",
         credential_url="https://api.hubapi.com",
     )
 
     assert result["success"] is True
+    assert result["data"]["id"] == "hubspot"
+    assert result["data"]["credentials"] == {}
     get_call, post_call = calls
     assert get_call[0] == "GET"
-    assert get_call[1].endswith("/v1/connections")
-    assert get_call[2]["headers"]["Authorization"] == "Bearer tenant-service-account-key"
+    assert get_call[1].endswith("/v1/systems/tenant_tenant-1__hubspot")
+    assert get_call[2]["params"] == {"env": "prod"}
     assert post_call[0] == "POST"
-    assert post_call[1].endswith("/v1/connections")
-    assert post_call[2]["headers"]["Authorization"] == "Bearer tenant-service-account-key"
-    assert post_call[2]["json"]["systemId"] == "hubspot"
-    assert post_call[2]["json"]["authentication"] == {"type": "api_key"}
+    assert post_call[1].endswith("/v1/systems")
+    assert post_call[2]["headers"]["Authorization"] == "Bearer admin-secret"
+    assert post_call[2]["json"]["id"] == "tenant_tenant-1__hubspot"
+    assert post_call[2]["json"]["environment"] == "prod"
     assert post_call[2]["json"]["credentials"] == {"api_key": "customer-secret"}
-    assert "admin-secret" not in str(post_call)
+    assert post_call[2]["json"]["metadata"]["parwa_tenant_id"] == "tenant-1"
 
 
 @pytest.mark.asyncio
-async def test_oauth_connection_status_uses_tenant_connections_endpoint(monkeypatch):
+async def test_reconnect_patches_existing_tenant_system(monkeypatch):
     calls = []
+    record = _system_record()
+    client = _Client(
+        calls,
+        get_responses=[_Response(200, {"success": True, "data": record})],
+        patch_response=_Response(200, {"success": True, "data": record}),
+    )
+    _configure(monkeypatch, calls, client)
 
-    class OAuthClient(_Client):
-        async def get(self, url, **kwargs):
-            calls.append(("GET", url, kwargs))
-            return _Response(200, {"data": [{
-                "id": "connection-1",
-                "systemId": "hubspot",
-                "credentialKeys": [{"key": "access_token", "hasValue": True}],
-            }]})
+    result = await superglue_client.create_system(
+        system_id="hubspot",
+        name="HubSpot",
+        url="https://api.hubapi.com",
+        tenant_id="tenant-1",
+        credentials={"api_key": "updated-secret"},
+    )
 
-    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
-    monkeypatch.setattr(superglue_client, "_get_config", lambda: ("https://sg.test/sgapi", "admin-secret"))
-    monkeypatch.setattr(superglue_client, "_get_tenant_api_key", lambda tenant_id: "tenant-key")
-    monkeypatch.setattr(superglue_client, "_session_headers", lambda: {})
-    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", lambda **kwargs: OAuthClient(calls))
-
-    result = await superglue_client.check_oauth_credentials("hubspot", "tenant-1")
-
-    assert result == {"success": True, "connected": True}
-    assert calls[0][1].endswith("/v1/connections")
-    assert calls[0][2]["headers"]["Authorization"] == "Bearer tenant-key"
-    assert calls[0][2]["params"] == {"systemId": "hubspot"}
-
-
+    assert result["success"] is True
+    assert [call[0] for call in calls] == ["GET", "PATCH"]
+    assert calls[1][1].endswith("/v1/systems/tenant_tenant-1__hubspot?env=prod")
+    assert calls[1][2]["json"]["credentials"] == {"api_key": "updated-secret"}
 
 
 @pytest.mark.asyncio
-async def test_oauth_exchange_uses_tenant_service_account_and_configured_app(monkeypatch):
+async def test_get_system_never_returns_customer_credentials(monkeypatch):
     calls = []
+    client = _Client(calls, get_responses=[_Response(200, {"success": True, "data": _system_record()})])
+    _configure(monkeypatch, calls, client)
 
-    class OAuthStartClient(_Client):
-        async def get(self, url, **kwargs):
-            calls.append(("GET", url, kwargs))
-            return _Response(200, {"data": [{"id": "oauth-app-1", "systemId": "hubspot"}]})
+    result = await superglue_client.get_system("hubspot", tenant_id="tenant-1")
 
-        async def post(self, url, **kwargs):
-            calls.append(("POST", url, kwargs))
-            return _Response(201, {"data": {"authorizationUrl": "https://provider.example/authorize"}})
-
-    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
-    monkeypatch.setattr(superglue_client, "_get_config", lambda: ("https://sg.test/sgapi", "admin-secret"))
-    monkeypatch.setattr(superglue_client, "_get_tenant_api_key", lambda tenant_id: "tenant-key")
-    monkeypatch.setattr(superglue_client, "_session_headers", lambda: {})
-    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", lambda **kwargs: OAuthStartClient(calls))
-
-    result = await superglue_client.start_oauth_exchange("hubspot", "tenant-1")
-
-    assert result == {"success": True, "authorization_url": "https://provider.example/authorize"}
-    assert calls[0][0] == "GET"
-    assert calls[0][1].endswith("/v1/oauth-apps")
-    assert calls[0][2]["headers"]["Authorization"] == "Bearer tenant-key"
-    assert calls[1][0] == "POST"
-    assert calls[1][1].endswith("/v1/oauth/exchanges")
-    assert calls[1][2]["headers"]["Authorization"] == "Bearer tenant-key"
-    assert calls[1][2]["json"] == {"systemId": "hubspot", "oauthAppId": "oauth-app-1"}
+    assert result["success"] is True
+    assert result["data"]["id"] == "hubspot"
+    assert result["data"]["credentials"] == {}
+    assert "customer-secret" not in str(result)
+    assert calls[0][1].endswith("/v1/systems/tenant_tenant-1__hubspot")
 
 
 @pytest.mark.asyncio
-async def test_async_run_poll_uses_admin_only_for_server_returned_run_id(monkeypatch):
+async def test_list_systems_only_returns_this_tenants_safe_records(monkeypatch):
+    calls = []
+    records = [
+        _system_record(),
+        {
+            **_system_record("tenant_tenant-2__hubspot"),
+            "metadata": {"parwa_tenant_id": "tenant-2"},
+        },
+    ]
+    client = _Client(calls, get_responses=[_Response(200, {"success": True, "data": records})])
+    _configure(monkeypatch, calls, client)
+
+    result = await superglue_client.list_tenant_systems("tenant-1")
+
+    assert len(result) == 1
+    assert result[0]["id"] == "hubspot"
+    assert result[0]["credentials"] == {}
+    assert calls[0][1].endswith("/v1/systems")
+
+
+@pytest.mark.asyncio
+async def test_delete_only_targets_current_tenant_system(monkeypatch):
+    calls = []
+    client = _Client(calls, delete_response=_Response(204, {}))
+    _configure(monkeypatch, calls, client)
+
+    result = await superglue_client.delete_system("hubspot", tenant_id="tenant-1")
+
+    assert result["success"] is True
+    assert calls[0][0] == "DELETE"
+    assert calls[0][1].endswith("/v1/systems/tenant_tenant-1__hubspot?env=prod")
+    assert calls[0][2]["headers"]["Authorization"] == "Bearer admin-secret"
+
+
+@pytest.mark.asyncio
+async def test_oss_oauth_exchange_fails_closed_and_status_does_not_leak_tokens(monkeypatch):
+    calls = []
+    client = _Client(calls, get_responses=[_Response(200, {"success": True, "data": _system_record()})])
+    _configure(monkeypatch, calls, client)
+
+    start = await superglue_client.start_oauth_exchange("hubspot", "tenant-1")
+    status = await superglue_client.check_oauth_credentials("hubspot", "tenant-1")
+
+    assert start["success"] is False
+    assert start["unsupported"] is True
+    assert "OSS API version" in start["error"]
+    assert status["success"] is True
+    assert status["connected"] is True
+    assert "customer-secret" not in str(status)
+
+
+def test_tool_generator_maps_connected_systems_to_tenant_namespace():
+    from app.core.superglue_tool_generator import (
+        _format_integrations,
+        _namespace_tenant_integrations,
+    )
+
+    source = {
+        "hubspot": {"system_id": "hubspot", "status": "verified"},
+        "database:postgres": {"system_id": "postgres", "status": "verified"},
+    }
+    scoped = _namespace_tenant_integrations(source, "tenant-123")
+    assert scoped["hubspot"]["system_id"] == "tenant_tenant-123__hubspot"
+    assert scoped["database:postgres"]["system_id"] == "tenant_tenant-123__postgres"
+    systems = _format_integrations(source, tenant_id="tenant-123")
+    assert {item["id"] for item in systems} == {
+        "tenant_tenant-123__hubspot",
+        "tenant_tenant-123__postgres",
+    }
+    assert all(item["credentials"] == {} for item in systems)
+
+
+@pytest.mark.asyncio
+async def test_async_run_poll_uses_backend_api_key_for_server_run_id(monkeypatch):
     calls = []
 
     class PollClient(_Client):
@@ -155,13 +236,11 @@ async def test_async_run_poll_uses_admin_only_for_server_returned_run_id(monkeyp
                 "stepResults": [],
             })
 
-    monkeypatch.setattr(superglue_client, "_get_config", lambda: ("https://sg.test/sgapi", "admin-secret"))
-    monkeypatch.setattr(superglue_client, "_get_tenant_api_key", lambda tenant_id: "tenant-key")
-    monkeypatch.setattr(superglue_client, "_session_headers", lambda: {})
-    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", lambda **kwargs: PollClient(calls))
-
+    _configure(monkeypatch, calls, PollClient(calls))
     result = await superglue_client._poll_run_status(
-        "run-created-by-this-request", tool_id="tenant-tool", tenant_id="tenant-1",
+        "run-created-by-this-request",
+        tool_id="tenant_tenant-1__refund-tool",
+        tenant_id="tenant-1",
     )
 
     assert result["success"] is True
@@ -169,20 +248,8 @@ async def test_async_run_poll_uses_admin_only_for_server_returned_run_id(monkeyp
     assert calls[0][2]["headers"]["Authorization"] == "Bearer admin-secret"
 
 
-
-def test_tool_generator_uses_canonical_system_ids_without_credentials():
-    from app.core.superglue_tool_generator import _format_integrations
-
-    systems = _format_integrations({
-        "hubspot": {"system_id": "hubspot", "status": "verified"},
-        "database:postgres": {"system_id": "postgres", "status": "verified"},
-    })
-    assert {item["id"] for item in systems} == {"hubspot", "postgres"}
-    assert all(item["credentials"] == {} for item in systems)
-
-
 @pytest.mark.asyncio
-async def test_tool_verification_uses_tenant_key_and_namespaced_tool_id(monkeypatch):
+async def test_tool_verification_uses_backend_key_and_namespaced_tool_id(monkeypatch):
     calls = []
 
     class _GetClient(_Client):
@@ -190,29 +257,25 @@ async def test_tool_verification_uses_tenant_key_and_namespaced_tool_id(monkeypa
             calls.append((url, kwargs))
             return _Response(200, {"archived": False})
 
-    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
-    monkeypatch.setattr(superglue_client, "_get_config", lambda: ("https://sg.test/sgapi", "admin-secret"))
-    monkeypatch.setattr(superglue_client, "_get_tenant_api_key", lambda tenant_id: "tenant-key")
-    monkeypatch.setattr(superglue_client, "_session_headers", lambda: {})
-    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", lambda **kwargs: _GetClient([]))
-
+    client = _GetClient([])
+    _configure(monkeypatch, calls, client)
     verified = await superglue_client.verify_tool_exists("refund-tool", tenant_id="tenant-123")
 
     assert verified is True
     url, request = calls[0]
     assert url.endswith("/v1/tools/tenant_tenant-123__refund-tool")
-    assert request["headers"]["Authorization"] == "Bearer tenant-key"
-
+    assert request["headers"]["Authorization"] == "Bearer admin-secret"
 
 
 def test_recovery_reconciles_outer_idempotency_record_in_tenant_scope():
-    from types import SimpleNamespace
     from app.core.superglue_client import _sync_ticket_tool_execution_status
 
     class _DB:
         bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
         def __init__(self):
             self.calls = []
+
         def execute(self, statement, params=None):
             self.calls.append((str(statement), params))
 
@@ -237,7 +300,6 @@ def test_recovery_reconciles_outer_idempotency_record_in_tenant_scope():
     }
 
 
-
 def test_recovery_only_replays_read_only_calls_automatically():
     from app.core.superglue_client import _can_safely_recover_tool_call
 
@@ -245,7 +307,6 @@ def test_recovery_only_replays_read_only_calls_automatically():
     assert _can_safely_recover_tool_call("sensitive_pii") is True
     for safety_level in ("write", "financial", "destructive", "unknown", None):
         assert _can_safely_recover_tool_call(safety_level) is False
-
 
 
 def test_mcp_connection_stays_pending_until_provider_verification():
