@@ -1340,20 +1340,155 @@ async def analyze_db_schema(
     db_type: str,
     connection_config: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Fail closed: archived OSS REST API has no generic DB-schema endpoint."""
+    """Discover PostgreSQL structure using a read-only inline Superglue tool.
+
+    The OSS API has no hosted /v1/discover/db-schema route, but its tool runner
+    supports PostgreSQL request steps. The saved tenant System provides the
+    connection URL and credentials; this query reads information_schema only.
+    """
     if not is_configured():
         return {"success": False, "schema": None, "error": "Superglue not configured"}
     if not tenant_id:
         return {"success": False, "schema": None, "error": "Tenant context is required"}
-    return {
-        "success": False,
-        "schema": None,
-        "error": (
-            "Automatic database schema discovery is not exposed by this Superglue OSS REST API. "
-            "The database connection is stored, but PARWA needs a tenant-scoped read-only schema tool "
-            "before marking it verified."
-        ),
+    normalized_type = (db_type or "").lower()
+    if normalized_type not in {"postgres", "postgresql"}:
+        return {
+            "success": False,
+            "schema": None,
+            "error": (
+                f"Automatic schema discovery for {db_type or 'this database'} is not yet supported "
+                "by the connected Superglue OSS execution runtime. The connection remains unverified."
+            ),
+        }
+
+    system_id = namespaced_system_id(db_connection_id, tenant_id)
+    system_result = await _fetch_system_record(db_connection_id, tenant_id)
+    if not system_result.get("success"):
+        return {
+            "success": False,
+            "schema": None,
+            "error": system_result.get("error", "Tenant database system was not found in Superglue"),
+        }
+    system_url = str(system_result["record"].get("url") or "")
+    if not system_url.startswith(("postgres://", "postgresql://")):
+        return {
+            "success": False,
+            "schema": None,
+            "error": "The stored tenant system is not a supported PostgreSQL connection URL",
+        }
+
+    query = (
+        "SELECT table_schema, table_name, column_name, data_type, ordinal_position "
+        "FROM information_schema.columns "
+        "WHERE table_schema NOT IN ('pg_catalog', 'information_schema') "
+        "ORDER BY table_schema, table_name, ordinal_position LIMIT 1000"
+    )
+    probe_id = f"parwa-schema-probe-{uuid.uuid4().hex}"
+    tool = {
+        "id": probe_id,
+        "name": "PARWA PostgreSQL schema metadata probe",
+        "instruction": "Read PostgreSQL table and column metadata only. Never read customer rows.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+        "steps": [{
+            "id": "read_schema",
+            "instruction": "Read only information_schema.columns metadata.",
+            "config": {
+                "type": "request",
+                "method": "POST",
+                "url": system_url,
+                "systemId": system_id,
+                "body": json.dumps({"query": query}),
+            },
+        }],
     }
+
+    url, _ = _get_config()
+    try:
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            response = await client.post(
+                f"{url}/v1/tools/run",
+                headers=_system_headers(),
+                json={"tool": tool, "payload": {}, "options": {"timeout": 60}},
+            )
+        if response.status_code != 200:
+            return {
+                "success": False,
+                "schema": None,
+                "error": f"Superglue PostgreSQL metadata query failed (HTTP {response.status_code})",
+            }
+
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("status") not in {"success", "completed"}:
+            return {
+                "success": False,
+                "schema": None,
+                "error": str(payload.get("error") or "Superglue PostgreSQL metadata query did not succeed")[:300],
+            }
+
+        rows = None
+        step_results = payload.get("stepResults")
+        if isinstance(step_results, list):
+            step = next(
+                (item for item in step_results if isinstance(item, dict) and item.get("stepId") == "read_schema"),
+                None,
+            )
+            if step and step.get("success") is True:
+                rows = step.get("data")
+        if rows is None:
+            data = payload.get("data")
+            if isinstance(data, list):
+                rows = data
+            elif isinstance(data, dict):
+                rows = data.get("read_schema") or data.get("rows")
+        if not isinstance(rows, list) or not rows:
+            return {
+                "success": False,
+                "schema": None,
+                "error": "PostgreSQL returned no table/column metadata; the database remains unverified",
+            }
+
+        grouped: Dict[tuple, Dict[str, Any]] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            schema_name = str(row.get("table_schema") or "")
+            table_name = str(row.get("table_name") or "")
+            column_name = str(row.get("column_name") or "")
+            if not schema_name or not table_name or not column_name:
+                continue
+            key = (schema_name, table_name)
+            table = grouped.setdefault(key, {
+                "schema": schema_name,
+                "name": table_name,
+                "columns": [],
+            })
+            table["columns"].append({
+                "name": column_name,
+                "type": str(row.get("data_type") or "unknown"),
+            })
+
+        tables = list(grouped.values())
+        if not tables:
+            return {
+                "success": False,
+                "schema": None,
+                "error": "PostgreSQL metadata response contained no usable table definitions",
+            }
+        schema = {
+            "source": "superglue",
+            "database_type": "postgresql",
+            "tables": tables,
+            "summary": f"Discovered {len(tables)} PostgreSQL tables using read-only information_schema metadata.",
+            "analyzed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        return {"success": True, "schema": schema}
+    except Exception as exc:
+        logger.warning("superglue_analyze_db_schema_error: %s", str(exc)[:200])
+        return {
+            "success": False,
+            "schema": None,
+            "error": "Could not execute the read-only PostgreSQL schema probe",
+        }
 
 
 def _fallback_schema(db_type: str) -> Dict[str, Any]:
