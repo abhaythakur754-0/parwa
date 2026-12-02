@@ -61,7 +61,7 @@ class RemoteBuilderError(RuntimeError):
 def _builder_headers() -> Dict[str, str]:
     """Headers for Builder service requests.
 
-    BUILDER_API_KEY is the only credential source; missing credentials fail closed.
+    BUILDER_API_KEY from the environment overrides the configured runtime default.
     Tenant scoping rides in the request body (tenant_id), no extra header needed.
     """
     key = (os.environ.get("BUILDER_API_KEY") or DEFAULT_BUILDER_API_KEY).strip()
