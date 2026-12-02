@@ -69,11 +69,11 @@ def _session_headers() -> dict:
 
     The gateway in front of the current Superglue sandbox (Alibaba Cloud
     Function Compute) rejects any request without an `x-session-id`
-    header (HTTP 400, session affinity). The value itself is arbitrary —
-    any non-empty constant works. Set SUPERGLUE_SESSION_ID in the env.
+    header (HTTP 400, session affinity). The value is routing metadata, not
+    a credential. Deployments can override the default through the env.
     """
-    session_id = os.environ.get("SUPERGLUE_SESSION_ID", "").strip()
-    return {"x-session-id": session_id} if session_id else {}
+    session_id = os.environ.get("SUPERGLUE_SESSION_ID", "").strip() or "parwa-runtime"
+    return {"x-session-id": session_id}
 
 
 def _get_tenant_api_key(tenant_id: Optional[str]) -> str:
