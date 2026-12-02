@@ -762,7 +762,7 @@ async def _trial_run_tool(tool_id: str, inputs: Optional[Dict[str, Any]]) -> Dic
     if res.status_code not in (200, 202):
         return {"success": False, "error": f"trial run HTTP {res.status_code}: {res.text[:200]}"}
     r = res.json()
-    if r.get("status") != "success":
+    if str(r.get("status", "")).lower() != "success":
         errs = [
             sr.get("error") for sr in (r.get("stepResults") or [])
             if isinstance(sr, dict) and not sr.get("success")
