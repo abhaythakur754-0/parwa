@@ -98,15 +98,12 @@ def _get_tenant_api_key(tenant_id: Optional[str]) -> str:
 def _get_config() -> tuple[str, str]:
     """Get Superglue URL + token.
 
-    SUPERGLUE_AUTH_TOKEN is the only credential source. If it is absent,
-    calls are disabled rather than falling back to a source-code secret.
+    SUPERGLUE_AUTH_TOKEN from the environment overrides the deployment default.
     """
     url = os.environ.get("SUPERGLUE_API_URL", DEFAULT_SUPERGLUE_URL).strip().rstrip("/")
-    token = os.environ.get("SUPERGLUE_AUTH_TOKEN", "").strip()
+    token = os.environ.get("SUPERGLUE_AUTH_TOKEN", DEFAULT_SUPERGLUE_AUTH_TOKEN).strip()
     if not token:
-        logger.error(
-            "SUPERGLUE_AUTH_TOKEN is not set — Superglue calls are DISABLED (fail-closed)."
-        )
+        logger.error("SUPERGLUE_AUTH_TOKEN is empty — Superglue calls are disabled.")
     return url, token
 
 
