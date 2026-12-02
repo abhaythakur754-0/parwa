@@ -48,6 +48,7 @@ from app.core.superglue_client import (
     _get_llm_url,
     _session_headers,
     is_configured,
+    namespaced_system_id,
     namespaced_tool_id,
 )
 
@@ -127,6 +128,7 @@ async def generate_tool_for_agent(
             "tool_definition": None,
         }
 
+    tenant_integrations = _namespace_tenant_integrations(tenant_integrations, tenant_id)
     instruction = _build_tool_instruction(
         agent_name, agent_instructions, agent_capabilities, sample_ticket, tenant_integrations
     )
@@ -976,6 +978,22 @@ async def _generate_tool_via_superglue_llm(
     return result
 
 
+def _namespace_tenant_integrations(
+    integrations: Optional[Dict[str, Any]],
+    tenant_id: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """Map each provider to the OSS System record owned by this tenant."""
+    if not integrations or not tenant_id:
+        return integrations
+    scoped: Dict[str, Any] = {}
+    for integration_id, details in integrations.items():
+        item = dict(details) if isinstance(details, dict) else {}
+        system_id = str(item.get("system_id") or integration_id)
+        item["system_id"] = namespaced_system_id(system_id, tenant_id)
+        scoped[integration_id] = item
+    return scoped
+
+
 def _build_tool_instruction(
     agent_name: str,
     agent_instructions: str,
@@ -1046,23 +1064,23 @@ def _build_tool_instruction(
     return " ".join(parts)
 
 
-def _format_integrations(integrations: Dict[str, Any]) -> list:
-    """Format tenant integrations for Superglue's Agent API.
-
-    Superglue's Agent needs to know which systems are available so it can
-    pick the right API endpoints when designing the tool.
-    """
+def _format_integrations(
+    integrations: Dict[str, Any],
+    tenant_id: Optional[str] = None,
+) -> list:
+    """Format connected systems without leaking provider credential values."""
     systems = []
     for integ_type, details in integrations.items():
         details = details if isinstance(details, dict) else {}
         system_id = details.get("system_id") or integ_type
+        if tenant_id:
+            system_id = namespaced_system_id(str(system_id), tenant_id)
         systems.append({
             "id": system_id,
             "type": system_id,
             "credentials": {},
         })
     return systems
-
 
 async def check_tool_status(tool_id: str) -> Dict[str, Any]:
     """Check if a previously-generated tool exists and is active.
