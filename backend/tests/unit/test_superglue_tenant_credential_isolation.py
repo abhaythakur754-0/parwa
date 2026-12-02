@@ -45,6 +45,10 @@ class _Client:
         self.calls.append(("PATCH", url, kwargs))
         return self.patch_response
 
+    async def put(self, url, **kwargs):
+        self.calls.append(("PUT", url, kwargs))
+        return _Response(200, {"id": url.rsplit("/", 1)[-1]})
+
     async def delete(self, url, **kwargs):
         self.calls.append(("DELETE", url, kwargs))
         return self.delete_response
@@ -265,6 +269,61 @@ def test_tool_generator_maps_connected_systems_to_tenant_namespace():
         "tenant_tenant-123__postgres",
     }
     assert all(item["credentials"] == {} for item in systems)
+
+
+@pytest.mark.asyncio
+async def test_legacy_tool_system_reference_migrates_only_when_tenant_system_exists(monkeypatch):
+    calls = []
+    tool_id = "tenant_tenant-1__legacy-refund"
+    tool = {
+        "id": tool_id,
+        "archived": False,
+        "steps": [{
+            "id": "find_payment",
+            "config": {"type": "request", "systemId": "stripe", "url": "https://api.stripe.com/v1/charges"},
+        }],
+    }
+    client = _Client(calls, get_responses=[_Response(200, tool)])
+    _configure(monkeypatch, calls, client)
+
+    async def tenant_system_exists(system_id, tenant_id):
+        assert system_id == "stripe"
+        assert tenant_id == "tenant-1"
+        return {"success": True, "record": {"id": "tenant_tenant-1__stripe"}}
+
+    monkeypatch.setattr(superglue_client, "_fetch_system_record", tenant_system_exists)
+
+    verified = await superglue_client.verify_tool_exists("legacy-refund", tenant_id="tenant-1")
+
+    assert verified is True
+    assert [call[0] for call in calls] == ["GET", "PUT"]
+    assert calls[1][1].endswith("/v1/tools/" + tool_id)
+    assert calls[1][2]["json"]["steps"][0]["config"]["systemId"] == "tenant_tenant-1__stripe"
+
+
+@pytest.mark.asyncio
+async def test_legacy_tool_reference_is_rejected_when_tenant_system_is_missing(monkeypatch):
+    calls = []
+    tool_id = "tenant_tenant-1__legacy-refund"
+    tool = {
+        "id": tool_id,
+        "archived": False,
+        "steps": [{
+            "id": "find_payment",
+            "config": {"type": "request", "systemId": "stripe"},
+        }],
+    }
+    _configure(monkeypatch, calls, _Client(calls, get_responses=[_Response(200, tool)]))
+
+    async def no_tenant_system(system_id, tenant_id):
+        return {"success": False, "error": "System not found"}
+
+    monkeypatch.setattr(superglue_client, "_fetch_system_record", no_tenant_system)
+
+    verified = await superglue_client.verify_tool_exists("legacy-refund", tenant_id="tenant-1")
+
+    assert verified is False
+    assert [call[0] for call in calls] == ["GET"]
 
 
 @pytest.mark.asyncio
