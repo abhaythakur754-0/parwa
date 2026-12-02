@@ -24,8 +24,8 @@ def test_backend_client_uses_runtime_default_without_environment_credentials(mon
     client = importlib.reload(superglue_client)
     url, token = client._get_config()
     assert url == client.DEFAULT_SUPERGLUE_URL
-    assert token == client.DEFAULT_SUPERGLUE_AUTH_TOKEN
-    assert client.is_configured() is True
+    assert token == ""
+    assert client.is_configured() is False
     assert client._get_llm_key() == ""
 
 
@@ -60,13 +60,14 @@ def test_self_extension_llm_key_has_no_source_fallback(monkeypatch):
     assert loop.LLM_KEY == ""
 
 
-def test_remote_builder_uses_runtime_default_and_environment_override(monkeypatch):
+def test_remote_builder_requires_runtime_key_and_accepts_environment_override(monkeypatch):
     monkeypatch.delenv("BUILDER_API_KEY", raising=False)
 
     from app.core import remote_builder_client
 
     builder = importlib.reload(remote_builder_client)
-    assert builder._builder_headers()["X-API-Key"] == builder.DEFAULT_BUILDER_API_KEY
+    with pytest.raises(RuntimeError, match="BUILDER_API_KEY is required"):
+        builder._builder_headers()
 
     monkeypatch.setenv("BUILDER_API_KEY", "test-builder-key")
     assert builder._builder_headers()["X-API-Key"] == "test-builder-key"
