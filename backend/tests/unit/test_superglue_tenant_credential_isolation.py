@@ -358,7 +358,7 @@ async def test_tool_verification_uses_backend_key_and_namespaced_tool_id(monkeyp
     class _GetClient(_Client):
         async def get(self, url, **kwargs):
             calls.append((url, kwargs))
-            return _Response(200, {"archived": False})
+            return _Response(200, {"id": "tenant_tenant-123__refund-tool", "archived": False})
 
     client = _GetClient([])
     _configure(monkeypatch, calls, client)
