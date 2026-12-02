@@ -459,12 +459,12 @@ async def execute_tool(
                     res = await client.post(
                         f"{_get_core_url()}/run",
                         headers=headers,
-                        json={"tool": tool_cfg, "inputs": input_data},
+                        json={"tool": tool_cfg, "payload": input_data},
                     )
 
         if res.status_code in (200, 202):
             result = res.json()
-            status = result.get("status", "unknown")
+            status = str(result.get("status", "unknown")).lower()
             run_id = result.get("runId", "")
             step_results = result.get("stepResults", []) or []
 
@@ -907,7 +907,7 @@ async def _execute_tool_raw(tool_id: str, input_data: dict, tenant_id: str = Non
 
         if res.status_code in (200, 202):
             result = res.json()
-            if result.get("status") == "success":
+            if str(result.get("status", "")).lower() == "success":
                 return {
                     "success": True,
                     "data": result.get("data"),
@@ -960,7 +960,7 @@ async def _poll_run_status(run_id: str, tool_id: str = "", tenant_id: Optional[s
                 continue
 
             result = res.json()
-            status = result.get("status", "unknown")
+            status = str(result.get("status", "unknown")).lower()
             step_results = result.get("stepResults", []) or []
 
             if status == "success":
@@ -1444,7 +1444,7 @@ async def analyze_db_schema(
             }
 
         payload = response.json()
-        if not isinstance(payload, dict) or payload.get("status") not in {"success", "completed"}:
+        if not isinstance(payload, dict) or str(payload.get("status", "")).lower() not in {"success", "completed"}:
             return {
                 "success": False,
                 "schema": None,
