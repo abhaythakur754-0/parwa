@@ -58,3 +58,25 @@ test('OSS Superglue rejects hosted OAuth and does not create a false connected i
       apiStatuses.set(response.request().method() + ' ' + pathname, response.status());
     }
   });
+
+  await page.goto('/dashboard/integrations');
+  const gmailCard = page.getByTestId('integration-card-gmail');
+  await expect(gmailCard).toBeVisible();
+  await gmailCard.getByRole('button').first().click();
+  await expect(gmailCard.getByText('Secure authorization')).toBeVisible();
+  const connectButton = gmailCard.getByRole('button', { name: 'Connect with Gmail' });
+  await expect(connectButton).toBeEnabled();
+
+  const popupPromise = page.waitForEvent('popup');
+  await connectButton.click();
+  const popup = await popupPromise;
+
+  await expect.poll(() => apiStatuses.get('POST /api/superglue/systems'), {
+    message: 'PARWA must reject unsupported hosted OAuth before creating a connection',
+    timeout: 30000,
+  }).toBe(501);
+  await expect(page.getByText(/Managed OAuth is not available in this Superglue OSS API version/i)).toBeVisible();
+  await expect.poll(() => popup.isClosed()).toBe(true);
+  await expect(page.getByText(/Gmail connected and verified/i)).toHaveCount(0);
+  await expect(gmailCard.getByRole('button', { name: 'Disconnect' })).toHaveCount(0);
+});
