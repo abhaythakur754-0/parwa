@@ -79,7 +79,7 @@ def get_builder_url() -> str:
     url = (
         os.environ.get("BUILDER_SERVICE_URL")
         or os.environ.get("BUILDER_API_URL")
-        or ""
+        or DEFAULT_BUILDER_URL
     ).strip()
     if not url:
         raise RuntimeError(
