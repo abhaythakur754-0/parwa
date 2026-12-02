@@ -147,6 +147,51 @@ jobs:
                   raise RuntimeError("Superglue did not confirm the temporary system update")
               print("PASS: Superglue updated the temporary system record.")
 
+              # Prove that the OSS runtime can resolve a stored system and
+              # execute a read-only HTTP tool step through that system.
+              execution_tool = {
+                  "id": "parwa-ci-inline-" + uuid.uuid4().hex,
+                  "name": "PARWA CI read-only runtime probe",
+                  "instruction": "Read public Superglue repository metadata.",
+                  "inputSchema": {"type": "object", "properties": {}, "required": []},
+                  "steps": [{
+                      "id": "read_repository",
+                      "instruction": "Read the public GitHub repository metadata.",
+                      "config": {
+                          "type": "request",
+                          "method": "GET",
+                          "url": "https://api.github.com/repos/superglue-ai/superglue",
+                          "headers": {"Accept": "application/vnd.github+json"},
+                          "systemId": probe_id,
+                      },
+                  }],
+              }
+              _, run_result = request_json(
+                  "POST",
+                  superglue_base + "/v1/tools/run",
+                  headers,
+                  {"tool": execution_tool, "payload": {}},
+                  timeout=90,
+              )
+              if not isinstance(run_result, dict) or run_result.get("status") != "success":
+                  raise RuntimeError(
+                      "Superglue inline tool execution did not succeed: "
+                      + str(run_result.get("error", "no success status"))[:180]
+                  )
+              step_results = run_result.get("stepResults") or []
+              read_step = next(
+                  (step for step in step_results if isinstance(step, dict) and step.get("stepId") == "read_repository"),
+                  None,
+              )
+              if not read_step or read_step.get("success") is not True:
+                  raise RuntimeError("Superglue could not execute the read-only system-bound tool step")
+              result_data = read_step.get("data")
+              if isinstance(result_data, dict) and isinstance(result_data.get("data"), dict):
+                  result_data = result_data["data"]
+              if not isinstance(result_data, dict) or result_data.get("full_name") != "superglue-ai/superglue":
+                  raise RuntimeError("Superglue tool execution returned unexpected repository metadata")
+              print("PASS: Superglue resolved the temporary system and executed a read-only tool.")
+
               _, deleted = request_json(
                   "DELETE", superglue_base + "/v1/systems/" + encoded_id + "?env=prod", headers
               )
