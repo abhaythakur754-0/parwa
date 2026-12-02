@@ -622,3 +622,11 @@ jobs:
             BUILD_INFO.txt
           if-no-files-found: error
           retention-days: 30
+
+
+  # Manually invoked live checks can run on branch two without changing main.
+  service-connectivity-manual:
+    name: Live Superglue and Builder connectivity (two)
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/two'
+    uses: ./.github/workflows/service-connectivity.yml
+    secrets: inherit
