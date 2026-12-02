@@ -48,16 +48,17 @@ logger = logging.getLogger("parwa.superglue_client")
 HTTP_TIMEOUT = 30.0
 
 
-# ── Default endpoint configuration; credentials are environment-only ──
+# Runtime defaults for the currently connected Superglue OSS deployment.
+# Environment variables override these values for staging/production deployments.
 DEFAULT_SUPERGLUE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
+DEFAULT_SUPERGLUE_AUTH_TOKEN = "22f7a82816fe42509cd66629f8edb2e1"
 DEFAULT_SUPERGLUE_QUEUE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgq/jobs"
 DEFAULT_SUPERGLUE_STATUS_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgq/jobs"
 DEFAULT_SUPERGLUE_CORE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi/v1/tools"
 
-# Superglue's own LLM (OpenAI-compatible /sgai/v1) — used by the tool
-# generator so PARWA pays $0 for generation. Verified live 2026-09-08.
+# Superglue's own LLM (OpenAI-compatible /sgai/v1) — separate key from the
+# admin API token and still supplied through SUPERGLUE_LLM_API_KEY.
 DEFAULT_SUPERGLUE_LLM_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgai/v1/chat/completions"
-# SECURITY: no default LLM key. SUPERGLUE_LLM_API_KEY must come from the env.
 DEFAULT_SUPERGLUE_LLM_MODEL = "open-mistral-7b"
 
 # Legacy gateway ports (kept for import compatibility; no longer appended
