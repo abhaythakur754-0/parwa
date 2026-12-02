@@ -49,15 +49,11 @@ async def test_postgres_schema_probe_uses_tenant_system_and_read_only_metadata_q
             "url": f"postgresql://<<{system_id}_username>>:<<{system_id}_password>>@db.test:5432/app",
             "credentials": {"username": "db-user", "password": "db-secret"},
         }}),
-        _Response(200, {"status": "SUCCESS", "stepResults": [{
-            "stepId": "read_schema",
-            "success": True,
-            "data": [
-                {"table_schema": "public", "table_name": "customers", "column_name": "id", "data_type": "uuid"},
-                {"table_schema": "public", "table_name": "customers", "column_name": "email", "data_type": "text"},
-                {"table_schema": "public", "table_name": "orders", "column_name": "id", "data_type": "uuid"},
-            ],
-        }]}),
+        _Response(200, {"status": "success", "data": [
+            {"table_schema": "public", "table_name": "customers", "column_name": "id", "data_type": "uuid"},
+            {"table_schema": "public", "table_name": "customers", "column_name": "email", "data_type": "text"},
+            {"table_schema": "public", "table_name": "orders", "column_name": "id", "data_type": "uuid"},
+        ], "stepResults": [{"stepId": "read_schema", "success": True}]}),
         captured,
     )
     monkeypatch.setattr(superglue_client.httpx, "AsyncClient", lambda **kwargs: client)
