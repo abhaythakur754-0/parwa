@@ -294,10 +294,54 @@ async def verify_tool_exists(tool_id: str, tenant_id: Optional[str] = None) -> b
             )
         if res.status_code == 200:
             tool = res.json()
-            archived = tool.get("archived", False)
-            if archived:
+            if isinstance(tool, dict) and isinstance(tool.get("data"), dict):
+                tool = tool["data"]
+            if not isinstance(tool, dict) or tool.get("id") != actual_tool_id:
+                return False
+            if tool.get("archived", False):
                 logger.warning("verify_tool_exists: tool %s is archived", actual_tool_id[:50])
                 return False
+
+            # Migrate tools created before the OSS switch. The old Enterprise
+            # flow stored raw provider system IDs because each service account
+            # supplied isolation. Rewrite only after confirming that this
+            # tenant has the equivalent namespaced OSS System record.
+            steps = tool.get("steps") or []
+            changed = False
+            for step in steps:
+                config = step.get("config") if isinstance(step, dict) else None
+                if not isinstance(config, dict) or not config.get("systemId"):
+                    continue
+                old_system_id = str(config["systemId"])
+                try:
+                    scoped_system_id = namespaced_system_id(old_system_id, tenant_id)
+                except ValueError:
+                    return False
+                if scoped_system_id == old_system_id:
+                    continue
+                system_result = await _fetch_system_record(old_system_id, tenant_id)
+                if not system_result.get("success"):
+                    logger.warning(
+                        "verify_tool_exists: tenant system missing during tool migration tenant=%s tool=%s system=%s",
+                        str(tenant_id)[:16], actual_tool_id[:48], old_system_id[:48],
+                    )
+                    return False
+                config["systemId"] = scoped_system_id
+                changed = True
+
+            if changed:
+                async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+                    update = await client.put(
+                        f"{url}/v1/tools/{quote(actual_tool_id, safe='')}",
+                        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", **_session_headers()},
+                        json={"steps": steps},
+                    )
+                if update.status_code != 200:
+                    logger.warning(
+                        "verify_tool_exists: could not migrate legacy tool %s (HTTP %s)",
+                        actual_tool_id[:50], update.status_code,
+                    )
+                    return False
             return True
         # 404 or other → tool doesn't exist
         return False
