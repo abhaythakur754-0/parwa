@@ -212,9 +212,9 @@ async def test_delete_only_targets_current_tenant_system(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_oss_oauth_exchange_fails_closed_and_status_does_not_leak_tokens(monkeypatch):
+async def test_oss_oauth_exchange_and_status_fail_closed_without_managed_oauth(monkeypatch):
     calls = []
-    client = _Client(calls, get_responses=[_Response(200, {"success": True, "data": _system_record()})])
+    client = _Client(calls)
     _configure(monkeypatch, calls, client)
 
     start = await superglue_client.start_oauth_exchange("hubspot", "tenant-1")
@@ -223,9 +223,11 @@ async def test_oss_oauth_exchange_fails_closed_and_status_does_not_leak_tokens(m
     assert start["success"] is False
     assert start["unsupported"] is True
     assert "OSS API version" in start["error"]
-    assert status["success"] is True
-    assert status["connected"] is True
-    assert "customer-secret" not in str(status)
+    assert status["success"] is False
+    assert status["connected"] is False
+    assert status["unsupported"] is True
+    assert "PARWA-owned OAuth callback" in status["error"]
+    assert calls == []
 
 
 def test_generated_tool_system_references_cannot_cross_tenant_namespaces():
