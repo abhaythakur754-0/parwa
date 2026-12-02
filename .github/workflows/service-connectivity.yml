@@ -59,9 +59,9 @@ jobs:
               return value.rstrip("/")
 
           class HttpStatusError(RuntimeError):
-              def __init__(self, status_code, body=""):
+              def __init__(self, status_code):
                   self.status_code = status_code
-                  super().__init__("HTTP " + str(status_code) + (": " + body[:180] if body else ""))
+                  super().__init__("HTTP " + str(status_code))
 
           def request_json(method, url, headers, payload=None, timeout=25):
               data = None if payload is None else json.dumps(payload).encode("utf-8")
@@ -78,8 +78,8 @@ jobs:
                   parsed = json.loads(raw.decode("utf-8")) if raw else {}
                   return status, parsed
               except urllib.error.HTTPError as exc:
-                  body = exc.read(1024).decode("utf-8", errors="replace")
-                  raise HttpStatusError(exc.code, body)
+                  exc.read(1024)  # consume the body without exposing provider data in CI logs
+                  raise HttpStatusError(exc.code)
               except Exception as exc:
                   raise RuntimeError(type(exc).__name__ + ": " + str(exc)[:180])
 
