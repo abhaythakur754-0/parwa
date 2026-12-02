@@ -12,14 +12,13 @@ depends_on = None
 
 
 def upgrade() -> None:
-    if op.get_bind().dialect.name != "postgresql":
+    bind = op.get_bind()
+    if bind.dialect.name != "postgresql":
         return
 
-
-    # Match the columns consumed by SupabaseVaultDB. Older hosted versions
-    # had only the indexed metadata and a JSONB payload, while the adapter
-    # writes the pipeline fields as individual text/scalar columns.
-    op.execute(
+    # Existing hosted vault tables were missing fields written by the REST
+    # adapter. Keep this idempotent for both new and already-running databases.
+    bind.exec_driver_sql(
         """
         ALTER TABLE public.parwa_escalation_vault
             ADD COLUMN IF NOT EXISTS original_query TEXT,
@@ -54,60 +53,39 @@ def upgrade() -> None:
             ADD COLUMN IF NOT EXISTS crm_response TEXT
         """
     )
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS ix_parwa_escalation_vault_tenant_status "
-        "ON public.parwa_escalation_vault (tenant_id, human_status, reprocess_status)"
+    bind.exec_driver_sql(
+        """
+        CREATE INDEX IF NOT EXISTS ix_parwa_escalation_vault_tenant_status
+        ON public.parwa_escalation_vault (tenant_id, human_status, reprocess_status)
+        """
     )
 
-    # CI PostgreSQL and Supabase do not necessarily use the same owner
-    # role. Harden the current migration owner and (when it exists and is
-    # accessible) the conventional Supabase `postgres` owner. Only revoke
-    # API-role defaults when those roles exist; keep service_role untouched.
-    op.execute(
-        """
-        DO $
-        DECLARE
-            target_owner name;
-            api_grantees text;
-        BEGIN
-            SELECT string_agg(format('%I', rolname), ', ')
-              INTO api_grantees
-            FROM pg_roles
-            WHERE rolname IN ('anon', 'authenticated');
+    # Use the actual migration owner. CI PostgreSQL and hosted Supabase can
+    # use different role names; current_user always exists and owns objects
+    # created by this migration connection.
+    owner = bind.exec_driver_sql("SELECT current_user").scalar_one()
+    api_roles = [
+        row[0]
+        for row in bind.exec_driver_sql(
+            "SELECT rolname FROM pg_roles "
+            "WHERE rolname IN ('anon', 'authenticated') ORDER BY rolname"
+        ).fetchall()
+    ]
+    preparer = bind.dialect.identifier_preparer
+    quoted_owner = preparer.quote(owner)
+    quoted_grantees = ", ".join(preparer.quote(role) for role in api_roles)
 
-            FOR target_owner IN
-                SELECT rolname::name
-                FROM pg_roles
-                WHERE (rolname = current_user OR rolname = 'postgres')
-                  AND (
-                    rolname = current_user
-                    OR pg_has_role(current_user, oid, 'MEMBER')
-                  )
-            LOOP
-                IF api_grantees IS NOT NULL THEN
-                    EXECUTE format(
-                        'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON TABLES FROM %s',
-                        target_owner, api_grantees
-                    );
-                    EXECUTE format(
-                        'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON SEQUENCES FROM %s',
-                        target_owner, api_grantees
-                    );
-                    EXECUTE format(
-                        'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM %s',
-                        target_owner, api_grantees
-                    );
-                END IF;
+    if quoted_grantees:
+        for object_type in ("TABLES", "SEQUENCES", "FUNCTIONS"):
+            bind.exec_driver_sql(
+                f"ALTER DEFAULT PRIVILEGES FOR ROLE {quoted_owner} IN SCHEMA public "
+                f"REVOKE ALL ON {object_type} FROM {quoted_grantees}"
+            )
 
-                -- PUBLIC has a separate, global default EXECUTE grant.
-                EXECUTE format(
-                    'ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC',
-                    target_owner
-                );
-            END LOOP;
-        END
-        $;
-        """
+    # PostgreSQL grants EXECUTE to PUBLIC on newly created functions by default.
+    bind.exec_driver_sql(
+        f"ALTER DEFAULT PRIVILEGES FOR ROLE {quoted_owner} "
+        "REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC"
     )
 
 
