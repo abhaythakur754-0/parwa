@@ -190,6 +190,33 @@ class TestReprocessAttemptsCounter:
         count = asyncio.run(vault.increment_reprocess_attempts("does-not-exist"))
         assert count == -1
 
+    def test_retry_counter_failure_stops_before_llm_and_crm(self, monkeypatch):
+        from app.core.escalation_vault.guidance_ticket_flow import create_guidance_ticket
+        from app.core.escalation_vault.vault_db import get_vault_db, REPROCESS_FAILED
+        from app.core.escalation_vault.vault_manager import VaultManager
+
+        _seed_escalation()
+        monkeypatch.setattr(
+            VaultManager,
+            "increment_reprocess_attempts",
+            AsyncMock(return_value=-1),
+        )
+        with _patch_llm_call_success() as llm_call:
+            result = asyncio.run(create_guidance_ticket(
+                escalation_id="esc-001",
+                guidance="Refund form.",
+                tenant_id="t1",
+            ))
+
+        assert result["success"] is False
+        assert result["exhausted"] is False
+        assert result["crm_push"]["reason"] == "retry_counter_unavailable"
+        assert "No AI response was generated" in result["error"]
+        llm_call.assert_not_awaited()
+
+        record = asyncio.run(get_vault_db().get_escalation("esc-001"))
+        assert record["reprocess_status"] == REPROCESS_FAILED
+
     def test_vault_manager_wrapper_works(self):
         from app.core.escalation_vault.vault_manager import VaultManager
         _seed_escalation()

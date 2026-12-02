@@ -27,11 +27,9 @@ WHAT IT DOES (all idempotent — safe on every boot)
   B. Policy `srv_full_access` FOR ALL TO service_role on every public table
      (Supabase server-side convention; service_role also bypasses RLS by
      design — belt and suspenders).
-  C. Policy `anon_app_access` FOR ALL TO anon ONLY on jarvis_* tables —
-     the ONLY tables consumed through PostgREST in Parwa (Jarvis DB +
-     Escalation Vault, server-side anon key from Render env, never in a
-     browser). Every other table stays denied to anon/authenticated.
-  D. GRANT EXECUTE on the vault RPC increment_reprocess_attempts (guarded).
+  C. No public/anon policy is created for Jarvis or vault tables. The
+     publishable anon key must never expose tenant or conversation records.
+  D. The typed vault retry RPC is granted to service_role only by migration 050.
   E. ALTER VIEW ... SET (security_invoker = TRUE) on every public view that
      matches linter rule 0011 (elevated owner, no security_invoker).
 
@@ -96,34 +94,19 @@ def upgrade() -> None:
         """
     )
 
-    # C. anon: full access ONLY on jarvis_* tables (Jarvis DB + Escalation Vault)
-    op.execute(
-        """
-        DO $$
-        DECLARE r RECORD;
-        BEGIN
-          FOR r IN SELECT tablename FROM pg_tables
-                   WHERE schemaname = 'public' AND tablename LIKE 'jarvis_%'
-          LOOP
-            EXECUTE format('DROP POLICY IF EXISTS anon_app_access ON public.%I', r.tablename);
-            EXECUTE format(
-              'CREATE POLICY anon_app_access ON public.%I FOR ALL TO anon USING (true) WITH CHECK (true)',
-              r.tablename);
-          END LOOP;
-        END $$;
-        """
-    )
+    # C. Do not create public or anon access policies for application-owned
+    # Jarvis and vault tables. Existing databases are hardened in migration 050.
 
-    # D. Vault RPC (guarded: skip silently if the function doesn't exist)
+    # D. Vault RPC: grant only the exact typed function to service_role.
     op.execute(
         """
-        DO $$
+        DO $
         BEGIN
-          IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'increment_reprocess_attempts') THEN
-            EXECUTE 'GRANT EXECUTE ON FUNCTION public.increment_reprocess_attempts() TO anon, service_role';
+          IF to_regprocedure('public.increment_reprocess_attempts(text)') IS NOT NULL THEN
+            EXECUTE 'REVOKE ALL ON FUNCTION public.increment_reprocess_attempts(text) FROM PUBLIC, anon, authenticated';
+            EXECUTE 'GRANT EXECUTE ON FUNCTION public.increment_reprocess_attempts(text) TO service_role';
           END IF;
-        EXCEPTION WHEN OTHERS THEN NULL;  -- never block a deploy on a grant
-        END $$;
+        END $;
         """
     )
 

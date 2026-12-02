@@ -553,9 +553,38 @@ async def create_guidance_ticket(
         _settings = get_settings()
         _max_retries = _settings.GUIDANCE_MAX_RETRIES
         attempt_count = await VaultManager.increment_reprocess_attempts(escalation_id)
-        if attempt_count < 0:
-            # lookup failed — treat as attempt 1
-            attempt_count = 1
+        if attempt_count < 1:
+            # Do not run the LLM or CRM workflow without a durable retry count.
+            # Treating a storage failure as attempt 1 can bypass the max-retry
+            # safety limit and repeatedly reprocess the same escalation.
+            status_updated = await vault_db.update_reprocess_status_direct(
+                escalation_id, REPROCESS_FAILED
+            )
+            if not status_updated:
+                logger.error(
+                    "Guidance Ticket: could not reset escalation after retry counter failure: %s",
+                    escalation_id[:8],
+                )
+            logs.append({
+                "step": "increment_attempts",
+                "duration_ms": 0,
+                "result": "failed: durable retry counter unavailable; processing stopped",
+            })
+            return {
+                "success": False,
+                "escalation_id": escalation_id,
+                "flow": "guidance_ticket",
+                "reprocess_result": "",
+                "reprocess_quality": 0.0,
+                "quality_passed": False,
+                "reprocess_attempts": escalation.get("reprocess_attempts", 0) or 0,
+                "exhausted": False,
+                "error": "Could not securely record the guidance retry. No AI response was generated; retry after storage is restored.",
+                "technique_log": logs,
+                "crm_push": {"success": False, "reason": "retry_counter_unavailable"},
+                "crm_ticket_id": escalation.get("crm_ticket_id", ""),
+                "elapsed_ms": int((time.time() - start) * 1000),
+            }
         logs.append({
             "step": "increment_attempts",
             "duration_ms": 0,
