@@ -5,8 +5,6 @@ on:
   push:
     branches:
       - two
-    paths:
-      - ".github/workflows/service-connectivity.yml"
 
 permissions:
   contents: read
