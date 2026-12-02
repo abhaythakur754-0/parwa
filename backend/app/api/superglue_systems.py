@@ -278,6 +278,7 @@ async def create_system(
 
     tenant_id = str(user.company_id)
     is_database = req.system_id in DATABASE_SYSTEM_IDS
+    superglue_system_id = superglue_client.namespaced_system_id(req.system_id, tenant_id)
 
     system_definition = next(
         (item for item in POPULAR_SYSTEMS if item["id"] == req.system_id),
@@ -338,7 +339,7 @@ async def create_system(
         })
         if db_type in {"postgres", "postgresql"}:
             req.url = (
-                f"postgresql://<<{req.system_id}_username>>:<<{req.system_id}_password>>"
+                f"postgresql://<<{superglue_system_id}_username>>:<<{req.system_id}_password>>"
                 f"@{req.db_host}:{db_port}/{req.db_name}"
             )
         elif db_type == "mysql":
@@ -371,15 +372,7 @@ async def create_system(
         req.metadata["system_type"] = "database"
         req.metadata["db_type"] = db_type
 
-    # Provision a separate Superglue service account for each tenant. The
-    # global admin token must never own customer credentials or OAuth tokens.
-    from app.core.superglue_tenant_accounts import get_or_create_tenant_account
-    tenant_account = await get_or_create_tenant_account(db, tenant_id)
-    if not tenant_account.get("success"):
-        raise HTTPException(
-            status_code=503,
-            detail=tenant_account.get("error", "Could not provision integration credentials"),
-        )
+    # OSS uses the backend API key; tenant isolation is enforced by namespaced system IDs.
 
     if not req.metadata:
         req.metadata = {}
@@ -406,7 +399,6 @@ async def create_system(
         metadata=req.metadata,
         icon=req.icon or system_definition.get("icon", ""),
         specific_instructions=req.specific_instructions,
-        customer_api_key=tenant_account["api_key"],
         credential_url=req.url,
         template_id=req.system_id if is_shared_system and auth_type in {"oauth", "api_key"} else None,
     )
