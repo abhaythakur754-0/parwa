@@ -49,7 +49,7 @@ async def test_postgres_schema_probe_uses_tenant_system_and_read_only_metadata_q
             "url": f"postgresql://<<{system_id}_username>>:<<{system_id}_password>>@db.test:5432/app",
             "credentials": {"username": "db-user", "password": "db-secret"},
         }}),
-        _Response(200, {"status": "success", "stepResults": [{
+        _Response(200, {"status": "SUCCESS", "stepResults": [{
             "stepId": "read_schema",
             "success": True,
             "data": [
