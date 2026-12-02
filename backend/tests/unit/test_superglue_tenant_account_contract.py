@@ -1,11 +1,11 @@
-"""Tests for tenant-isolated Superglue service-account storage."""
+"""Contracts for OSS-compatible tenant isolation in Superglue."""
 
 from types import SimpleNamespace
 
-from sqlalchemy import UniqueConstraint
+import pytest
 
+from app.core.superglue_client import namespaced_system_id
 from app.core.superglue_tenant_accounts import _set_tenant_context
-from database.models.integration import SuperglueTenantAccount
 
 
 class _FakeDB:
@@ -17,18 +17,19 @@ class _FakeDB:
         self.calls.append((str(statement), params))
 
 
-def test_service_account_model_is_unique_per_company_and_encrypted():
-    assert SuperglueTenantAccount.__tablename__ == "superglue_tenant_accounts"
-    assert any(
-        isinstance(constraint, UniqueConstraint)
-        and list(constraint.columns.keys()) == ["company_id"]
-        for constraint in SuperglueTenantAccount.__table__.constraints
-    )
-    assert SuperglueTenantAccount.api_key_encrypted.nullable is False
-    assert SuperglueTenantAccount.service_account_id.unique is True
+def test_superglue_system_id_is_stable_and_unique_per_tenant():
+    assert namespaced_system_id("hubspot", "tenant-a") == "tenant_tenant-a__hubspot"
+    assert namespaced_system_id("hubspot", "tenant-a") == namespaced_system_id("hubspot", "tenant-a")
+    assert namespaced_system_id("hubspot", "tenant-a") != namespaced_system_id("hubspot", "tenant-b")
 
 
-def test_tenant_context_is_set_for_rls_protected_key_lookup():
+def test_superglue_system_id_accepts_own_namespace_and_rejects_other_tenant():
+    assert namespaced_system_id("tenant_tenant-a__hubspot", "tenant-a") == "tenant_tenant-a__hubspot"
+    with pytest.raises(ValueError, match="different tenant"):
+        namespaced_system_id("tenant_tenant-b__hubspot", "tenant-a")
+
+
+def test_tenant_context_is_set_for_rls_protected_database_lookup():
     db = _FakeDB("postgresql")
     _set_tenant_context(db, "tenant-123")
 
@@ -50,8 +51,7 @@ def test_superglue_call_queue_payload_encryption_round_trips():
     from pathlib import Path
 
     # backend/tests/conftest.py stubs shared.utils.token_encryption for most
-    # tests. Load the actual source module here so this security contract
-    # exercises Fernet rather than the "encrypted-mock" fixture.
+    # tests. Load the actual source module so this tests real Fernet encryption.
     module_path = (
         Path(__file__).resolve().parents[2]
         / "shared"
