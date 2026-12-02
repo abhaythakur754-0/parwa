@@ -67,7 +67,7 @@ def _system_record(system_id="tenant_tenant-1__hubspot"):
         "name": "HubSpot",
         "url": "https://api.hubapi.com",
         "icon": "",
-        "metadata": {"parwa_tenant_id": "tenant-1", "parwa_system_id": "hubspot"},
+        "metadata": {"parwa_tenant_id": "tenant-1", "parwa_system_id": "hubspot", "api_key": "metadata-secret"},
         "credentials": {"api_key": "customer-secret", "access_token": "oauth-customer-secret"},
         "environment": "prod",
     }
@@ -167,6 +167,8 @@ async def test_get_system_never_returns_customer_credentials(monkeypatch):
     assert result["data"]["id"] == "hubspot"
     assert result["data"]["credentials"] == {}
     assert "customer-secret" not in str(result)
+    assert "metadata-secret" not in str(result)
+    assert "api_key" not in result["data"]["metadata"]
     assert calls[0][1].endswith("/v1/systems/tenant_tenant-1__hubspot")
 
 
