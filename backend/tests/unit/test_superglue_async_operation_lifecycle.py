@@ -76,11 +76,6 @@ async def test_sync_oss_success_status_completes_durable_queue_record(
 ):
     deleted = []
     failed = []
-    monkeypatch.setattr(
-        superglue_client,
-        "httpx",
-        superglue_client.httpx,
-    )
     monkeypatch.setattr(superglue_client.httpx, "AsyncClient", _SyncSuccessClient)
     monkeypatch.setattr(
         superglue_client,
