@@ -41,6 +41,11 @@ def test_migration_051_revokes_anon_and_authenticated_defaults_only(monkeypatch)
     _MIGRATION.upgrade()
     sql = "\n".join(executed)
 
+    assert "ALTER TABLE public.parwa_escalation_vault" in sql
+    assert "ADD COLUMN IF NOT EXISTS original_query TEXT" in sql
+    assert "ADD COLUMN IF NOT EXISTS human_guidance TEXT" in sql
+    assert "ADD COLUMN IF NOT EXISTS crm_response TEXT" in sql
+    assert "ix_parwa_escalation_vault_tenant_status" in sql
     assert "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public" in sql
     assert "REVOKE ALL ON TABLES FROM anon, authenticated" in sql
     assert "REVOKE ALL ON SEQUENCES FROM anon, authenticated" in sql

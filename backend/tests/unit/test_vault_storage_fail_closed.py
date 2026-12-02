@@ -77,3 +77,58 @@ def test_nonproduction_can_use_in_memory(monkeypatch):
     reset(monkeypatch)
     monkeypatch.setattr(vault_db, "IS_PRODUCTION", False)
     assert isinstance(vault_db.get_vault_db(), vault_db.InMemoryVaultDB)
+
+@pytest.mark.asyncio
+async def test_supabase_save_escalation_generates_id_and_persists_full_state(monkeypatch):
+    backend = object.__new__(vault_db.SupabaseVaultDB)
+    captured = {}
+
+    async def fake_post(path, body):
+        captured["path"] = path
+        captured["body"] = body
+        return body
+
+    monkeypatch.setattr(backend, "_post", fake_post)
+    saved = await backend.save_escalation(
+        {
+            "tenant_id": "tenant-123",
+            "original_ticket_id": "ticket-456",
+            "action_details": {"refund": {"amount": 25}},
+            "knowledge_context": [{"article": "policy"}],
+            "previous_attempts": [],
+        }
+    )
+
+    body = captured["body"]
+    assert captured["path"] == "parwa_escalation_vault"
+    assert body["escalation_id"]
+    assert body["tenant_id"] == "tenant-123"
+    assert body["original_ticket_id"] == "ticket-456"
+    assert body["human_status"] == "pending"
+    assert body["reprocess_status"] == "pending"
+    assert body["reprocess_attempts"] == 0
+    assert body["crm_status"] == "pending"
+    assert body["action_details"] == json.dumps({"refund": {"amount": 25}})
+    assert body["knowledge_context"] == json.dumps([{"article": "policy"}])
+    assert body["previous_attempts"] == "[]"
+    assert saved["escalation_id"] == body["escalation_id"]
+    assert body["created_at"] and body["updated_at"]
+
+
+def test_supabase_vault_deserializes_json_text_fields():
+    decoded = vault_db.SupabaseVaultDB._deserialize_record(
+        {
+            "action_details": '{"refund": {"amount": 25}}',
+            "knowledge_context": '[{"article": "policy"}]',
+            "reprocess_technique_log": "[]",
+            "crm_response": '{"ok": true}',
+            "original_query": "Where is my order?",
+        }
+    )
+
+    assert decoded["action_details"] == {"refund": {"amount": 25}}
+    assert decoded["knowledge_context"] == [{"article": "policy"}]
+    assert decoded["reprocess_technique_log"] == []
+    assert decoded["crm_response"] == {"ok": True}
+    assert decoded["original_query"] == "Where is my order?"
+

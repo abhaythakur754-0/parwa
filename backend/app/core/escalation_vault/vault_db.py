@@ -533,7 +533,8 @@ class SupabaseVaultDB(VaultStorageBackend):
             )
             resp.raise_for_status()
             data = resp.json()
-            return data[0] if isinstance(data, list) else data
+            row = data[0] if isinstance(data, list) and data else data
+            return self._deserialize_record(row) if isinstance(row, dict) else row
 
     async def _patch(self, path: str, body: Dict, filters: str = "") -> Dict:
         import httpx
@@ -544,7 +545,8 @@ class SupabaseVaultDB(VaultStorageBackend):
             resp = await client.patch(url, headers=self._headers, json=body)
             resp.raise_for_status()
             data = resp.json()
-            return data[0] if isinstance(data, list) else data
+            row = data[0] if isinstance(data, list) and data else data
+            return self._deserialize_record(row) if isinstance(row, dict) else row
 
     async def _get(self, path: str, filters: str = "", limit: int = 1) -> List[Dict]:
         import httpx
@@ -559,23 +561,112 @@ class SupabaseVaultDB(VaultStorageBackend):
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.get(url, headers=self._headers)
             resp.raise_for_status()
-            return resp.json()
+            rows = resp.json()
+            return [
+                self._deserialize_record(row) if isinstance(row, dict) else row
+                for row in rows
+            ] if isinstance(rows, list) else []
 
     def _serialize(self, data: Dict) -> Dict:
-        """Serialize dict/list fields to JSON strings for Supabase."""
+        """Serialize structured fields for their TEXT columns in Postgres."""
         serialized = {}
         for k, v in data.items():
             if isinstance(v, (dict, list)):
-                serialized[k] = json.dumps(v) if v else None
+                serialized[k] = json.dumps(v)
             else:
                 serialized[k] = v
         return serialized
 
+    @staticmethod
+    def _deserialize_record(record: Dict[str, Any]) -> Dict[str, Any]:
+        """Restore structured pipeline fields read from their TEXT columns."""
+        json_fields = (
+            "action_details",
+            "knowledge_context",
+            "crm_data",
+            "customer_context",
+            "previous_attempts",
+            "technique_log",
+            "wiki_section_c",
+            "wiki_patterns",
+            "escalation_context",
+            "reprocess_technique_log",
+            "crm_response",
+        )
+        decoded = dict(record)
+        for field in json_fields:
+            value = decoded.get(field)
+            if isinstance(value, str):
+                try:
+                    decoded[field] = json.loads(value)
+                except (TypeError, ValueError):
+                    logger.warning("Vault field %s contained invalid JSON; preserving text", field)
+        return decoded
+
     async def save_escalation(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        serialized = self._serialize(data)
-        record = await self._post(TABLE_VAULT, serialized)
-        logger.info("Vault SAVE (Supabase): escalation=%s", record.get("escalation_id", "")[:8])
-        return record
+        """Persist the same complete record shape as the in-memory backend."""
+        now = datetime.now(timezone.utc).isoformat()
+        record: Dict[str, Any] = {
+            "escalation_id": data.get("escalation_id") or str(uuid.uuid4()),
+            "tenant_id": data.get("tenant_id") or "",
+            "original_ticket_id": data.get("original_ticket_id", ""),
+            "notification_key": data.get("notification_key", ""),
+            "escalation_source": data.get("escalation_source", SOURCE_NODE_8),
+            "original_query": data.get("original_query", ""),
+            "ticket_type": data.get("ticket_type", ""),
+            "complexity": data.get("complexity", ""),
+            "required_action": data.get("required_action", ""),
+            "action_details": data.get("action_details", {}),
+            "knowledge_context": data.get("knowledge_context", []),
+            "crm_data": data.get("crm_data", {}),
+            "customer_context": data.get("customer_context", {}),
+            "previous_attempts": data.get("previous_attempts", []),
+            "failure_analysis": data.get("failure_analysis", ""),
+            "quality_score": data.get("quality_score", 0.0),
+            "technique_log": data.get("technique_log", []),
+            "variant_tier": data.get("variant_tier", "parwa"),
+            "wiki_section_c": data.get("wiki_section_c", []),
+            "wiki_patterns": data.get("wiki_patterns", []),
+            "escalation_context": data.get("escalation_context", {}),
+            "combined_answer": data.get("combined_answer", ""),
+            "formatted_response": data.get("formatted_response", ""),
+            "human_guidance": data.get("human_guidance", ""),
+            "human_status": HUMAN_PENDING,
+            "guidance_timestamp": data.get("guidance_timestamp"),
+            "guidance_source": data.get("guidance_source"),
+            "claimed_by_agent_id": data.get("claimed_by_agent_id"),
+            "claimed_at": data.get("claimed_at"),
+            "reprocess_status": REPROCESS_PENDING,
+            "reprocess_result": data.get("reprocess_result", ""),
+            "reprocess_quality_score": data.get("reprocess_quality_score"),
+            "reprocess_technique_log": data.get("reprocess_technique_log", []),
+            "reprocess_started_at": data.get("reprocess_started_at"),
+            "reprocess_completed_at": data.get("reprocess_completed_at"),
+            "reprocess_attempts": data.get("reprocess_attempts", 0),
+            "crm_ticket_id": data.get("crm_ticket_id", ""),
+            "crm_provider": data.get("crm_provider", ""),
+            "crm_status": CRM_PENDING,
+            "crm_updated_at": data.get("crm_updated_at"),
+            "crm_response": data.get("crm_response"),
+            "created_at": data.get("created_at") or now,
+            "updated_at": data.get("updated_at") or now,
+        }
+        # Preserve caller-supplied values while guaranteeing mandatory IDs,
+        # tenant scope, and state defaults used by the database schema.
+        record.update(data)
+        record["escalation_id"] = data.get("escalation_id") or str(uuid.uuid4())
+        record["tenant_id"] = data.get("tenant_id") or ""
+        record["human_status"] = data.get("human_status") or HUMAN_PENDING
+        record["reprocess_status"] = data.get("reprocess_status") or REPROCESS_PENDING
+        record["reprocess_attempts"] = int(data.get("reprocess_attempts") or 0)
+        record["crm_status"] = data.get("crm_status") or CRM_PENDING
+        record["created_at"] = data.get("created_at") or now
+        record["updated_at"] = data.get("updated_at") or now
+
+        serialized = self._serialize(record)
+        saved = await self._post(TABLE_VAULT, serialized)
+        logger.info("Vault SAVE (Supabase): escalation=%s", saved.get("escalation_id", "")[:8])
+        return saved
 
     async def get_escalation(self, escalation_id: str) -> Optional[Dict[str, Any]]:
         results = await self._get(TABLE_VAULT, f"escalation_id=eq.{escalation_id}", limit=1)

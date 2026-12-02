@@ -39,6 +39,9 @@ def test_migration_050_revokes_public_jarvis_access_and_creates_typed_rpc(monkey
 
     sql = "\n".join(str(item.args[0]) for item in execute.call_args_list)
     assert "CREATE TABLE IF NOT EXISTS public.jarvis_message_queue" in sql
+    assert "CREATE TABLE IF NOT EXISTS public.parwa_escalation_vault" in sql
+    assert "escalation_id VARCHAR(36) PRIMARY KEY" in sql
+    assert "payload JSONB" in sql
     assert "'anon' = ANY(roles)" in sql
     assert "left(tablename, 7) = 'jarvis_'" in sql
     assert "DROP POLICY IF EXISTS" in sql

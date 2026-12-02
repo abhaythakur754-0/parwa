@@ -41,6 +41,31 @@ def upgrade() -> None:
         )
         """
     )
+
+    # The vault was created manually in older hosted environments and was
+    # missing from the Alembic chain. Bootstrap its indexed/core columns here
+    # so a clean install can reach the retry RPC migration.
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS public.parwa_escalation_vault (
+            escalation_id VARCHAR(36) PRIMARY KEY,
+            tenant_id VARCHAR(255) NOT NULL,
+            original_ticket_id VARCHAR(255),
+            notification_key VARCHAR(255),
+            escalation_source VARCHAR(100),
+            payload JSONB,
+            human_status VARCHAR(50) DEFAULT 'pending',
+            reprocess_status VARCHAR(50) DEFAULT 'pending',
+            reprocess_attempts INTEGER DEFAULT 0,
+            crm_status VARCHAR(50) DEFAULT 'pending',
+            claimed_by_agent_id VARCHAR(36),
+            claimed_at TIMESTAMP,
+            created_at TIMESTAMP DEFAULT NOW(),
+            updated_at TIMESTAMP DEFAULT NOW()
+        )
+        """
+    )
+
     for index_name, column_name in (
         ("ix_jarvis_queue_status", "status"),
         ("ix_jarvis_queue_session", "session_id"),
