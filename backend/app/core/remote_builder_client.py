@@ -38,7 +38,6 @@ logger = logging.getLogger("parwa.remote_builder")
 # Runtime defaults for the current Builder Agent deployment.
 # Environment variables can override these for other environments.
 DEFAULT_BUILDER_URL = "https://p11668uhxhd1-d.space-z.ai"
-DEFAULT_BUILDER_API_KEY = "bldk_6bba8333f3a010466a7a50637ff36ffe4134548033235765"
 
 
 class RemoteBuilderError(RuntimeError):
@@ -64,7 +63,7 @@ def _builder_headers() -> Dict[str, str]:
     BUILDER_API_KEY from the environment overrides the configured runtime default.
     Tenant scoping rides in the request body (tenant_id), no extra header needed.
     """
-    key = (os.environ.get("BUILDER_API_KEY") or DEFAULT_BUILDER_API_KEY).strip()
+    key = os.environ.get("BUILDER_API_KEY", "").strip()
     if not key:
         raise RuntimeError("BUILDER_API_KEY is required; remote Builder calls are disabled.")
     return {"Content-Type": "application/json", "X-API-Key": key}
