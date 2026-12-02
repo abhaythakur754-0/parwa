@@ -173,7 +173,7 @@ jobs:
                   {"tool": execution_tool, "payload": {}},
                   timeout=90,
               )
-              if not isinstance(run_result, dict) or run_result.get("status") != "success":
+              if not isinstance(run_result, dict) or str(run_result.get("status", "")).upper() != "SUCCESS":
                   raise RuntimeError(
                       "Superglue inline tool execution did not succeed: "
                       + str(run_result.get("error", "no success status"))[:180]
