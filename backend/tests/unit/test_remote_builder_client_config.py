@@ -19,12 +19,13 @@ def test_builder_api_url_is_accepted_as_compatibility_alias(monkeypatch):
     assert get_builder_url() == "https://builder.example"
 
 
-def test_builder_url_fails_closed_when_not_configured(monkeypatch):
+def test_builder_url_uses_runtime_default_when_not_configured(monkeypatch):
+    from app.core import remote_builder_client
+
     monkeypatch.delenv("BUILDER_SERVICE_URL", raising=False)
     monkeypatch.delenv("BUILDER_API_URL", raising=False)
 
-    with pytest.raises(RuntimeError, match="BUILDER_SERVICE_URL"):
-        get_builder_url()
+    assert get_builder_url() == remote_builder_client.DEFAULT_BUILDER_URL
 
 from unittest.mock import AsyncMock, patch
 
