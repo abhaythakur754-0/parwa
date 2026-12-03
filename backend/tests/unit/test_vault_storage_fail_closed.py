@@ -1,10 +1,10 @@
-"""Production escalation-vault storage must be durable and use service_role."""
-import base64
+"""Production escalation-vault storage must use the restricted PostgreSQL role."""
 import importlib.util
-import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+import sys
 
 MODULE = (
     Path(__file__).resolve().parents[2]
@@ -15,62 +15,39 @@ vault_db = importlib.util.module_from_spec(spec)
 assert spec.loader is not None
 spec.loader.exec_module(vault_db)
 
+STORAGE_MODULE = (
+    Path(__file__).resolve().parents[2]
+    / "app" / "core" / "jarvis_pipeline" / "jarvis_storage.py"
+)
+storage_spec = importlib.util.spec_from_file_location("parwa_jarvis_storage_test", STORAGE_MODULE)
+storage_module = importlib.util.module_from_spec(storage_spec)
+assert storage_spec.loader is not None
+storage_spec.loader.exec_module(storage_module)
+sys.modules["app.core.jarvis_pipeline.jarvis_storage"] = storage_module
+
 
 def reset(monkeypatch):
     vault_db.reset_vault_db()
-    monkeypatch.setattr(vault_db, "SUPABASE_URL", "https://example.supabase.co")
-    monkeypatch.setattr(vault_db, "SUPABASE_SERVICE_ROLE_KEY", "")
+    monkeypatch.setattr(vault_db, "JARVIS_DATABASE_URL", "")
     monkeypatch.setattr(vault_db, "IS_PRODUCTION", True)
 
 
-def legacy_jwt(role):
-    payload = base64.urlsafe_b64encode(
-        json.dumps({"role": role}).encode()
-    ).decode().rstrip("=")
-    return f"header.{payload}.signature"
-
-
-def test_production_vault_fails_closed_without_server_key(monkeypatch):
+def test_production_vault_fails_closed_without_restricted_database_url(monkeypatch):
     reset(monkeypatch)
     with pytest.raises(RuntimeError, match="refusing in-memory fallback"):
         vault_db.get_vault_db()
     assert vault_db._vault_db_instance is None
 
 
-def test_production_vault_uses_service_role_not_anon(monkeypatch):
+def test_production_vault_uses_restricted_postgres_backend(monkeypatch):
     reset(monkeypatch)
-    key = legacy_jwt("service_role")
-    monkeypatch.setattr(vault_db, "SUPABASE_SERVICE_ROLE_KEY", key)
     monkeypatch.setattr(
-        vault_db, "SUPABASE_ANON_KEY", legacy_jwt("anon"), raising=False
+        vault_db, "JARVIS_DATABASE_URL",
+        "postgresql+psycopg://jarvis_storage_login.project:secret@example.test:5432/postgres?sslmode=require",
     )
     client = vault_db.get_vault_db()
-    assert isinstance(client, vault_db.SupabaseVaultDB)
-    assert client._headers["apikey"] == key
-    assert client._headers["Authorization"] == f"Bearer {key}"
-    assert client._headers["apikey"] != vault_db.SUPABASE_ANON_KEY
-
-
-def test_production_vault_rejects_anon_jwt_as_service_role(monkeypatch):
-    reset(monkeypatch)
-    monkeypatch.setattr(vault_db, "SUPABASE_SERVICE_ROLE_KEY", legacy_jwt("anon"))
-    with pytest.raises(RuntimeError, match="valid SUPABASE_SERVICE_ROLE_KEY"):
-        vault_db.get_vault_db()
-
-
-def test_supabase_secret_key_is_sent_as_apikey_only(monkeypatch):
-    reset(monkeypatch)
-    secret_key = "sb_secret_" + "x" * 32
-    monkeypatch.setattr(vault_db, "SUPABASE_SERVICE_ROLE_KEY", secret_key)
-    client = vault_db.get_vault_db()
-    assert isinstance(client, vault_db.SupabaseVaultDB)
-    assert client._headers["apikey"] == secret_key
-    assert "Authorization" not in client._headers
-
-
-def test_supabase_secret_key_format_accepted_and_publishable_rejected():
-    assert vault_db._is_server_privileged_key("sb_secret_" + "x" * 32)
-    assert not vault_db._is_server_privileged_key("sb_publishable_" + "x" * 32)
+    assert isinstance(client, vault_db.PostgresVaultDB)
+    assert not hasattr(client, "_headers")
 
 
 def test_nonproduction_can_use_in_memory(monkeypatch):
@@ -78,57 +55,109 @@ def test_nonproduction_can_use_in_memory(monkeypatch):
     monkeypatch.setattr(vault_db, "IS_PRODUCTION", False)
     assert isinstance(vault_db.get_vault_db(), vault_db.InMemoryVaultDB)
 
-@pytest.mark.asyncio
-async def test_supabase_save_escalation_generates_id_and_persists_full_state(monkeypatch):
-    backend = object.__new__(vault_db.SupabaseVaultDB)
-    captured = {}
 
-    async def fake_post(path, body):
-        captured["path"] = path
-        captured["body"] = body
-        return body
+def test_postgres_vault_serializes_json_text_and_timestamps():
+    now = datetime.now(timezone.utc).isoformat()
+    encoded = vault_db.PostgresVaultDB._serialize({
+        "action_details": {"refund": {"amount": 25}},
+        "knowledge_context": [{"article": "policy"}],
+        "created_at": now,
+        "original_query": "Where is my order?",
+    })
+    assert encoded["action_details"] == '{"refund":{"amount":25}}'
+    assert encoded["knowledge_context"] == '[{"article":"policy"}]'
+    assert isinstance(encoded["created_at"], datetime)
+    assert encoded["original_query"] == "Where is my order?"
 
-    monkeypatch.setattr(backend, "_post", fake_post)
-    saved = await backend.save_escalation(
-        {
-            "tenant_id": "tenant-123",
-            "original_ticket_id": "ticket-456",
-            "action_details": {"refund": {"amount": 25}},
-            "knowledge_context": [{"article": "policy"}],
-            "previous_attempts": [],
-        }
-    )
-
-    body = captured["body"]
-    assert captured["path"] == "parwa_escalation_vault"
-    assert body["escalation_id"]
-    assert body["tenant_id"] == "tenant-123"
-    assert body["original_ticket_id"] == "ticket-456"
-    assert body["human_status"] == "pending"
-    assert body["reprocess_status"] == "pending"
-    assert body["reprocess_attempts"] == 0
-    assert body["crm_status"] == "pending"
-    assert body["action_details"] == json.dumps({"refund": {"amount": 25}})
-    assert body["knowledge_context"] == json.dumps([{"article": "policy"}])
-    assert body["previous_attempts"] == "[]"
-    assert saved["escalation_id"] == body["escalation_id"]
-    assert body["created_at"] and body["updated_at"]
-
-
-def test_supabase_vault_deserializes_json_text_fields():
-    decoded = vault_db.SupabaseVaultDB._deserialize_record(
-        {
-            "action_details": '{"refund": {"amount": 25}}',
-            "knowledge_context": '[{"article": "policy"}]',
-            "reprocess_technique_log": "[]",
-            "crm_response": '{"ok": true}',
-            "original_query": "Where is my order?",
-        }
-    )
-
+    decoded = vault_db.PostgresVaultDB._deserialize_record(encoded)
     assert decoded["action_details"] == {"refund": {"amount": 25}}
     assert decoded["knowledge_context"] == [{"article": "policy"}]
-    assert decoded["reprocess_technique_log"] == []
-    assert decoded["crm_response"] == {"ok": True}
-    assert decoded["original_query"] == "Where is my order?"
+    assert isinstance(decoded["created_at"], str)
 
+
+def test_postgres_vault_rejects_cross_tenant_context(monkeypatch):
+    monkeypatch.setattr(storage_module, "current_tenant_id", lambda: "tenant-a")
+    with pytest.raises(PermissionError, match="does not match"):
+        vault_db.PostgresVaultDB._tenant_from_query("tenant_id=eq.tenant-b")
+
+
+def test_postgres_vault_requires_a_tenant():
+    with pytest.raises(RuntimeError, match="tenant"):
+        vault_db.PostgresVaultDB._tenant_from_query("")
+
+
+def test_postgres_vault_rejects_unapproved_filter_fields():
+    with pytest.raises(ValueError, match="filter"):
+        vault_db.PostgresVaultDB._where("payload->>'x'=eq.value", {})
+
+
+@pytest.mark.asyncio
+async def test_postgres_save_escalation_includes_required_state_and_tenant(monkeypatch):
+    monkeypatch.setattr(
+        vault_db.PostgresVaultDB,
+        "_post",
+        lambda self, path, body: _capture_post(path, body),
+    )
+    client = object.__new__(vault_db.PostgresVaultDB)
+    saved = await client.save_escalation({
+        "tenant_id": "tenant-123",
+        "original_ticket_id": "ticket-456",
+        "action_details": {"refund": {"amount": 25}},
+        "knowledge_context": [{"article": "policy"}],
+        "previous_attempts": [],
+    })
+    assert saved["tenant_id"] == "tenant-123"
+    assert saved["original_ticket_id"] == "ticket-456"
+    assert saved["human_status"] == "pending"
+    assert saved["reprocess_status"] == "pending"
+    assert saved["reprocess_attempts"] == 0
+    assert saved["action_details"] == {"refund": {"amount": 25}}
+
+
+async def _capture_post(path, body):
+    assert path == "parwa_escalation_vault"
+    assert body["tenant_id"] == "tenant-123"
+    assert body["escalation_id"]
+    return vault_db.PostgresVaultDB._deserialize_record(body)
+
+
+def test_postgres_vault_rejects_payload_tenant_override(monkeypatch):
+    monkeypatch.setattr(storage_module, "current_tenant_id", lambda: "tenant-a")
+    with pytest.raises(PermissionError, match="does not match"):
+        vault_db.PostgresVaultDB._tenant_from_query(
+            data={"tenant_id": "tenant-b"}
+        )
+
+
+def test_postgres_vault_rejects_conflicting_query_tenants():
+    with pytest.raises(PermissionError, match="Conflicting"):
+        vault_db.PostgresVaultDB._tenant_from_query(
+            "tenant_id=eq.tenant-a&tenant_id=eq.tenant-b"
+        )
+
+
+def test_postgres_vault_rejects_conflicting_tenant_payload_ids():
+    from app.core.escalation_vault.vault_db import PostgresVaultDB
+    with pytest.raises(PermissionError, match="Conflicting tenant identifiers"):
+        PostgresVaultDB._tenant_from_query(
+            data={"tenant_id": "tenant-a", "company_id": "tenant-b"}
+        )
+
+
+def test_vault_and_jarvis_share_the_same_restricted_connection_resolver(monkeypatch):
+    import types
+    import app.core
+
+    expected = (
+        "postgresql+psycopg://jarvis_storage_login.ref:derived@"
+        "pooler.example:5432/postgres?sslmode=require",
+        True,
+    )
+    package = types.ModuleType("app.core.jarvis_pipeline")
+    package.__path__ = []
+    storage_module._get_config = lambda: expected
+    package.jarvis_storage = storage_module
+    monkeypatch.setitem(sys.modules, "app.core.jarvis_pipeline", package)
+    monkeypatch.setitem(sys.modules, "app.core.jarvis_pipeline.jarvis_storage", storage_module)
+    monkeypatch.setattr(app.core, "jarvis_pipeline", package, raising=False)
+    assert vault_db._get_storage_config() == expected

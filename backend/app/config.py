@@ -110,13 +110,12 @@ class Settings(BaseSettings):
     REDIS_PASSWORD: str = ""
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    # ── Supabase (external PostgreSQL + PostgREST) ──────────────
-    # Used by jarvis_db.py and vault_db.py for direct Supabase API access.
-    # When set, Jarvis storage and Escalation Vault use PostgREST instead of InMemory.
-    SUPABASE_URL: str = ""
-    SUPABASE_ANON_KEY: str = ""
-    # Server-only elevated key for backend services that need to write through PostgREST.
-    SUPABASE_SERVICE_ROLE_KEY: str = ""
+    # ── Restricted Jarvis + escalation-vault PostgreSQL storage ───────────
+    # Dedicated least-privilege login; never use anon or service_role here.
+    # URL is optional on Render: derive the Session Pooler URL from DATABASE_URL
+    # and this separate password, using port 5432 instead of transaction-mode 6543.
+    JARVIS_DATABASE_URL: str = ""
+    JARVIS_DATABASE_PASSWORD: str = ""
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

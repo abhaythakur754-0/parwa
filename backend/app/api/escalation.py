@@ -156,7 +156,7 @@ async def get_escalation(
     """Get a specific escalation by ID (full detail with pipeline state)."""
     from app.core.escalation_vault.vault_manager import VaultManager
 
-    escalation = await VaultManager.get_escalation(escalation_id)
+    escalation = await VaultManager.get_escalation(escalation_id, tenant_id=company_id)
     if not escalation:
         raise HTTPException(status_code=404, detail=f"Escalation {escalation_id} not found")
 
@@ -173,7 +173,7 @@ async def get_escalation_by_ticket(
     """Get escalation by original PARWA ticket ID."""
     from app.core.escalation_vault.vault_manager import VaultManager
 
-    escalation = await VaultManager.get_escalation_by_ticket(ticket_id)
+    escalation = await VaultManager.get_escalation_by_ticket(ticket_id, tenant_id=company_id)
     if not escalation:
         raise HTTPException(status_code=404, detail=f"No escalation for ticket {ticket_id}")
 
@@ -190,7 +190,7 @@ async def get_escalation_by_notification(
     """Get escalation by PARWA-NFY notification key."""
     from app.core.escalation_vault.vault_manager import VaultManager
 
-    escalation = await VaultManager.get_escalation_by_notification(notification_key)
+    escalation = await VaultManager.get_escalation_by_notification(notification_key, tenant_id=company_id)
     if not escalation:
         raise HTTPException(
             status_code=404,
@@ -216,7 +216,7 @@ async def provide_guidance(
     from app.core.escalation_vault.vault_manager import VaultManager
 
     # Verify escalation exists and belongs to the caller's tenant
-    existing = await VaultManager.get_escalation(escalation_id)
+    existing = await VaultManager.get_escalation(escalation_id, tenant_id=company_id)
     if not existing:
         raise HTTPException(status_code=404, detail=f"Escalation {escalation_id} not found")
 
@@ -233,6 +233,7 @@ async def provide_guidance(
         escalation_id=escalation_id,
         guidance=req.guidance,
         source=req.source,
+        tenant_id=company_id,
     )
 
     if not record:
@@ -267,7 +268,7 @@ async def provide_guidance_by_notification(
     from app.core.escalation_vault.vault_manager import VaultManager
 
     # Tenant check (BC-001) before saving guidance
-    existing = await VaultManager.get_escalation_by_notification(req.notification_key)
+    existing = await VaultManager.get_escalation_by_notification(req.notification_key, tenant_id=company_id)
     if not existing:
         raise HTTPException(
             status_code=404,
@@ -280,6 +281,7 @@ async def provide_guidance_by_notification(
         notification_key=req.notification_key,
         guidance=req.guidance,
         source=req.source,
+        tenant_id=company_id,
     )
 
     if not record:
@@ -316,7 +318,7 @@ async def resume_escalation(
     from app.core.escalation_vault.vault_manager import VaultManager
 
     # Tenant check (BC-001) before triggering the LLM resume pipeline
-    escalation = await VaultManager.get_escalation(req.escalation_id)
+    escalation = await VaultManager.get_escalation(req.escalation_id, tenant_id=company_id)
     if not escalation:
         raise HTTPException(
             status_code=404,
@@ -325,7 +327,7 @@ async def resume_escalation(
 
     _ensure_tenant(escalation, company_id)
 
-    result = await resume_escalated_ticket(req.escalation_id)
+    result = await resume_escalated_ticket(req.escalation_id, tenant_id=company_id)
 
     if not result.get("success"):
         logger.warning(
@@ -368,7 +370,7 @@ async def update_crm_status(
     from app.core.escalation_vault.vault_manager import VaultManager
 
     # Tenant check (BC-001) before mutating the record
-    escalation = await VaultManager.get_escalation(escalation_id)
+    escalation = await VaultManager.get_escalation(escalation_id, tenant_id=company_id)
     if not escalation:
         raise HTTPException(status_code=404, detail=f"Escalation {escalation_id} not found")
 
@@ -378,6 +380,7 @@ async def update_crm_status(
         escalation_id=escalation_id,
         status=crm_status,
         crm_ticket_id=crm_ticket_id or "",
+        tenant_id=company_id,
     )
 
     if not record:
@@ -434,7 +437,7 @@ async def create_guidance_ticket_endpoint(
     from app.core.escalation_vault.vault_manager import VaultManager
 
     # Tenant check (BC-001) before triggering the LLM flow
-    escalation = await VaultManager.get_escalation(req.escalation_id)
+    escalation = await VaultManager.get_escalation(req.escalation_id, tenant_id=company_id)
     if not escalation:
         raise HTTPException(
             status_code=404,
@@ -443,7 +446,7 @@ async def create_guidance_ticket_endpoint(
 
     _ensure_tenant(escalation, company_id)
 
-    result = await create_guidance_ticket(req.escalation_id)
+    result = await create_guidance_ticket(req.escalation_id, tenant_id=company_id)
 
     if not result.get("success"):
         logger.warning(

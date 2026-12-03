@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from app.core.escalation_vault.vault_db import (
     CRM_FAILED, CRM_PENDING, CRM_UPDATED,
@@ -23,7 +23,8 @@ from app.core.escalation_vault.vault_db import (
     REPROCESS_DONE, REPROCESS_FAILED, REPROCESS_PENDING,
     SOURCE_NODE_8, get_vault_db,
 )
-from app.core.parwa_pipeline.state_v2 import PipelineV2State
+if TYPE_CHECKING:
+    from app.core.parwa_pipeline.state_v2 import PipelineV2State
 
 logger = logging.getLogger("parwa.vault_manager")
 _vault_configuration_error_logged = False
@@ -97,11 +98,14 @@ class VaultManager:
         escalation_id: str,
         guidance: str,
         source: str = "jarvis_chat",
+        tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Write human guidance to vault. Triggers reprocess eligibility."""
         try:
             vault_db = get_vault_db()
-            record = await vault_db.update_human_guidance(escalation_id, guidance, source)
+            record = await vault_db.update_human_guidance(
+                escalation_id, guidance, source, tenant_id=tenant_id
+            )
             if record:
                 logger.info(
                     "VaultManager: Guidance received for escalation=%s source=%s",
@@ -119,16 +123,19 @@ class VaultManager:
         notification_key: str,
         guidance: str,
         source: str = "jarvis_chat",
+        tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Find escalation by PARWA-NFY key and add guidance."""
         try:
             vault_db = get_vault_db()
-            record = await vault_db.get_escalation_by_notification(notification_key)
+            record = await vault_db.get_escalation_by_notification(
+                notification_key, tenant_id=tenant_id
+            )
             if not record:
                 logger.warning("VaultManager: No escalation found for key=%s", notification_key)
                 return None
             return await VaultManager.provide_human_guidance(
-                record["escalation_id"], guidance, source
+                record["escalation_id"], guidance, source, tenant_id=tenant_id
             )
         except Exception as e:
             logger.error("VaultManager: Failed to save guidance by notification: %s", e)
@@ -137,15 +144,17 @@ class VaultManager:
     # ── Load for Resume (called by resume pipeline) ───────────
 
     @staticmethod
-    async def load_for_resume(escalation_id: str) -> Optional[Dict[str, Any]]:
+    async def load_for_resume(
+        escalation_id: str, tenant_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Load full escalation data for resume processing.
-        
+
         Returns the vault record with all saved pipeline state + human guidance.
         Returns None if not found or not eligible for resume.
         """
         try:
             vault_db = get_vault_db()
-            record = await vault_db.get_escalation(escalation_id)
+            record = await vault_db.get_escalation(escalation_id, tenant_id=tenant_id)
             if not record:
                 logger.warning("VaultManager: Escalation not found: %s", escalation_id)
                 return None
@@ -174,12 +183,14 @@ class VaultManager:
         result: str,
         quality_score: float,
         technique_log: Optional[List[Dict]] = None,
+        tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Save the result of resume pipeline processing."""
         try:
             vault_db = get_vault_db()
             record = await vault_db.update_reprocess_result(
-                escalation_id, result, quality_score, technique_log
+                escalation_id, result, quality_score, technique_log,
+                tenant_id=tenant_id,
             )
             if record:
                 logger.info(
@@ -199,12 +210,14 @@ class VaultManager:
         status: str,
         crm_ticket_id: str = "",
         crm_response: Optional[Dict] = None,
+        tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Update CRM push-back status after sending response to CRM."""
         try:
             vault_db = get_vault_db()
             record = await vault_db.update_crm_status(
-                escalation_id, status, crm_ticket_id, crm_response
+                escalation_id, status, crm_ticket_id, crm_response,
+                tenant_id=tenant_id,
             )
             return record
         except Exception as e:
@@ -214,31 +227,39 @@ class VaultManager:
     # ── Queries ───────────────────────────────────────────────
 
     @staticmethod
-    async def get_escalation(escalation_id: str) -> Optional[Dict[str, Any]]:
+    async def get_escalation(
+        escalation_id: str, tenant_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Get a single escalation by ID."""
         try:
             vault_db = get_vault_db()
-            return await vault_db.get_escalation(escalation_id)
+            return await vault_db.get_escalation(escalation_id, tenant_id=tenant_id)
         except Exception as e:
             logger.error("VaultManager: Failed to get escalation: %s", e)
             return None
 
     @staticmethod
-    async def get_escalation_by_ticket(ticket_id: str) -> Optional[Dict[str, Any]]:
+    async def get_escalation_by_ticket(
+        ticket_id: str, tenant_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Get escalation by original PARWA ticket ID."""
         try:
             vault_db = get_vault_db()
-            return await vault_db.get_escalation_by_ticket(ticket_id)
+            return await vault_db.get_escalation_by_ticket(ticket_id, tenant_id=tenant_id)
         except Exception as e:
             logger.error("VaultManager: Failed to get escalation by ticket: %s", e)
             return None
 
     @staticmethod
-    async def get_escalation_by_notification(notification_key: str) -> Optional[Dict[str, Any]]:
+    async def get_escalation_by_notification(
+        notification_key: str, tenant_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Get escalation by PARWA-NFY notification key."""
         try:
             vault_db = get_vault_db()
-            return await vault_db.get_escalation_by_notification(notification_key)
+            return await vault_db.get_escalation_by_notification(
+                notification_key, tenant_id=tenant_id
+            )
         except Exception as e:
             logger.error("VaultManager: Failed to get escalation by notification: %s", e)
             return None
@@ -251,15 +272,15 @@ class VaultManager:
             return await vault_db.get_pending_resumes(tenant_id)
         except RuntimeError as e:
             # The durable vault intentionally fails closed in production when
-            # its server-only Supabase key is absent. The startup poller can
+            # its restricted PostgreSQL connection is absent. The startup poller can
             # call this once per tenant in a tight loop, so log this config
             # blocker once instead of flooding production logs.
-            if "refusing in-memory fallback" in str(e):
+            if "JARVIS_DATABASE_URL" in str(e):
                 global _vault_configuration_error_logged
                 if not _vault_configuration_error_logged:
                     logger.error(
                         "Durable escalation vault is unavailable: configure "
-                        "SUPABASE_SERVICE_ROLE_KEY on the backend service."
+                        "JARVIS_DATABASE_URL on the backend service."
                     )
                     _vault_configuration_error_logged = True
             else:
@@ -295,6 +316,7 @@ class VaultManager:
     async def claim_escalation(
         escalation_id: str,
         agent_id: str,
+        tenant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """BC-016: Atomically claim an escalation.
 
@@ -316,7 +338,9 @@ class VaultManager:
         """
         try:
             vault_db = get_vault_db()
-            return await vault_db.claim_escalation(escalation_id, agent_id)
+            return await vault_db.claim_escalation(
+                escalation_id, agent_id, tenant_id=tenant_id
+            )
         except Exception as e:
             logger.error("VaultManager: claim_escalation failed: %s", e)
             return {
@@ -337,7 +361,9 @@ class VaultManager:
             return {"tenant_id": tenant_id, "error": str(e)}
 
     @staticmethod
-    async def increment_reprocess_attempts(escalation_id: str) -> int:
+    async def increment_reprocess_attempts(
+        escalation_id: str, tenant_id: Optional[str] = None,
+    ) -> int:
         """BC-017: Atomically increment the reprocess_attempts counter.
 
         Returns the new counter value, or -1 on failure. The guidance
@@ -346,7 +372,9 @@ class VaultManager:
         """
         try:
             vault_db = get_vault_db()
-            return await vault_db.increment_reprocess_attempts(escalation_id)
+            return await vault_db.increment_reprocess_attempts(
+                escalation_id, tenant_id=tenant_id
+            )
         except Exception as e:
             logger.error("VaultManager: increment_reprocess_attempts failed: %s", e)
             return -1

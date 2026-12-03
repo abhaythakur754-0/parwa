@@ -1,18 +1,16 @@
 """
-Jarvis Storage Backend — Dual Mode
+Jarvis Storage Backend — restricted PostgreSQL persistence
 
-Modes:
-  1. InMemory (default) — zero deps, works immediately for dev/testing
-  2. Supabase (production) — uses httpx → Supabase REST API (PostgREST)
-
-Auto-detection: if SUPABASE_URL + SUPABASE_ANON_KEY env vars are set → Supabase.
-Otherwise → InMemory.
-
-No new dependencies required. Uses only httpx (already installed).
+Production uses a dedicated PostgreSQL login that can SET ROLE to a NOLOGIN
+Jarvis storage role. Every transaction sets a verified tenant identifier and
+is constrained by forced row-level security. InMemory is non-production only.
 """
 from __future__ import annotations
 
 import hashlib
+import asyncio
+import re
+from urllib.parse import parse_qsl
 import json
 import logging
 import os
@@ -27,16 +25,114 @@ logger = logging.getLogger("jarvis.db")
 
 # ── Config ────────────────────────────────────────────────────
 
-def _get_supabase_config():
-    """Get Supabase config from Settings (supports .env file loading)."""
+def _get_storage_config():
+    # Use the same resolver as both PostgreSQL adapters. In Supabase-hosted
+    # production this derives the restricted Session Pooler URL from the
+    # existing DATABASE_URL, so operators do not need a second host setting.
     try:
-        from app.config import get_settings
-        s = get_settings()
-        return s.SUPABASE_URL, s.SUPABASE_ANON_KEY
+        from app.core.jarvis_pipeline.jarvis_storage import _get_config
+        return _get_config()
     except Exception:
-        return os.environ.get("SUPABASE_URL", ""), os.environ.get("SUPABASE_ANON_KEY", "")
+        return (
+            os.environ.get("JARVIS_DATABASE_URL", ""),
+            os.environ.get("ENVIRONMENT", "development").lower() == "production",
+        )
 
-SUPABASE_URL, SUPABASE_ANON_KEY = _get_supabase_config()
+
+JARVIS_DATABASE_URL, IS_PRODUCTION = _get_storage_config()
+
+# Exactly the legacy collections used by this adapter. User input never selects
+# a table; this allowlist is also enforced by PostgreSQL migration 054.
+LEGACY_STORAGE_TABLES = frozenset({
+    "jarvis_notifications", "jarvis_system_flags", "jarvis_audit_trail",
+    "jarvis_quality_scores", "jarvis_quality_alerts", "jarvis_training_suggestions",
+    "jarvis_agent_configs", "jarvis_client_skills", "jarvis_feature_flags",
+    "jarvis_client_legal", "jarvis_provisioning_logs", "jarvis_training_data",
+    "jarvis_batch_queue", "jarvis_inbox", "jarvis_sla_events",
+    "jarvis_generated_reports", "jarvis_integration_pings", "jarvis_llm_costs",
+    "jarvis_stuck_ticket_events", "jarvis_outbox_queue",
+})
+
+
+def _tenant_from_query(query: str = "", payload: Optional[Dict] = None) -> str:
+    """Resolve tenant only from an internal query or verified tenant context."""
+    from app.core.tenant_context import get_tenant_context
+    from app.core.jarvis_pipeline.jarvis_storage import validate_tenant_id
+
+    payload_tenant = (payload or {}).get("tenant_id")
+    payload_company = (payload or {}).get("company_id")
+    if payload_tenant and payload_company and payload_tenant != payload_company:
+        raise ValueError("Conflicting tenant identifiers in storage payload")
+    tenant_id = payload_tenant or payload_company
+    for key, value in parse_qsl(query, keep_blank_values=True):
+        if key in {"tenant_id", "company_id"} and value.startswith("eq."):
+            requested = value[3:]
+            if tenant_id and tenant_id != requested:
+                raise ValueError("Conflicting tenant filters")
+            tenant_id = requested
+    active = get_tenant_context()
+    if active and tenant_id and active != tenant_id:
+        raise PermissionError("Tenant context does not match requested storage tenant")
+    tenant_id = tenant_id or active
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise RuntimeError("Verified tenant context is required for Jarvis storage")
+    return validate_tenant_id(tenant_id)
+
+
+def _postgrest_condition(key: str, expression: str, params: Dict, index: int) -> str:
+    """Translate a deliberately small, safe PostgREST filter subset to SQL."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        raise ValueError("Unsupported storage filter field")
+    if key in {"tenant_id", "company_id"}:
+        column = "tenant_id"
+    elif key == "id":
+        column = "id"
+    elif key in {"created_at", "updated_at"}:
+        column = key
+    else:
+        column = None
+
+    if "." not in expression:
+        raise ValueError("Unsupported storage filter operator")
+    operator, value = expression.split(".", 1)
+    field = f"payload ->> :field_{index}" if column is None else column
+    if column is None:
+        params[f"field_{index}"] = key
+
+    if operator == "is" and value == "null":
+        return f"{field} IS NULL"
+    if operator == "is" and value in {"true", "false"}:
+        operator, value = "eq", value
+    if operator == "in" and value.startswith("(") and value.endswith(")"):
+        values = [part.strip().strip('"') for part in value[1:-1].split(",") if part.strip()]
+        if not values:
+            return "FALSE"
+        names = []
+        for offset, item in enumerate(values):
+            name = f"v_{index}_{offset}"
+            params[name] = item
+            names.append(f":{name}")
+        return f"{field} IN ({', '.join(names)})"
+
+    sql_operator = {
+        "eq": "=", "neq": "<>", "gt": ">", "gte": ">=",
+        "lt": "<", "lte": "<=", "like": "LIKE", "ilike": "ILIKE",
+    }.get(operator)
+    if not sql_operator:
+        raise ValueError("Unsupported storage filter operator")
+    param = f"v_{index}"
+    if operator in {"like", "ilike"}:
+        params[param] = value.replace("*", "%")
+    elif operator in {"gt", "gte", "lt", "lte"} and re.fullmatch(r"-?\d+(?:\.\d+)?", value):
+        field = f"CAST({field} AS NUMERIC)"
+        params[param] = value
+    else:
+        params[param] = value
+    return f"{field} {sql_operator} :{param}"
+
+
+async def _run_storage(callable_):
+    return await asyncio.to_thread(callable_)
 
 # Table name prefix — all Jarvis tables start with jarvis_
 TABLE_NOTIFICATIONS = "jarvis_notifications"
@@ -106,7 +202,7 @@ class StorageBackend(ABC):
         ...
 
     @abstractmethod
-    async def get_notification(self, key: str) -> Optional[Dict[str, Any]]:
+    async def get_notification(self, key: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Get notification by key (PARWA-NFY-XXX)."""
         ...
 
@@ -121,12 +217,12 @@ class StorageBackend(ABC):
         ...
 
     @abstractmethod
-    async def resolve_notification(self, key: str) -> bool:
+    async def resolve_notification(self, key: str, tenant_id: Optional[str] = None) -> bool:
         """Mark notification as resolved."""
         ...
 
     @abstractmethod
-    async def dismiss_notification(self, key: str) -> bool:
+    async def dismiss_notification(self, key: str, tenant_id: Optional[str] = None) -> bool:
         """Mark notification as read."""
         ...
 
@@ -155,7 +251,7 @@ class StorageBackend(ABC):
         ...
 
     @abstractmethod
-    async def revoke_flag(self, flag_id: str, revoked_by: str) -> bool:
+    async def revoke_flag(self, flag_id: str, revoked_by: str, tenant_id: Optional[str] = None) -> bool:
         """Revoke a system flag."""
         ...
 
@@ -401,7 +497,7 @@ class StorageBackend(ABC):
         ...
 
     @abstractmethod
-    async def resolve_inbox_message(self, message_id: str) -> bool:
+    async def resolve_inbox_message(self, message_id: str, tenant_id: Optional[str] = None) -> bool:
         """Mark inbox message as resolved."""
         ...
 
@@ -508,7 +604,7 @@ class StorageBackend(ABC):
         ...
 
     @abstractmethod
-    async def resolve_quality_alert(self, alert_id: str) -> bool:
+    async def resolve_quality_alert(self, alert_id: str, tenant_id: Optional[str] = None) -> bool:
         """Mark a quality alert as resolved."""
         ...
 
@@ -677,8 +773,11 @@ class InMemoryBackend(StorageBackend):
         logger.info("NFY created: %s type=%s score=%.3f [%s]", key, ntype, priority_score, tenant_id)
         return nf
 
-    async def get_notification(self, key: str) -> Optional[Dict[str, Any]]:
-        return self._notifications.get(key)
+    async def get_notification(self, key: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        record = self._notifications.get(key)
+        if record and tenant_id and record.get("tenant_id") != tenant_id:
+            return None
+        return record
 
     async def get_notifications(
         self,
@@ -697,19 +796,23 @@ class InMemoryBackend(StorageBackend):
             if priority_order.get(n["priority"], 99) > min_rank:
                 continue
             results.append(n)
-        results.sort(key=lambda x: (-priority_order.get(x["priority"], 99), -x["created_at"]))
+        results.sort(key=lambda x: (priority_order.get(x["priority"], 99), -float(x["created_at"])))
         return results
 
-    async def resolve_notification(self, key: str) -> bool:
+    async def resolve_notification(self, key: str, tenant_id: Optional[str] = None) -> bool:
         n = self._notifications.get(key)
+        if n and tenant_id and n.get("tenant_id") != tenant_id:
+            return False
         if n and not n["is_resolved"]:
             n["is_resolved"] = True
             n["resolved_at"] = time.time()
             return True
         return False
 
-    async def dismiss_notification(self, key: str) -> bool:
+    async def dismiss_notification(self, key: str, tenant_id: Optional[str] = None) -> bool:
         n = self._notifications.get(key)
+        if n and tenant_id and n.get("tenant_id") != tenant_id:
+            return False
         if n:
             n["is_read"] = True
             return True
@@ -765,9 +868,9 @@ class InMemoryBackend(StorageBackend):
             active.append(f)
         return active
 
-    async def revoke_flag(self, flag_id: str, revoked_by: str) -> bool:
+    async def revoke_flag(self, flag_id: str, revoked_by: str, tenant_id: Optional[str] = None) -> bool:
         for f in self._flags:
-            if f["id"] == flag_id and f["revoked_at"] is None:
+            if f["id"] == flag_id and f["revoked_at"] is None and (not tenant_id or f.get("tenant_id") == tenant_id):
                 f["revoked_at"] = datetime.now(timezone.utc).isoformat()
                 logger.info("FLAG revoked: %s by %s", flag_id, revoked_by)
                 return True
@@ -961,9 +1064,9 @@ class InMemoryBackend(StorageBackend):
             msgs = [m for m in msgs if m["status"] == "pending"]
         return sorted(msgs, key=lambda m: m["created_at"], reverse=True)
 
-    async def resolve_inbox_message(self, message_id: str) -> bool:
+    async def resolve_inbox_message(self, message_id: str, tenant_id: Optional[str] = None) -> bool:
         for m in self._inbox:
-            if m["id"] == message_id and m["status"] == "pending":
+            if m["id"] == message_id and m["status"] == "pending" and (not tenant_id or m.get("tenant_id") == tenant_id):
                 m["status"] = "resolved"
                 m["resolved_at"] = datetime.now(timezone.utc).isoformat()
                 return True
@@ -1627,9 +1730,9 @@ class InMemoryBackend(StorageBackend):
             results = [a for a in results if a["alert_type"] == alert_type]
         return sorted(results, key=lambda a: a["created_at"], reverse=True)
 
-    async def resolve_quality_alert(self, alert_id: str) -> bool:
+    async def resolve_quality_alert(self, alert_id: str, tenant_id: Optional[str] = None) -> bool:
         for a in self._quality_alerts:
-            if a["id"] == alert_id and not a["is_resolved"]:
+            if a["id"] == alert_id and not a["is_resolved"] and (not tenant_id or a.get("tenant_id") == tenant_id):
                 a["is_resolved"] = True
                 a["resolved_at"] = datetime.now(timezone.utc).isoformat()
                 return True
@@ -1874,64 +1977,144 @@ class InMemoryBackend(StorageBackend):
 
 
 # ═══════════════════════════════════════════════════════════════
-# SUPABASE BACKEND (httpx → PostgREST, no new deps)
+# POSTGRESQL BACKEND (restricted JSONB compatibility storage)
 # ═══════════════════════════════════════════════════════════════
 
-class SupabaseBackend(StorageBackend):
-    """Supabase storage via REST API (PostgREST). Uses httpx.
-
-    Requires env vars: SUPABASE_URL, SUPABASE_ANON_KEY
-    """
+class PostgresBackend(StorageBackend):
+    """Jarvis collection compatibility layer over restricted PostgreSQL."""
 
     def __init__(self):
-        if not SUPABASE_URL or not SUPABASE_ANON_KEY:
-            raise ValueError("SUPABASE_URL and SUPABASE_ANON_KEY must be set")
-        self._url = SUPABASE_URL.rstrip("/")
-        self._headers = {
-            "apikey": SUPABASE_ANON_KEY,
-            "Authorization": f"Bearer {SUPABASE_ANON_KEY}",
-            "Content-Type": "application/json",
-            "Prefer": "return=representation",
-        }
-        self._client = None  # Lazy init on first use
+        if not JARVIS_DATABASE_URL and IS_PRODUCTION:
+            raise RuntimeError("JARVIS_DATABASE_URL is required in production")
+        self._client = None
 
-    async def _get_client(self):
-        if self._client is None or self._client.is_closed:
-            import httpx
-            self._client = httpx.AsyncClient(
-                base_url=self._url,
-                headers=self._headers,
-                timeout=15.0,
-            )
-        return self._client
+    @staticmethod
+    def _tenant_connection(query: str = "", payload: Optional[Dict] = None):
+        from app.core.jarvis_pipeline.jarvis_storage import tenant_connection
+        return tenant_connection(_tenant_from_query(query, payload))
 
     async def _rest_get(self, table: str, query: str = "") -> List[Dict]:
-        client = await self._get_client()
-        url = f"/rest/v1/{table}"
-        if query:
-            url += f"?{query}"
-        r = await client.get(url)
-        r.raise_for_status()
-        return r.json() if r.text else []
+        if table not in LEGACY_STORAGE_TABLES:
+            raise ValueError("Jarvis storage collection is not allowlisted")
+        pairs = parse_qsl(query, keep_blank_values=True)
+        controls = {"select", "order", "limit", "offset"}
+        params: Dict[str, Any] = {"store_name": table}
+        clauses = ["store_name = :store_name"]
+        for index, (key, value) in enumerate(pairs):
+            if key in controls:
+                continue
+            clauses.append(_postgrest_condition(key, value, params, index))
+        where_sql = " AND ".join(clauses)
+        order_sql = ""
+        order = next((value for key, value in pairs if key == "order"), "")
+        if order:
+            order_parts = []
+            for item in order.split(","):
+                field, _, direction = item.partition(".")
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field):
+                    raise ValueError("Unsupported storage sort field")
+                if field == "priority":
+                    expr = (
+                        "CASE payload ->> 'priority' "
+                        "WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 "
+                        "WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END"
+                    )
+                else:
+                    expr = field if field in {"created_at", "updated_at", "id"} else f"payload ->> '{field}'"
+                order_parts.append(f"{expr} {'DESC' if direction.lower() == 'desc' else 'ASC'}")
+            order_sql = " ORDER BY " + ", ".join(order_parts)
+        limit_raw = next((value for key, value in pairs if key == "limit"), "100")
+        offset_raw = next((value for key, value in pairs if key == "offset"), "0")
+        limit = min(max(int(limit_raw), 1), 5000)
+        offset = max(int(offset_raw), 0)
+        params.update({"limit": limit, "offset": offset})
+        tenant = _tenant_from_query(query)
+        from sqlalchemy import text
+        def execute():
+            from app.core.jarvis_pipeline.jarvis_storage import tenant_connection
+            with tenant_connection(tenant) as connection:
+                rows = connection.execute(text(
+                    "SELECT id, tenant_id, payload, created_at, updated_at "
+                    f"FROM public.jarvis_legacy_records WHERE {where_sql}"
+                    f"{order_sql} LIMIT :limit OFFSET :offset"
+                ), params).mappings().all()
+                result = []
+                for row in rows:
+                    payload = dict(row["payload"] or {})
+                    payload.setdefault("id", row["id"])
+                    payload.setdefault("tenant_id", row["tenant_id"])
+                    payload.setdefault("created_at", row["created_at"].isoformat() if row["created_at"] else None)
+                    payload.setdefault("updated_at", row["updated_at"].isoformat() if row["updated_at"] else None)
+                    result.append(payload)
+                return result
+        return await _run_storage(execute)
 
     async def _rest_post(self, table: str, data: Dict) -> Dict:
-        client = await self._get_client()
-        r = await client.post(f"/rest/v1/{table}", json=data)
-        r.raise_for_status()
-        result = r.json()
-        if isinstance(result, list) and result:
-            return result[0]
-        return result
+        if table not in LEGACY_STORAGE_TABLES:
+            raise ValueError("Jarvis storage collection is not allowlisted")
+        tenant = _tenant_from_query(payload=data)
+        record = dict(data)
+        record["tenant_id"] = tenant
+        record.setdefault("id", str(uuid.uuid4()))
+        now = datetime.now(timezone.utc).isoformat()
+        record.setdefault("created_at", now)
+        record.setdefault("updated_at", now)
+        from sqlalchemy import text
+        def execute():
+            from app.core.jarvis_pipeline.jarvis_storage import tenant_connection
+            with tenant_connection(tenant) as connection:
+                row = connection.execute(text(
+                    "INSERT INTO public.jarvis_legacy_records "
+                    "(id, tenant_id, store_name, payload, created_at, updated_at) "
+                    "VALUES (:id, :tenant_id, :store_name, CAST(:payload AS JSONB), NOW(), NOW()) "
+                    "RETURNING id, tenant_id, payload, created_at, updated_at"
+                ), {"id": record["id"], "tenant_id": tenant, "store_name": table,
+                    "payload": json.dumps(record)}).mappings().one()
+                saved = dict(row["payload"] or {})
+                saved.setdefault("id", row["id"])
+                saved.setdefault("tenant_id", row["tenant_id"])
+                return saved
+        return await _run_storage(execute)
 
     async def _rest_patch(self, table: str, filter_query: str, data: Dict) -> List[Dict]:
-        client = await self._get_client()
-        r = await client.patch(f"/rest/v1/{table}?{filter_query}", json=data)
-        r.raise_for_status()
-        return r.json() if r.text else []
+        if table not in LEGACY_STORAGE_TABLES:
+            raise ValueError("Jarvis storage collection is not allowlisted")
+        tenant = _tenant_from_query(filter_query)
+        patch = dict(data)
+        if any(key in patch and str(patch[key]) != tenant for key in ("tenant_id", "company_id")):
+            raise PermissionError("Tenant reassignment is not permitted")
+        patch.pop("company_id", None)
+        patch.pop("tenant_id", None)
+        pairs = parse_qsl(filter_query, keep_blank_values=True)
+        params: Dict[str, Any] = {"store_name": table}
+        clauses = ["store_name = :store_name"]
+        for index, (key, value) in enumerate(pairs):
+            if key in {"select", "order", "limit", "offset"}:
+                continue
+            clauses.append(_postgrest_condition(key, value, params, index))
+        params["patch"] = json.dumps(patch)
+        from sqlalchemy import text
+        def execute():
+            from app.core.jarvis_pipeline.jarvis_storage import tenant_connection
+            with tenant_connection(tenant) as connection:
+                rows = connection.execute(text(
+                    "UPDATE public.jarvis_legacy_records "
+                    "SET payload = payload || CAST(:patch AS JSONB), updated_at = NOW() "
+                    f"WHERE {' AND '.join(clauses)} "
+                    "RETURNING id, tenant_id, payload, created_at, updated_at"
+                ), params).mappings().all()
+                result = []
+                for row in rows:
+                    item = dict(row["payload"] or {})
+                    item.setdefault("id", row["id"])
+                    item.setdefault("tenant_id", row["tenant_id"])
+                    result.append(item)
+                return result
+        return await _run_storage(execute)
 
     async def close(self):
-        if self._client and not self._client.is_closed:
-            await self._client.aclose()
+        from app.core.jarvis_pipeline.jarvis_storage import reset_engine
+        await _run_storage(reset_engine)
 
     # ── Notifications ────────────────────────────────────────
 
@@ -1977,16 +2160,16 @@ class SupabaseBackend(StorageBackend):
             "batch_key": batch_key,
             "source_data": source_data or {},
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
-    async def get_notification(self, key: str) -> Optional[Dict[str, Any]]:
+    async def get_notification(self, key: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         results = await self._rest_get(
             TABLE_NOTIFICATIONS,
-            f"notification_key=eq.{key}&limit=1"
+            f"notification_key=eq.{key}&tenant_id=eq.{tenant_id or _tenant_from_query()}&limit=1"
         )
         if results:
-            results[0]["backend"] = "supabase"
+            results[0]["backend"] = "postgres"
             return results[0]
         return None
 
@@ -2001,22 +2184,46 @@ class SupabaseBackend(StorageBackend):
             query += "&is_resolved=eq.false"
         query += "&order=priority.asc,created_at.desc&limit=100"
         results = await self._rest_get(TABLE_NOTIFICATIONS, query)
-        for r in results:
-            r["backend"] = "supabase"
-        return results
+        priority_order = {
+            PRIORITY_CRITICAL: 0, PRIORITY_HIGH: 1,
+            PRIORITY_MEDIUM: 2, PRIORITY_LOW: 3,
+        }
+        min_rank = priority_order.get(min_priority, 99) if min_priority else 99
+        filtered = [
+            item for item in results
+            if priority_order.get(str(item.get("priority", "")).upper(), 99) <= min_rank
+        ]
 
-    async def resolve_notification(self, key: str) -> bool:
+        def sort_key(item: Dict[str, Any]):
+            created_at = item.get("created_at")
+            try:
+                if isinstance(created_at, (int, float)):
+                    timestamp = float(created_at)
+                else:
+                    raw = str(created_at or "").replace("Z", "+00:00")
+                    parsed = datetime.fromisoformat(raw) if raw else None
+                    timestamp = parsed.timestamp() if parsed else 0.0
+            except (TypeError, ValueError, OverflowError):
+                timestamp = 0.0
+            return (priority_order.get(str(item.get("priority", "")).upper(), 99), -timestamp)
+
+        filtered.sort(key=sort_key)
+        for item in filtered:
+            item["backend"] = "postgres"
+        return filtered
+
+    async def resolve_notification(self, key: str, tenant_id: Optional[str] = None) -> bool:
         results = await self._rest_patch(
             TABLE_NOTIFICATIONS,
-            f"notification_key=eq.{key}&is_resolved=eq.false",
+            f"notification_key=eq.{key}&tenant_id=eq.{tenant_id or _tenant_from_query()}&is_resolved=eq.false",
             {"is_resolved": True, "resolved_at": datetime.now(timezone.utc).isoformat()},
         )
         return len(results) > 0
 
-    async def dismiss_notification(self, key: str) -> bool:
+    async def dismiss_notification(self, key: str, tenant_id: Optional[str] = None) -> bool:
         results = await self._rest_patch(
             TABLE_NOTIFICATIONS,
-            f"notification_key=eq.{key}",
+            f"notification_key=eq.{key}&tenant_id=eq.{tenant_id or _tenant_from_query()}",
             {"is_read": True},
         )
         return len(results) > 0
@@ -2044,7 +2251,7 @@ class SupabaseBackend(StorageBackend):
             "reason": reason,
             "expires_at": expires_at,
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
     async def get_active_flags(
@@ -2053,7 +2260,7 @@ class SupabaseBackend(StorageBackend):
         query = f"tenant_id=eq.{tenant_id}&revoked_at=is.null"
         if flag_type:
             query += f"&flag_type=eq.{flag_type}"
-        # Note: expires_at filtering done client-side (PostgREST can't do complex date comparisons easily)
+        # Expiry filtering is applied in application code for consistent adapter behavior.
         results = await self._rest_get(TABLE_FLAGS, query)
         now = datetime.now(timezone.utc)
         active = []
@@ -2066,10 +2273,10 @@ class SupabaseBackend(StorageBackend):
             active.append(f)
         return active
 
-    async def revoke_flag(self, flag_id: str, revoked_by: str) -> bool:
+    async def revoke_flag(self, flag_id: str, revoked_by: str, tenant_id: Optional[str] = None) -> bool:
         results = await self._rest_patch(
             TABLE_FLAGS,
-            f"id=eq.{flag_id}&revoked_at=is.null",
+            f"id=eq.{flag_id}&tenant_id=eq.{tenant_id or _tenant_from_query()}&revoked_at=is.null",
             {"revoked_at": datetime.now(timezone.utc).isoformat()},
         )
         return len(results) > 0
@@ -2107,7 +2314,7 @@ class SupabaseBackend(StorageBackend):
             "previous_hash": prev_hash,
             "current_hash": current_hash,
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
     async def get_audit_trail(
@@ -2122,7 +2329,7 @@ class SupabaseBackend(StorageBackend):
         query += f"&order=created_at.desc&limit={limit}"
         results = await self._rest_get(TABLE_AUDIT, query)
         for r in results:
-            r["backend"] = "supabase"
+            r["backend"] = "postgres"
         return results
 
     # ── Quality Scores ───────────────────────────────────────
@@ -2152,11 +2359,11 @@ class SupabaseBackend(StorageBackend):
             "tokens_used": tokens_used,
             "model_used": model_used,
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
     async def get_quality_stats(self, tenant_id: str, days: int = 7) -> Dict[str, Any]:
-        # Supabase RPC would be ideal, but for now use REST + client-side agg
+        # Keep aggregation in Python so results match the in-memory adapter.
         results = await self._rest_get(
             TABLE_QUALITY_SCORES,
             f"tenant_id=eq.{tenant_id}&select=overall_score,confidence_score,resolution_path&limit=1000"
@@ -2207,7 +2414,7 @@ class SupabaseBackend(StorageBackend):
             ticket_ids.append(ticket_id)
             await self._rest_patch(
                 TABLE_BATCH_QUEUE,
-                f"id=eq.{batch['id']}",
+                f"id=eq.{batch['id']}&tenant_id=eq.{tenant_id}",
                 {
                     "ticket_ids": ticket_ids,
                     "confidence_min": min(float(batch.get("confidence_min", 1.0)), confidence),
@@ -2235,7 +2442,7 @@ class SupabaseBackend(StorageBackend):
         for batch in results:
             await self._rest_patch(
                 TABLE_BATCH_QUEUE,
-                f"id=eq.{batch['id']}",
+                f"id=eq.{batch['id']}&tenant_id=eq.{tenant_id}",
                 {"status": "flushed"},
             )
         return results
@@ -2252,7 +2459,7 @@ class SupabaseBackend(StorageBackend):
             "is_healthy": is_healthy, "response_ms": response_ms,
             "error_detail": error_detail, "status_code": status_code,
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
     async def get_integration_health(self, tenant_id: str) -> Dict[str, Any]:
@@ -2304,7 +2511,7 @@ class SupabaseBackend(StorageBackend):
             "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
             "cost_usd": cost_usd, "call_type": call_type,
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
     async def get_llm_cost_summary(self, tenant_id: str, days: int = 7) -> Dict[str, Any]:
@@ -2345,7 +2552,7 @@ class SupabaseBackend(StorageBackend):
             "stuck_reason": stuck_reason, "hours_stuck": hours_stuck,
             "escalation_tier": escalation_tier,
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
     async def get_stuck_tickets(self, tenant_id: str) -> List[Dict[str, Any]]:
@@ -2446,7 +2653,7 @@ class SupabaseBackend(StorageBackend):
             f"tenant_id=eq.{tenant_id}&agent_name=eq.{agent_name}&limit=1"
         )
         if results:
-            results[0]["backend"] = "supabase"
+            results[0]["backend"] = "postgres"
             return results[0]
         return None
 
@@ -2458,7 +2665,7 @@ class SupabaseBackend(StorageBackend):
         if existing:
             result = await self._rest_patch(
                 TABLE_AGENT_CONFIGS,
-                f"id=eq.{existing[0]['id']}",
+                f"id=eq.{existing[0]['id']}&tenant_id=eq.{tenant_id}",
                 updates,
             )
             if result:
@@ -2474,7 +2681,7 @@ class SupabaseBackend(StorageBackend):
                 "skills": [],
                 **updates,
             })
-            row["backend"] = "supabase"
+            row["backend"] = "postgres"
             return row
         return None
 
@@ -2490,7 +2697,7 @@ class SupabaseBackend(StorageBackend):
             "message_type": message_type, "related_ticket": related_ticket,
             "status": "pending",
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
     async def recall_outbox_messages(self, tenant_id: str, match_filter: Optional[str] = None) -> int:
@@ -2503,7 +2710,7 @@ class SupabaseBackend(StorageBackend):
         for msg in results:
             await self._rest_patch(
                 "jarvis_outbox_queue",
-                f"id=eq.{msg['id']}",
+                f"id=eq.{msg['id']}&tenant_id=eq.{tenant_id}",
                 {"status": "recalled", "recalled_at": now},
             )
             count += 1
@@ -2518,7 +2725,7 @@ class SupabaseBackend(StorageBackend):
         for msg in results:
             await self._rest_patch(
                 "jarvis_outbox_queue",
-                f"id=eq.{msg['id']}",
+                f"id=eq.{msg['id']}&tenant_id=eq.{tenant_id}",
                 {"status": "voided"},
             )
             count += 1
@@ -2572,13 +2779,13 @@ class SupabaseBackend(StorageBackend):
             query += "&status=eq.pending"
         return await self._rest_get(TABLE_INBOX, query)
 
-    async def resolve_inbox_message(self, message_id: str) -> bool:
-        await self._rest_patch(
+    async def resolve_inbox_message(self, message_id: str, tenant_id: Optional[str] = None) -> bool:
+        results = await self._rest_patch(
             TABLE_INBOX,
-            f"id=eq.{message_id}",
+            f"id=eq.{message_id}&tenant_id=eq.{tenant_id or _tenant_from_query()}",
             {"status": "resolved", "resolved_at": datetime.now(timezone.utc).isoformat()},
         )
-        return True
+        return len(results) > 0
 
     # ── Training Data (Wave 4) ─────────────────────────────
 
@@ -2632,7 +2839,7 @@ class SupabaseBackend(StorageBackend):
         )
         if existing:
             eid = existing[0]["id"]
-            await self._rest_patch(TABLE_FEATURE_FLAGS, eid, {
+            await self._rest_patch(TABLE_FEATURE_FLAGS, f"id=eq.{eid}&tenant_id=eq.{tenant_id}", {
                 "flag_value": flag_value,
                 "set_by": set_by,
             })
@@ -2811,7 +3018,7 @@ class SupabaseBackend(StorageBackend):
             "related_tickets": related_tickets or [],
             "is_resolved": False,
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
     async def get_quality_alerts(
@@ -2825,10 +3032,10 @@ class SupabaseBackend(StorageBackend):
         query += "&order=created_at.desc&limit=100"
         return await self._rest_get(TABLE_QUALITY_ALERTS, query)
 
-    async def resolve_quality_alert(self, alert_id: str) -> bool:
+    async def resolve_quality_alert(self, alert_id: str, tenant_id: Optional[str] = None) -> bool:
         results = await self._rest_patch(
             TABLE_QUALITY_ALERTS,
-            f"id=eq.{alert_id}&is_resolved=eq.false",
+            f"id=eq.{alert_id}&tenant_id=eq.{tenant_id or _tenant_from_query()}&is_resolved=eq.false",
             {"is_resolved": True, "resolved_at": datetime.now(timezone.utc).isoformat()},
         )
         return len(results) > 0
@@ -2939,7 +3146,7 @@ class SupabaseBackend(StorageBackend):
             "duration_seconds": duration_seconds,
             "details": details,
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
     async def get_sla_summary(self, tenant_id: str, days: int = 30) -> Dict[str, Any]:
@@ -2979,7 +3186,7 @@ class SupabaseBackend(StorageBackend):
             f"tenant_id=eq.{tenant_id}&limit=1"
         )
         if results:
-            results[0]["backend"] = "supabase"
+            results[0]["backend"] = "postgres"
             return results[0]
         return {"tenant_id": tenant_id, "config": {}, "exists": False}
 
@@ -2993,7 +3200,7 @@ class SupabaseBackend(StorageBackend):
         if existing:
             result = await self._rest_patch(
                 TABLE_CLIENT_LEGAL,
-                f"id=eq.{existing[0]['id']}",
+                f"id=eq.{existing[0]['id']}&tenant_id=eq.{tenant_id}",
                 {"config": config, "set_by": set_by},
             )
             if result:
@@ -3004,7 +3211,7 @@ class SupabaseBackend(StorageBackend):
             "config": config,
             "set_by": set_by,
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
     # ── Customer Health & Reports (Wave 6) ───────────────
@@ -3038,7 +3245,7 @@ class SupabaseBackend(StorageBackend):
             "report_type": report_type,
             "report_data": report_data,
         })
-        row["backend"] = "supabase"
+        row["backend"] = "postgres"
         return row
 
     async def get_generated_reports(
@@ -3069,17 +3276,26 @@ class SupabaseBackend(StorageBackend):
 
     async def health_check(self) -> Dict[str, Any]:
         try:
-            client = await self._get_client()
-            r = await client.get("/rest/v1/jarvis_notifications?select=id&limit=1")
-            return {
-                "backend": "supabase",
-                "status": "healthy" if r.status_code == 200 else "degraded",
-                "url": self._url,
-            }
-        except Exception as e:
-            return {"backend": "supabase", "status": "error", "error": str(e)}
+            from sqlalchemy import text
+            def execute():
+                from app.core.jarvis_pipeline.jarvis_storage import restricted_connection
+                with restricted_connection() as connection:
+                    identity = connection.execute(text("SELECT current_user")).scalar_one()
+                    if identity != "jarvis_storage_app":
+                        raise RuntimeError("Restricted Jarvis database role was not assumed")
+                    connection.execute(text("SELECT COUNT(*) FROM public.jarvis_legacy_records"))
+                    connection.execute(text("SELECT COUNT(*) FROM public.parwa_escalation_vault"))
+            await _run_storage(execute)
+            return {"backend": "postgres", "status": "healthy"}
+        except Exception as exc:
+            logger.error("Jarvis PostgreSQL health check failed: %s", type(exc).__name__)
+            return {"backend": "postgres", "status": "unhealthy"}
 
 
+
+
+
+SupabaseBackend = PostgresBackend  # Backward-compatible import name.
 # ═══════════════════════════════════════════════════════════════
 # GLOBAL INSTANCE — auto-detect mode
 # ═══════════════════════════════════════════════════════════════
@@ -3088,29 +3304,34 @@ _backend: Optional[StorageBackend] = None
 
 
 def get_db() -> StorageBackend:
-    """Get the active storage backend. Singleton.
-
-    Auto-detects:
-      - SUPABASE_URL + SUPABASE_ANON_KEY set → SupabaseBackend
-      - Otherwise → InMemoryBackend
-    """
+    """Return restricted PostgreSQL persistence or non-production memory."""
     global _backend
     if _backend is None:
-        if SUPABASE_URL and SUPABASE_ANON_KEY:
-            logger.info("Jarvis DB: Using Supabase backend (%s)", SUPABASE_URL[:40])
-            _backend = SupabaseBackend()
+        if JARVIS_DATABASE_URL:
+            logger.info("Jarvis DB: Using restricted PostgreSQL storage")
+            _backend = PostgresBackend()
+        elif IS_PRODUCTION:
+            raise RuntimeError(
+                "JARVIS_DATABASE_URL is required in production; refusing "
+                "in-memory or public-API storage fallback."
+            )
         else:
-            logger.info("Jarvis DB: Using InMemory backend (set SUPABASE_URL for production)")
+            logger.info("Jarvis DB: Using InMemory backend (non-production only)")
             _backend = InMemoryBackend()
     return _backend
 
 
 def reset_db():
-    """Reset the global backend (for testing)."""
+    """Reset the global backend and dispose its connection pool."""
     global _backend
-    if isinstance(_backend, SupabaseBackend):
+    if isinstance(_backend, PostgresBackend):
         import asyncio
-        asyncio.get_event_loop().run_until_complete(_backend.close())
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(_backend.close())
+        else:
+            loop.create_task(_backend.close())
     _backend = None
 
 

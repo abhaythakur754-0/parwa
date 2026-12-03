@@ -57,7 +57,7 @@ async def resume_escalated_ticket(
     # ── Step 1: Load from vault ─────────────────────────────
     from app.core.escalation_vault.vault_manager import VaultManager
 
-    escalation = await VaultManager.load_for_resume(escalation_id)
+    escalation = await VaultManager.load_for_resume(escalation_id, tenant_id=tenant_id or None)
     if not escalation:
         return {
             "success": False,
@@ -252,6 +252,7 @@ ISSUES: <any issues found or "none">"""
             result=improved_response,
             quality_score=resume_quality,
             technique_log=logs,
+            tenant_id=tenant_id or escalation.get("tenant_id"),
         )
     else:
         # Mark as failed — human needs to handle directly
@@ -259,11 +260,13 @@ ISSUES: <any issues found or "none">"""
         vault_db = get_vault_db()
         # Save the result first, then override reprocess_status to FAILED
         await vault_db.update_reprocess_result(
-            escalation_id, improved_response, resume_quality, logs
+            escalation_id, improved_response, resume_quality, logs,
+            tenant_id=tenant_id or escalation.get("tenant_id"),
         )
         # Properly persist REPROCESS_FAILED status to storage
         await vault_db.update_reprocess_status_direct(
-            escalation_id, REPROCESS_FAILED
+            escalation_id, REPROCESS_FAILED,
+            tenant_id=tenant_id or escalation.get("tenant_id"),
         )
 
     # ── Step 5: Push to CRM if applicable ───────────────────
@@ -288,6 +291,7 @@ ISSUES: <any issues found or "none">"""
                 escalation_id=escalation_id,
                 status="updated" if crm_push.get("success") else "failed",
                 crm_response=crm_push,
+                tenant_id=tenant_id or escalation.get("tenant_id"),
             )
         except Exception as e:
             logger.error("Resume Pipeline: CRM push failed: %s", e)

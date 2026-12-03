@@ -409,7 +409,7 @@ async def _push_permanent_failure_to_crm_with_retry(
 
 async def create_guidance_ticket(
     escalation_id: str,
-    guidance: str,
+    guidance: Optional[str] = None,
     knowledge_context: Optional[List[Dict]] = None,
     tenant_id: str = "",
 ) -> Dict[str, Any]:
@@ -441,36 +441,10 @@ async def create_guidance_ticket(
     start = time.time()
     logs: List[Dict[str, Any]] = []
 
-    # ── Step 1: Validate guidance ───────────────────────────
-    if not guidance or len(guidance.strip()) < MIN_GUIDANCE_LENGTH:
-        return {
-            "success": False,
-            "escalation_id": escalation_id,
-            "flow": "guidance_ticket",
-            "error": f"Guidance too short (minimum {MIN_GUIDANCE_LENGTH} characters)",
-            "reprocess_result": "",
-            "reprocess_quality": 0.0,
-            "quality_passed": False,
-            "technique_log": logs,
-            "crm_push": {"success": False, "reason": "invalid_guidance"},
-            "elapsed_ms": 0,
-        }
-
-    # Truncate excessively long guidance gracefully
-    guidance_text = guidance[:MAX_GUIDANCE_LENGTH]
-    if len(guidance) > MAX_GUIDANCE_LENGTH:
-        logs.append({
-            "step": "validate",
-            "duration_ms": 0,
-            "result": f"guidance truncated from {len(guidance)} to {MAX_GUIDANCE_LENGTH} chars",
-        })
-
-    logs.append({"step": "validate", "duration_ms": 0, "result": f"guidance_len={len(guidance_text)}"})
-
-    # ── Step 2: Load escalation from vault ──────────────────
+    # ── Step 1: Load escalation from the authenticated tenant's vault ──
     from app.core.escalation_vault.vault_manager import VaultManager
 
-    escalation = await VaultManager.get_escalation(escalation_id)
+    escalation = await VaultManager.get_escalation(escalation_id, tenant_id=tenant_id or None)
     if not escalation:
         return {
             "success": False,
@@ -486,6 +460,32 @@ async def create_guidance_ticket(
         }
 
     tenant_id = tenant_id or escalation.get("tenant_id", "")
+    guidance_text = (guidance or escalation.get("human_guidance") or "").strip()
+    if len(guidance_text) < MIN_GUIDANCE_LENGTH:
+        return {
+            "success": False,
+            "escalation_id": escalation_id,
+            "flow": "guidance_ticket",
+            "error": f"No saved human guidance is available (minimum {MIN_GUIDANCE_LENGTH} characters)",
+            "reprocess_result": "",
+            "reprocess_quality": 0.0,
+            "quality_passed": False,
+            "technique_log": logs,
+            "crm_push": {"success": False, "reason": "invalid_guidance"},
+            "elapsed_ms": 0,
+        }
+
+    # Truncate excessively long guidance gracefully.
+    if len(guidance_text) > MAX_GUIDANCE_LENGTH:
+        original_length = len(guidance_text)
+        guidance_text = guidance_text[:MAX_GUIDANCE_LENGTH]
+        logs.append({
+            "step": "validate",
+            "duration_ms": 0,
+            "result": f"guidance truncated from {original_length} to {MAX_GUIDANCE_LENGTH} chars",
+        })
+    logs.append({"step": "validate", "duration_ms": 0, "result": f"guidance_len={len(guidance_text)}"})
+
     original_quality = escalation.get("quality_score", 0.0)
     original_query = escalation.get("original_query", "")
 
@@ -533,7 +533,8 @@ async def create_guidance_ticket(
     try:
         # ── Step 4: Update guidance in vault ────────────────
         await VaultManager.provide_human_guidance(
-            escalation_id, guidance_text, source="guidance_ticket"
+            escalation_id, guidance_text, source="guidance_ticket",
+            tenant_id=tenant_id or escalation.get("tenant_id"),
         )
         logs.append({"step": "update_guidance", "duration_ms": 0, "result": "guidance_saved"})
 
@@ -542,7 +543,10 @@ async def create_guidance_ticket(
             REPROCESS_PROCESSING, REPROCESS_FAILED, REPROCESS_EXHAUSTED, get_vault_db,
         )
         vault_db = get_vault_db()
-        await vault_db.update_reprocess_status_direct(escalation_id, REPROCESS_PROCESSING)
+        await vault_db.update_reprocess_status_direct(
+            escalation_id, REPROCESS_PROCESSING,
+            tenant_id=tenant_id or escalation.get("tenant_id"),
+        )
 
         # BC-017: increment the per-escalation attempt counter. When this
         # exceeds GUIDANCE_MAX_RETRIES, we fire push_permanent_failure and
@@ -552,13 +556,14 @@ async def create_guidance_ticket(
         from app.config import get_settings
         _settings = get_settings()
         _max_retries = _settings.GUIDANCE_MAX_RETRIES
-        attempt_count = await VaultManager.increment_reprocess_attempts(escalation_id)
+        attempt_count = await VaultManager.increment_reprocess_attempts(escalation_id, tenant_id=tenant_id or escalation.get("tenant_id"))
         if attempt_count < 1:
             # Do not run the LLM or CRM workflow without a durable retry count.
             # Treating a storage failure as attempt 1 can bypass the max-retry
             # safety limit and repeatedly reprocess the same escalation.
             status_updated = await vault_db.update_reprocess_status_direct(
-                escalation_id, REPROCESS_FAILED
+                escalation_id, REPROCESS_FAILED,
+                tenant_id=tenant_id or escalation.get("tenant_id"),
             )
             if not status_updated:
                 logger.error(
@@ -719,14 +724,19 @@ Write the complete customer response:"""
                 result=improved_response,
                 quality_score=guidance_quality,
                 technique_log=logs,
+                tenant_id=tenant_id or escalation.get("tenant_id"),
             )
         elif is_exhausted:
             # BC-017 Gap 3: terminal state — AI gave up. Mark exhausted so
             # batch_guidance_tickets stops re-queuing this escalation.
             await vault_db.update_reprocess_result(
-                escalation_id, improved_response, guidance_quality, logs
+                escalation_id, improved_response, guidance_quality, logs,
+                tenant_id=tenant_id or escalation.get("tenant_id"),
             )
-            await vault_db.update_reprocess_status_direct(escalation_id, REPROCESS_EXHAUSTED)
+            await vault_db.update_reprocess_status_direct(
+                escalation_id, REPROCESS_EXHAUSTED,
+                tenant_id=tenant_id or escalation.get("tenant_id"),
+            )
             logs.append({
                 "step": "exhausted",
                 "duration_ms": 0,
@@ -736,9 +746,13 @@ Write the complete customer response:"""
             # Still under the retry limit — mark as failed so batch can re-queue.
             from app.core.escalation_vault.vault_db import REPROCESS_FAILED
             await vault_db.update_reprocess_result(
-                escalation_id, improved_response, guidance_quality, logs
+                escalation_id, improved_response, guidance_quality, logs,
+                tenant_id=tenant_id or escalation.get("tenant_id"),
             )
-            await vault_db.update_reprocess_status_direct(escalation_id, REPROCESS_FAILED)
+            await vault_db.update_reprocess_status_direct(
+                escalation_id, REPROCESS_FAILED,
+                tenant_id=tenant_id or escalation.get("tenant_id"),
+            )
 
         # ── Step 10: CRM push (3 paths) ───────────────────
         #   - passed → push_resume_result (BC-017 Gap 2: retry + DLQ)
@@ -775,6 +789,7 @@ Write the complete customer response:"""
                     escalation_id=escalation_id,
                     status="updated" if crm_status == "success" else "failed",
                     crm_response=crm_push,
+                    tenant_id=tenant_id or escalation.get("tenant_id"),
                 )
             except Exception as e:
                 logger.error("Guidance Ticket: CRM resume push failed: %s", e)
@@ -820,6 +835,7 @@ Write the complete customer response:"""
                     escalation_id=escalation_id,
                     status="updated" if pf_status == "success" else "failed",
                     crm_response=crm_push,
+                    tenant_id=tenant_id or escalation.get("tenant_id"),
                 )
                 # Vault stays in REPROCESS_EXHAUSTED (already set above) so
                 # batch_guidance_tickets stops re-queuing this escalation.

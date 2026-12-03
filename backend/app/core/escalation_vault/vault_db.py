@@ -1,24 +1,16 @@
 """
-Escalation Vault — Dual-Mode Storage Backend
+Escalation Vault — tenant-isolated persistence
 
-Stores full PARWA pipeline state when a ticket is escalated (Node 8 fails),
-so that PARWA can resume processing after human provides guidance via JARVIS.
-
-Also tracks CRM push-back status for round-trip ticket updates.
-
-Modes:
-  1. InMemory (default) — zero deps, works immediately for dev/testing
-  2. Supabase (production) — uses httpx → Supabase REST API (PostgREST)
-
-Auto-detection: if SUPABASE_URL + SUPABASE_ANON_KEY env vars set → Supabase.
-Otherwise → InMemory.
+Production uses the restricted PostgreSQL role shared with Jarvis storage.
+Every query runs in a transaction with a transaction-local tenant and forced
+RLS. In-memory persistence is permitted only outside production.
 
 Table: parwa_escalation_vault
 """
 from __future__ import annotations
 
-import base64
 import json
+import asyncio
 import logging
 import os
 import threading
@@ -26,50 +18,25 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
+from urllib.parse import parse_qsl
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("parwa.escalation_vault")
 
 # ── Config ────────────────────────────────────────────────────
 
-def _get_supabase_config():
-    """Get server-only Supabase vault settings without exposing key material."""
+def _get_storage_config():
     try:
-        from app.config import get_settings
-        settings = get_settings()
-        return (
-            settings.SUPABASE_URL,
-            settings.SUPABASE_SERVICE_ROLE_KEY,
-            settings.is_production,
-        )
+        # Use the single connection resolver shared with Jarvis collections so
+        # the vault derives the same restricted Session Pooler URL and password.
+        from app.core.jarvis_pipeline.jarvis_storage import _get_config
+        return _get_config()
     except Exception:
         environment = os.environ.get("ENVIRONMENT", "development").lower()
-        return (
-            os.environ.get("SUPABASE_URL", ""),
-            os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""),
-            environment == "production",
-        )
+        return os.environ.get("JARVIS_DATABASE_URL", ""), environment == "production"
 
 
-SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, IS_PRODUCTION = _get_supabase_config()
-
-
-def _is_server_privileged_key(value: str) -> bool:
-    """Accept a Supabase secret key or a legacy JWT with role=service_role."""
-    if not isinstance(value, str) or not value:
-        return False
-    if value.startswith("sb_secret_") and len(value) > len("sb_secret_") + 16:
-        return True
-    try:
-        parts = value.split(".")
-        if len(parts) != 3:
-            return False
-        payload = parts[1]
-        payload += "=" * (-len(payload) % 4)
-        claims = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
-        return claims.get("role") == "service_role"
-    except Exception:
-        return False
+JARVIS_DATABASE_URL, IS_PRODUCTION = _get_storage_config()
 
 TABLE_VAULT = "parwa_escalation_vault"
 
@@ -125,17 +92,17 @@ class VaultStorageBackend(ABC):
         ...
 
     @abstractmethod
-    async def get_escalation(self, escalation_id: str) -> Optional[Dict[str, Any]]:
+    async def get_escalation(self, escalation_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Get escalation by ID."""
         ...
 
     @abstractmethod
-    async def get_escalation_by_ticket(self, ticket_id: str) -> Optional[Dict[str, Any]]:
+    async def get_escalation_by_ticket(self, ticket_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Get escalation by original PARWA ticket ID."""
         ...
 
     @abstractmethod
-    async def get_escalation_by_notification(self, notification_key: str) -> Optional[Dict[str, Any]]:
+    async def get_escalation_by_notification(self, notification_key: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Get escalation by PARWA-NFY notification key."""
         ...
 
@@ -146,7 +113,8 @@ class VaultStorageBackend(ABC):
 
     @abstractmethod
     async def update_human_guidance(
-        self, escalation_id: str, guidance: str, source: str = "jarvis_chat"
+        self, escalation_id: str, guidance: str, source: str = "jarvis_chat",
+        tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Update human guidance for an escalation."""
         ...
@@ -155,20 +123,21 @@ class VaultStorageBackend(ABC):
     async def update_reprocess_result(
         self, escalation_id: str, result: str, quality_score: float,
         technique_log: Optional[List[Dict]] = None,
+        tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Save the resume pipeline result."""
         ...
 
     @abstractmethod
     async def update_reprocess_status_direct(
-        self, escalation_id: str, status: str,
+        self, escalation_id: str, status: str, tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Directly update reprocess_status (e.g. to FAILED after initial DONE)."""
         ...
 
     @abstractmethod
     async def increment_reprocess_attempts(
-        self, escalation_id: str,
+        self, escalation_id: str, tenant_id: Optional[str] = None,
     ) -> int:
         """BC-017: Atomically increment the reprocess_attempts counter.
 
@@ -182,14 +151,14 @@ class VaultStorageBackend(ABC):
     @abstractmethod
     async def update_crm_status(
         self, escalation_id: str, status: str, crm_ticket_id: str = "",
-        crm_response: Optional[Dict] = None,
+        crm_response: Optional[Dict] = None, tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Update CRM push-back status."""
         ...
 
     @abstractmethod
     async def claim_escalation(
-        self, escalation_id: str, agent_id: str,
+        self, escalation_id: str, agent_id: str, tenant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """BC-016: Atomically claim an escalation for human processing.
 
@@ -314,20 +283,20 @@ class InMemoryVaultDB(VaultStorageBackend):
                      record["notification_key"])
         return record
 
-    def _find(self, key: str, field: str) -> Optional[Dict[str, Any]]:
+    def _find(self, key: str, field: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         for r in self._vault:
-            if r[field] == key:
+            if r[field] == key and (tenant_id is None or r.get("tenant_id") == tenant_id):
                 return r
         return None
 
-    async def get_escalation(self, escalation_id: str) -> Optional[Dict[str, Any]]:
-        return self._find(escalation_id, "escalation_id")
+    async def get_escalation(self, escalation_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        return self._find(escalation_id, "escalation_id", tenant_id)
 
-    async def get_escalation_by_ticket(self, ticket_id: str) -> Optional[Dict[str, Any]]:
-        return self._find(ticket_id, "original_ticket_id")
+    async def get_escalation_by_ticket(self, ticket_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        return self._find(ticket_id, "original_ticket_id", tenant_id)
 
-    async def get_escalation_by_notification(self, notification_key: str) -> Optional[Dict[str, Any]]:
-        return self._find(notification_key, "notification_key")
+    async def get_escalation_by_notification(self, notification_key: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        return self._find(notification_key, "notification_key", tenant_id)
 
     async def get_pending_resumes(self, tenant_id: str) -> List[Dict[str, Any]]:
         return [
@@ -338,10 +307,11 @@ class InMemoryVaultDB(VaultStorageBackend):
         ]
 
     async def update_human_guidance(
-        self, escalation_id: str, guidance: str, source: str = "jarvis_chat"
+        self, escalation_id: str, guidance: str, source: str = "jarvis_chat",
+        tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         with self._lock:
-            record = self._find(escalation_id, "escalation_id")
+            record = self._find(escalation_id, "escalation_id", tenant_id)
             if not record:
                 return None
             now = datetime.now(timezone.utc).isoformat()
@@ -356,9 +326,10 @@ class InMemoryVaultDB(VaultStorageBackend):
     async def update_reprocess_result(
         self, escalation_id: str, result: str, quality_score: float,
         technique_log: Optional[List[Dict]] = None,
+        tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         with self._lock:
-            record = self._find(escalation_id, "escalation_id")
+            record = self._find(escalation_id, "escalation_id", tenant_id)
             if not record:
                 return None
             now = datetime.now(timezone.utc).isoformat()
@@ -373,10 +344,10 @@ class InMemoryVaultDB(VaultStorageBackend):
             return record
 
     async def update_reprocess_status_direct(
-        self, escalation_id: str, status: str,
+        self, escalation_id: str, status: str, tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         with self._lock:
-            record = self._find(escalation_id, "escalation_id")
+            record = self._find(escalation_id, "escalation_id", tenant_id)
             if not record:
                 return None
             record["reprocess_status"] = status
@@ -385,14 +356,14 @@ class InMemoryVaultDB(VaultStorageBackend):
             return record
 
     async def increment_reprocess_attempts(
-        self, escalation_id: str,
+        self, escalation_id: str, tenant_id: Optional[str] = None,
     ) -> int:
         """BC-017: Atomically increment reprocess_attempts (InMemory).
 
         Returns the new counter value. Returns -1 if escalation not found.
         """
         with self._lock:
-            record = self._find(escalation_id, "escalation_id")
+            record = self._find(escalation_id, "escalation_id", tenant_id)
             if not record:
                 return -1
             record["reprocess_attempts"] = (record.get("reprocess_attempts") or 0) + 1
@@ -406,10 +377,10 @@ class InMemoryVaultDB(VaultStorageBackend):
 
     async def update_crm_status(
         self, escalation_id: str, status: str, crm_ticket_id: str = "",
-        crm_response: Optional[Dict] = None,
+        crm_response: Optional[Dict] = None, tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         with self._lock:
-            record = self._find(escalation_id, "escalation_id")
+            record = self._find(escalation_id, "escalation_id", tenant_id)
             if not record:
                 return None
             now = datetime.now(timezone.utc).isoformat()
@@ -423,7 +394,7 @@ class InMemoryVaultDB(VaultStorageBackend):
             return record
 
     async def claim_escalation(
-        self, escalation_id: str, agent_id: str,
+        self, escalation_id: str, agent_id: str, tenant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """BC-016: Atomic claim for the in-memory backend.
 
@@ -432,7 +403,7 @@ class InMemoryVaultDB(VaultStorageBackend):
         atomic primitive.
         """
         with self._lock:
-            record = self._find(escalation_id, "escalation_id")
+            record = self._find(escalation_id, "escalation_id", tenant_id)
             if not record:
                 return {
                     "success": False,
@@ -506,102 +477,206 @@ class InMemoryVaultDB(VaultStorageBackend):
 # SUPABASE BACKEND
 # ═══════════════════════════════════════════════════════════════
 
-class SupabaseVaultDB(VaultStorageBackend):
-    """Supabase-backed vault storage for production."""
+class PostgresVaultDB(VaultStorageBackend):
+    """PostgreSQL vault storage using the restricted Jarvis database role."""
 
-    def __init__(self):
-        self._url = SUPABASE_URL.rstrip("/")
-        self._key = SUPABASE_SERVICE_ROLE_KEY
-        self._headers = {
-            "apikey": self._key,
-            "Content-Type": "application/json",
-            "Prefer": "return=representation",
-        }
-        # New Supabase sb_secret_* keys are opaque API keys, not JWTs. They
-        # belong in apikey only; putting one in Authorization triggers
-        # Invalid JWT. Legacy service_role keys are JWTs and need both headers.
-        if not self._key.startswith("sb_secret_"):
-            self._headers["Authorization"] = f"Bearer {self._key}"
+    _JSON_TEXT_COLUMNS = frozenset({
+        "action_details", "knowledge_context", "crm_data", "customer_context",
+        "previous_attempts", "technique_log", "wiki_section_c", "wiki_patterns",
+        "escalation_context", "reprocess_technique_log", "crm_response",
+    })
+    _TIMESTAMP_COLUMNS = frozenset({
+        "claimed_at", "created_at", "updated_at", "guidance_timestamp",
+        "reprocess_started_at", "reprocess_completed_at", "crm_updated_at",
+    })
 
-    async def _post(self, path: str, body: Dict) -> Dict:
-        import httpx
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                f"{self._url}/rest/v1/{path}",
-                headers=self._headers,
-                json=body,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            row = data[0] if isinstance(data, list) and data else data
-            return self._deserialize_record(row) if isinstance(row, dict) else row
-
-    async def _patch(self, path: str, body: Dict, filters: str = "") -> Dict:
-        import httpx
-        url = f"{self._url}/rest/v1/{path}"
-        if filters:
-            url += f"?{filters}"
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.patch(url, headers=self._headers, json=body)
-            resp.raise_for_status()
-            data = resp.json()
-            row = data[0] if isinstance(data, list) and data else data
-            return self._deserialize_record(row) if isinstance(row, dict) else row
-
-    async def _get(self, path: str, filters: str = "", limit: int = 1) -> List[Dict]:
-        import httpx
-        url = f"{self._url}/rest/v1/{path}"
-        params = []
-        if filters:
-            params.append(filters)
-        params.append(f"limit={limit}")
-        params.append("order=created_at.desc")
-        if params:
-            url += "?" + "&".join(params)
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(url, headers=self._headers)
-            resp.raise_for_status()
-            rows = resp.json()
-            return [
-                self._deserialize_record(row) if isinstance(row, dict) else row
-                for row in rows
-            ] if isinstance(rows, list) else []
-
-    def _serialize(self, data: Dict) -> Dict:
-        """Serialize structured fields for their TEXT columns in Postgres."""
-        serialized = {}
-        for k, v in data.items():
-            if isinstance(v, (dict, list)):
-                serialized[k] = json.dumps(v)
+    @classmethod
+    def _serialize(cls, record: Dict[str, Any]) -> Dict[str, Any]:
+        """Convert app payload fields to the existing SQL column types."""
+        serialized: Dict[str, Any] = {}
+        for key, value in record.items():
+            if key in cls._JSON_TEXT_COLUMNS and isinstance(value, (dict, list)):
+                serialized[key] = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+            elif key in cls._TIMESTAMP_COLUMNS and isinstance(value, str):
+                raw = value.strip()
+                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
+                if parsed is not None and parsed.tzinfo is not None:
+                    parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+                serialized[key] = parsed
+            elif key in cls._TIMESTAMP_COLUMNS and isinstance(value, datetime):
+                parsed = value
+                if parsed.tzinfo is not None:
+                    parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+                serialized[key] = parsed
             else:
-                serialized[k] = v
+                serialized[key] = value
         return serialized
 
-    @staticmethod
-    def _deserialize_record(record: Dict[str, Any]) -> Dict[str, Any]:
-        """Restore structured pipeline fields read from their TEXT columns."""
-        json_fields = (
-            "action_details",
-            "knowledge_context",
-            "crm_data",
-            "customer_context",
-            "previous_attempts",
-            "technique_log",
-            "wiki_section_c",
-            "wiki_patterns",
-            "escalation_context",
-            "reprocess_technique_log",
-            "crm_response",
-        )
+    @classmethod
+    def _deserialize_record(cls, record: Dict[str, Any]) -> Dict[str, Any]:
+        """Restore JSON-text columns and datetime values to API-friendly data."""
         decoded = dict(record)
-        for field in json_fields:
-            value = decoded.get(field)
+        for key in cls._JSON_TEXT_COLUMNS:
+            value = decoded.get(key)
             if isinstance(value, str):
                 try:
-                    decoded[field] = json.loads(value)
+                    decoded[key] = json.loads(value)
                 except (TypeError, ValueError):
-                    logger.warning("Vault field %s contained invalid JSON; preserving text", field)
+                    pass
+        for key in cls._TIMESTAMP_COLUMNS:
+            value = decoded.get(key)
+            if isinstance(value, datetime):
+                decoded[key] = value.isoformat()
         return decoded
+
+    def __init__(self):
+        if not JARVIS_DATABASE_URL and IS_PRODUCTION:
+            raise RuntimeError("JARVIS_DATABASE_URL is required in production")
+
+    @staticmethod
+    def _tenant_from_query(filters: str = "", data: Optional[Dict] = None) -> str:
+        from app.core.jarvis_pipeline.jarvis_storage import current_tenant_id, validate_tenant_id
+        active_tenant = current_tenant_id()
+        requested_tenant = (data or {}).get("tenant_id")
+        payload_company = (data or {}).get("company_id")
+        if requested_tenant and payload_company and requested_tenant != payload_company:
+            raise PermissionError("Conflicting tenant identifiers in vault payload")
+        requested_tenant = requested_tenant or payload_company
+        for key, value in parse_qsl(filters, keep_blank_values=True):
+            if key == "tenant_id" and value.startswith("eq."):
+                requested = value[3:]
+                if requested_tenant and requested_tenant != requested:
+                    raise PermissionError("Conflicting tenant filters")
+                requested_tenant = requested
+        if active_tenant and requested_tenant and active_tenant != requested_tenant:
+            raise PermissionError("Tenant context does not match requested vault tenant")
+        return validate_tenant_id(active_tenant or requested_tenant)
+
+    @staticmethod
+    def _where(filters: str, params: Dict[str, Any]) -> str:
+        allowed = {
+            "tenant_id", "escalation_id", "original_ticket_id", "notification_key",
+            "escalation_source", "human_status", "reprocess_status", "reprocess_attempts",
+            "crm_status", "claimed_by_agent_id", "created_at", "updated_at",
+            "human_guidance", "guidance_source", "crm_ticket_id", "crm_provider",
+        }
+        clauses = []
+        for index, (field, expression) in enumerate(parse_qsl(filters, keep_blank_values=True)):
+            if field in {"order", "limit", "select"}:
+                continue
+            if field not in allowed or "." not in expression:
+                raise ValueError("Unsupported escalation vault filter")
+            operator, value = expression.split(".", 1)
+            sql_operator = {"eq": "=", "neq": "<>", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}.get(operator)
+            if operator == "is" and value == "null":
+                clauses.append(f"{field} IS NULL")
+                continue
+            if not sql_operator:
+                raise ValueError("Unsupported escalation vault filter operator")
+            name = f"filter_{index}"
+            params[name] = value
+            clauses.append(f"{field} {sql_operator} :{name}")
+        return " AND ".join(clauses) if clauses else "TRUE"
+
+    async def _post(self, path: str, body: Dict) -> Dict:
+        if path != TABLE_VAULT:
+            raise ValueError("Escalation vault table is not allowlisted")
+        tenant = self._tenant_from_query(data=body)
+        record = self._serialize(dict(body))
+        if isinstance(record.get("payload"), (dict, list)):
+            record["payload"] = json.dumps(record["payload"], separators=(",", ":"))
+        record["tenant_id"] = tenant
+        allowed = {
+            "escalation_id", "tenant_id", "original_ticket_id", "notification_key",
+            "escalation_source", "payload", "human_status", "reprocess_status",
+            "reprocess_attempts", "crm_status", "claimed_by_agent_id", "claimed_at",
+            "created_at", "updated_at", "original_query", "ticket_type", "complexity",
+            "required_action", "action_details", "knowledge_context", "crm_data",
+            "customer_context", "previous_attempts", "failure_analysis", "quality_score",
+            "technique_log", "variant_tier", "wiki_section_c", "wiki_patterns",
+            "escalation_context", "combined_answer", "formatted_response", "human_guidance",
+            "guidance_timestamp", "guidance_source", "reprocess_result",
+            "reprocess_quality_score", "reprocess_technique_log", "reprocess_started_at",
+            "reprocess_completed_at", "crm_ticket_id", "crm_provider", "crm_updated_at",
+            "crm_response",
+        }
+        record = {key: value for key, value in record.items() if key in allowed}
+        if not record.get("escalation_id"):
+            record["escalation_id"] = str(uuid.uuid4())
+        columns = list(record)
+        names = [f"v_{index}" for index in range(len(columns))]
+        params = {name: record[column] for name, column in zip(names, columns)}
+        sql = (
+            f"INSERT INTO public.{TABLE_VAULT} ({', '.join(columns)}) "
+            f"VALUES ({', '.join(':' + name for name in names)}) RETURNING *"
+        )
+        from sqlalchemy import text
+        def execute():
+            from app.core.jarvis_pipeline.jarvis_storage import tenant_connection
+            with tenant_connection(tenant) as connection:
+                row = connection.execute(text(sql), params).mappings().one()
+                return self._deserialize_record(dict(row))
+        return await asyncio.to_thread(execute)
+
+    async def _patch(self, path: str, body: Dict, filters: str = "") -> Dict:
+        if path != TABLE_VAULT:
+            raise ValueError("Escalation vault table is not allowlisted")
+        tenant = self._tenant_from_query(filters)
+        allowed = {
+            "human_status", "reprocess_status", "reprocess_attempts", "crm_status",
+            "claimed_by_agent_id", "claimed_at", "updated_at", "human_guidance",
+            "guidance_timestamp", "guidance_source", "reprocess_result",
+            "reprocess_quality_score", "reprocess_technique_log", "reprocess_started_at",
+            "reprocess_completed_at", "crm_ticket_id", "crm_provider", "crm_updated_at",
+            "crm_response",
+        }
+        update = self._serialize(dict(body))
+        if any(key not in allowed for key in update):
+            raise ValueError("Unsupported escalation vault update field")
+        params: Dict[str, Any] = {"tenant_id": tenant}
+        where = self._where(filters, params)
+        assignments = []
+        for index, (column, value) in enumerate(update.items()):
+            name = f"set_{index}"
+            assignments.append(f"{column} = :{name}")
+            params[name] = value
+        if not assignments:
+            return {}
+        from sqlalchemy import text
+        def execute():
+            from app.core.jarvis_pipeline.jarvis_storage import tenant_connection
+            with tenant_connection(tenant) as connection:
+                rows = connection.execute(text(
+                    f"UPDATE public.{TABLE_VAULT} SET {', '.join(assignments)} "
+                    f"WHERE tenant_id = :tenant_id AND ({where}) RETURNING *"
+                ), params).mappings().all()
+                return self._deserialize_record(dict(rows[0])) if rows else {}
+        return await asyncio.to_thread(execute)
+
+    async def _get(self, path: str, filters: str = "", limit: int = 1) -> List[Dict]:
+        if path != TABLE_VAULT:
+            raise ValueError("Escalation vault table is not allowlisted")
+        tenant = self._tenant_from_query(filters)
+        params: Dict[str, Any] = {"tenant_id": tenant, "limit": min(max(int(limit), 1), 1000)}
+        where = self._where(filters, params)
+        order = next((value for key, value in parse_qsl(filters, keep_blank_values=True) if key == "order"), "created_at.desc")
+        order_parts = []
+        for item in order.split(","):
+            field, _, direction = item.partition(".")
+            if field not in {"created_at", "updated_at", "escalation_id", "human_status", "reprocess_status"}:
+                raise ValueError("Unsupported escalation vault sort field")
+            order_parts.append(f"{field} {'DESC' if direction.lower() == 'desc' else 'ASC'}")
+        from sqlalchemy import text
+        def execute():
+            from app.core.jarvis_pipeline.jarvis_storage import tenant_connection
+            with tenant_connection(tenant) as connection:
+                rows = connection.execute(text(
+                    f"SELECT * FROM public.{TABLE_VAULT} "
+                    f"WHERE tenant_id = :tenant_id AND ({where}) "
+                    f"ORDER BY {', '.join(order_parts)} LIMIT :limit"
+                ), params).mappings().all()
+                return [self._deserialize_record(dict(row)) for row in rows]
+        return await asyncio.to_thread(execute)
 
     async def save_escalation(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Persist the same complete record shape as the in-memory backend."""
@@ -665,19 +740,28 @@ class SupabaseVaultDB(VaultStorageBackend):
 
         serialized = self._serialize(record)
         saved = await self._post(TABLE_VAULT, serialized)
-        logger.info("Vault SAVE (Supabase): escalation=%s", saved.get("escalation_id", "")[:8])
+        logger.info("Vault SAVE (PostgreSQL): escalation=%s", saved.get("escalation_id", "")[:8])
         return saved
 
-    async def get_escalation(self, escalation_id: str) -> Optional[Dict[str, Any]]:
-        results = await self._get(TABLE_VAULT, f"escalation_id=eq.{escalation_id}", limit=1)
+    async def get_escalation(self, escalation_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        filters = f"escalation_id=eq.{escalation_id}"
+        if tenant_id:
+            filters += f"&tenant_id=eq.{tenant_id}"
+        results = await self._get(TABLE_VAULT, filters, limit=1)
         return results[0] if results else None
 
-    async def get_escalation_by_ticket(self, ticket_id: str) -> Optional[Dict[str, Any]]:
-        results = await self._get(TABLE_VAULT, f"original_ticket_id=eq.{ticket_id}", limit=1)
+    async def get_escalation_by_ticket(self, ticket_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        filters = f"original_ticket_id=eq.{ticket_id}"
+        if tenant_id:
+            filters += f"&tenant_id=eq.{tenant_id}"
+        results = await self._get(TABLE_VAULT, filters, limit=1)
         return results[0] if results else None
 
-    async def get_escalation_by_notification(self, notification_key: str) -> Optional[Dict[str, Any]]:
-        results = await self._get(TABLE_VAULT, f"notification_key=eq.{notification_key}", limit=1)
+    async def get_escalation_by_notification(self, notification_key: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        filters = f"notification_key=eq.{notification_key}"
+        if tenant_id:
+            filters += f"&tenant_id=eq.{tenant_id}"
+        results = await self._get(TABLE_VAULT, filters, limit=1)
         return results[0] if results else None
 
     async def get_pending_resumes(self, tenant_id: str) -> List[Dict[str, Any]]:
@@ -685,7 +769,8 @@ class SupabaseVaultDB(VaultStorageBackend):
         return await self._get(TABLE_VAULT, filters, limit=50)
 
     async def update_human_guidance(
-        self, escalation_id: str, guidance: str, source: str = "jarvis_chat"
+        self, escalation_id: str, guidance: str, source: str = "jarvis_chat",
+        tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         now = datetime.now(timezone.utc).isoformat()
         try:
@@ -698,17 +783,18 @@ class SupabaseVaultDB(VaultStorageBackend):
                     "guidance_source": source,
                     "updated_at": now,
                 },
-                filters=f"escalation_id=eq.{escalation_id}",
+                filters=(f"escalation_id=eq.{escalation_id}" + (f"&tenant_id=eq.{tenant_id}" if tenant_id else "")),
             )
-            logger.info("Vault GUIDANCE (Supabase): escalation=%s", escalation_id[:8])
+            logger.info("Vault GUIDANCE (PostgreSQL): escalation=%s", escalation_id[:8])
             return record
         except Exception as e:
-            logger.error("Failed to update guidance in Supabase: %s", e)
+            logger.error("Failed to update guidance in PostgreSQL: %s", e)
             return None
 
     async def update_reprocess_result(
         self, escalation_id: str, result: str, quality_score: float,
         technique_log: Optional[List[Dict]] = None,
+        tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         now = datetime.now(timezone.utc).isoformat()
         try:
@@ -722,65 +808,58 @@ class SupabaseVaultDB(VaultStorageBackend):
                     "reprocess_completed_at": now,
                     "updated_at": now,
                 },
-                filters=f"escalation_id=eq.{escalation_id}",
+                filters=(f"escalation_id=eq.{escalation_id}" + (f"&tenant_id=eq.{tenant_id}" if tenant_id else "")),
             )
-            logger.info("Vault REPROCESS DONE (Supabase): escalation=%s", escalation_id[:8])
+            logger.info("Vault REPROCESS DONE (PostgreSQL): escalation=%s", escalation_id[:8])
             return record
         except Exception as e:
-            logger.error("Failed to update reprocess in Supabase: %s", e)
+            logger.error("Failed to update reprocess in PostgreSQL: %s", e)
             return None
 
     async def update_reprocess_status_direct(
-        self, escalation_id: str, status: str,
+        self, escalation_id: str, status: str, tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         now = datetime.now(timezone.utc).isoformat()
         try:
             record = await self._patch(
                 TABLE_VAULT,
                 {"reprocess_status": status, "updated_at": now},
-                filters=f"escalation_id=eq.{escalation_id}",
+                filters=(f"escalation_id=eq.{escalation_id}" + (f"&tenant_id=eq.{tenant_id}" if tenant_id else "")),
             )
-            logger.info("Vault REPROCESS STATUS (Supabase): escalation=%s status=%s", escalation_id[:8], status)
+            logger.info("Vault REPROCESS STATUS (PostgreSQL): escalation=%s status=%s", escalation_id[:8], status)
             return record
         except Exception as e:
-            logger.error("Failed to update reprocess status in Supabase: %s", e)
+            logger.error("Failed to update reprocess status in PostgreSQL: %s", e)
             return None
 
     async def increment_reprocess_attempts(
-        self, escalation_id: str,
+        self, escalation_id: str, tenant_id: Optional[str] = None,
     ) -> int:
-        """BC-017: Atomically increment reprocess_attempts (Supabase).
-
-        Uses Postgres RPC 'increment_reprocess_attempts' if available;
-        falls back to read-then-write with a row-level lock hint. Returns
-        the new counter value, or -1 on failure.
-        """
+        """Atomically increment attempts under the active tenant's RLS policy."""
         try:
-            # Use the stored-procedure RPC for true atomic increment.
-            import httpx
-            url = f"{self._url}/rest/v1/rpc/increment_reprocess_attempts"
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(
-                    url, headers=self._headers,
-                    json={"p_escalation_id": escalation_id},
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                # RPC returns the new counter as a scalar
-                if isinstance(data, int):
-                    return data
-                if isinstance(data, dict) and "new_count" in data:
-                    return int(data["new_count"])
-                # Fallback: re-read the row to get the current value
-                record = await self.get_escalation(escalation_id)
-                return record.get("reprocess_attempts", -1) if record else -1
-        except Exception as e:
-            logger.error("Failed to increment reprocess_attempts in Supabase: %s", e)
+            tenant = self._tenant_from_query(
+                f"tenant_id=eq.{tenant_id}" if tenant_id else ""
+            )
+            from sqlalchemy import text
+            def execute():
+                from app.core.jarvis_pipeline.jarvis_storage import tenant_connection
+                with tenant_connection(tenant) as connection:
+                    return connection.execute(text(
+                        "UPDATE public.parwa_escalation_vault "
+                        "SET reprocess_attempts = COALESCE(reprocess_attempts, 0) + 1, "
+                        "updated_at = timezone('utc', now()) "
+                        "WHERE tenant_id = :tenant_id AND escalation_id = :escalation_id "
+                        "RETURNING reprocess_attempts"
+                    ), {"tenant_id": tenant, "escalation_id": escalation_id}).scalar_one_or_none()
+            result = await asyncio.to_thread(execute)
+            return int(result) if result is not None else -1
+        except Exception as exc:
+            logger.error("Failed to increment reprocess_attempts in PostgreSQL: %s", type(exc).__name__)
             return -1
 
     async def update_crm_status(
         self, escalation_id: str, status: str, crm_ticket_id: str = "",
-        crm_response: Optional[Dict] = None,
+        crm_response: Optional[Dict] = None, tenant_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         now = datetime.now(timezone.utc).isoformat()
         update: Dict[str, Any] = {
@@ -795,24 +874,21 @@ class SupabaseVaultDB(VaultStorageBackend):
         try:
             record = await self._patch(
                 TABLE_VAULT, update,
-                filters=f"escalation_id=eq.{escalation_id}",
+                filters=(f"escalation_id=eq.{escalation_id}" + (f"&tenant_id=eq.{tenant_id}" if tenant_id else "")),
             )
-            logger.info("Vault CRM UPDATE (Supabase): escalation=%s", escalation_id[:8])
+            logger.info("Vault CRM UPDATE (PostgreSQL): escalation=%s", escalation_id[:8])
             return record
         except Exception as e:
-            logger.error("Failed to update CRM status in Supabase: %s", e)
+            logger.error("Failed to update CRM status in PostgreSQL: %s", e)
             return None
 
     async def claim_escalation(
-        self, escalation_id: str, agent_id: str,
+        self, escalation_id: str, agent_id: str, tenant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """BC-016: Atomic claim for the Supabase backend.
+        """Atomically claim one pending escalation inside the tenant's RLS scope.
 
-        Uses PostgREST's PATCH with two filters (escalation_id AND
-        human_status=eq.pending) which together form an atomic compare-and-set.
-        If the row was already claimed by another agent, the PATCH matches
-        zero rows and we return success=False. Returns the row's current
-        claim state (best-effort lookup).
+        PostgreSQL's conditional UPDATE is the compare-and-set: only the first
+        agent to change a pending record receives a successful RETURNING row.
         """
         now = datetime.now(timezone.utc).isoformat()
         update = {
@@ -825,12 +901,13 @@ class SupabaseVaultDB(VaultStorageBackend):
         filters = (
             f"escalation_id=eq.{escalation_id}"
             f"&human_status=eq.{HUMAN_PENDING}"
+            + (f"&tenant_id=eq.{tenant_id}" if tenant_id else "")
         )
         try:
             record = await self._patch(TABLE_VAULT, update, filters=filters)
             if record:
                 logger.info(
-                    "Vault CLAIM (Supabase): escalation=%s agent=%s",
+                    "Vault CLAIM (PostgreSQL): escalation=%s agent=%s",
                     escalation_id[:8], agent_id,
                 )
                 return {
@@ -840,7 +917,7 @@ class SupabaseVaultDB(VaultStorageBackend):
                     "reason": "claimed",
                 }
             # No row matched → either not found, or already claimed
-            current = await self.get_escalation(escalation_id)
+            current = await self.get_escalation(escalation_id, tenant_id=tenant_id)
             if not current:
                 return {
                     "success": False,
@@ -855,12 +932,12 @@ class SupabaseVaultDB(VaultStorageBackend):
                 "reason": "already_claimed" if current.get("human_status") == HUMAN_PROCESSING else "not_pending",
             }
         except Exception as e:
-            logger.error("Failed to claim escalation in Supabase: %s", e)
+            logger.error("Failed to claim escalation in PostgreSQL: %s", e)
             return {
                 "success": False,
                 "escalation_id": escalation_id,
                 "claimed_by": None,
-                "reason": f"error: {str(e)[:120]}",
+                "reason": f"error: {type(e).__name__}",
             }
 
     async def list_escalations(
@@ -881,7 +958,7 @@ class SupabaseVaultDB(VaultStorageBackend):
         return await self._get(TABLE_VAULT, filters, limit=limit)
 
     async def get_vault_stats(self, tenant_id: str) -> Dict[str, Any]:
-        # Supabase RPC or aggregated query
+        # Tenant-scoped aggregation through the restricted PostgreSQL adapter
         records = await self._get(TABLE_VAULT, f"tenant_id=eq.{tenant_id}", limit=1000)
         return {
             "tenant_id": tenant_id,
@@ -896,11 +973,19 @@ class SupabaseVaultDB(VaultStorageBackend):
 
     async def health_check(self) -> Dict[str, Any]:
         try:
-            await self._get(TABLE_VAULT, limit=1)
-            return {"backend": "supabase", "status": "healthy"}
+            from sqlalchemy import text
+            def execute():
+                from app.core.jarvis_pipeline.jarvis_storage import restricted_connection
+                with restricted_connection() as connection:
+                    connection.execute(text("SELECT 1 FROM public.parwa_escalation_vault LIMIT 1"))
+            await asyncio.to_thread(execute)
+            return {"backend": "postgres", "status": "healthy"}
         except Exception as exc:
-            logger.error("Vault Supabase health check failed: %s", type(exc).__name__)
-            return {"backend": "supabase", "status": "unhealthy"}
+            logger.error("Vault PostgreSQL health check failed: %s", type(exc).__name__)
+            return {"backend": "postgres", "status": "unhealthy"}
+
+
+
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -911,22 +996,21 @@ _vault_db_instance: Optional[VaultStorageBackend] = None
 
 
 def get_vault_db() -> VaultStorageBackend:
-    """Return durable Supabase storage, or a non-production in-memory backend."""
+    """Return restricted PostgreSQL storage, or memory only outside production."""
     global _vault_db_instance
     if _vault_db_instance is None:
-        if SUPABASE_URL and _is_server_privileged_key(SUPABASE_SERVICE_ROLE_KEY):
-            logger.info("Vault DB: Using Supabase service-role backend")
-            _vault_db_instance = SupabaseVaultDB()
+        if JARVIS_DATABASE_URL:
+            logger.info("Vault DB: Using restricted PostgreSQL backend")
+            _vault_db_instance = PostgresVaultDB()
         elif IS_PRODUCTION:
             raise RuntimeError(
-                "Production escalation vault requires SUPABASE_URL and a valid "
-                "SUPABASE_SERVICE_ROLE_KEY; refusing in-memory fallback."
+                "Production escalation vault requires JARVIS_DATABASE_URL; "
+                "refusing in-memory fallback."
             )
         else:
             logger.info("Vault DB: Using InMemory backend (non-production only)")
             _vault_db_instance = InMemoryVaultDB()
     return _vault_db_instance
-
 
 def reset_vault_db():
     """Reset vault DB singleton (for testing)."""

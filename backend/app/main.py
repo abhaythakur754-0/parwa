@@ -257,6 +257,22 @@ async def lifespan(app: FastAPI):
             logger = get_logger("lifespan")
             logger.error("alembic_database_dir_not_found")
             raise RuntimeError("Database migration directory not found; refusing to start")
+
+        # Stage 6: production API must prove both private storage adapters work
+        # under the restricted NOLOGIN role before accepting traffic.
+        if settings.is_production:
+            from app.core.jarvis_pipeline.jarvis_storage import sync_restricted_login_password
+            sync_restricted_login_password()
+            from app.core.jarvis_pipeline.jarvis_db import get_db as get_jarvis_db
+            from app.core.escalation_vault.vault_db import get_vault_db as get_escalation_vault_db
+
+            jarvis_health = await get_jarvis_db().health_check()
+            vault_health = await get_escalation_vault_db().health_check()
+            if jarvis_health.get("status") != "healthy" or vault_health.get("status") != "healthy":
+                raise RuntimeError(
+                    "Restricted Jarvis storage preflight failed; refusing to start API"
+                )
+            _lifespan_logger.info("restricted_jarvis_storage_preflight_passed")
     except Exception as exc:
         logger = get_logger("lifespan")
         logger.exception("alembic_migrations_error: %s", str(exc))

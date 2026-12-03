@@ -17,8 +17,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
+from . import jarvis_db
 from .jarvis_db import (
-    get_db,
     PRIORITY_CRITICAL, PRIORITY_HIGH, PRIORITY_MEDIUM, PRIORITY_LOW,
     PRIORITY_THRESHOLDS,
     TYPE_STUCK_TICKET, TYPE_QUOTA_LOW, TYPE_INTEGRATION_DOWN,
@@ -55,7 +55,7 @@ async def create_notification(
     source_data: Optional[Dict] = None,
 ) -> Dict[str, Any]:
     """Create a new notification with unique key. Persists to DB."""
-    db = get_db()
+    db = jarvis_db.get_db()
     return await db.create_notification(
         tenant_id=tenant_id,
         ntype=ntype,
@@ -68,10 +68,12 @@ async def create_notification(
     )
 
 
-async def get_notification(key: str) -> Optional[Dict[str, Any]]:
+async def get_notification(key: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Look up notification by unique key."""
-    db = get_db()
-    return await db.get_notification(key)
+    db = jarvis_db.get_db()
+    if tenant_id is None:
+        return await db.get_notification(key)
+    return await db.get_notification(key, tenant_id=tenant_id)
 
 
 async def get_tenant_notifications(
@@ -80,7 +82,7 @@ async def get_tenant_notifications(
     min_priority: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Get all notifications for a tenant, ordered by priority."""
-    db = get_db()
+    db = jarvis_db.get_db()
     return await db.get_notifications(
         tenant_id=tenant_id,
         include_resolved=include_resolved,
@@ -88,16 +90,20 @@ async def get_tenant_notifications(
     )
 
 
-async def resolve_notification(key: str) -> bool:
+async def resolve_notification(key: str, tenant_id: Optional[str] = None) -> bool:
     """Mark a notification as resolved."""
-    db = get_db()
-    return await db.resolve_notification(key)
+    db = jarvis_db.get_db()
+    if tenant_id is None:
+        return await db.resolve_notification(key)
+    return await db.resolve_notification(key, tenant_id=tenant_id)
 
 
-async def dismiss_notification(key: str) -> bool:
+async def dismiss_notification(key: str, tenant_id: Optional[str] = None) -> bool:
     """Mark a notification as read (dismissed)."""
-    db = get_db()
-    return await db.dismiss_notification(key)
+    db = jarvis_db.get_db()
+    if tenant_id is None:
+        return await db.dismiss_notification(key)
+    return await db.dismiss_notification(key, tenant_id=tenant_id)
 
 
 # ── Batching (delegated to jarvis_db) ────────────────────────
@@ -109,7 +115,7 @@ async def add_to_batch(
     signal: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
     """Add signal to batch buffer via DB."""
-    db = get_db()
+    db = jarvis_db.get_db()
     confidence = signal.get("priority_score", 0.5)
     ticket_id = signal.get("ticket_id", "")
     return await db.add_to_batch(
@@ -122,7 +128,7 @@ async def add_to_batch(
 
 async def flush_batches(tenant_id: str) -> List[Dict[str, Any]]:
     """Force-flush all pending batches for a tenant."""
-    db = get_db()
+    db = jarvis_db.get_db()
     return await db.flush_batches(tenant_id)
 
 
@@ -131,7 +137,7 @@ async def flush_batches(tenant_id: str) -> List[Dict[str, Any]]:
 
 async def get_stats(tenant_id: str) -> Dict[str, Any]:
     """Get notification stats for a tenant."""
-    db = get_db()
+    db = jarvis_db.get_db()
     return await db.get_notification_stats(tenant_id)
 
 

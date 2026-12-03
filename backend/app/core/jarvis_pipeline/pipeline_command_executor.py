@@ -361,7 +361,7 @@ async def execute_command(
     for conflict in validation.conflicts:
         if conflict["type"] in ("already_paused", "already_redirected"):
             flag = conflict["flag"]
-            await db.revoke_flag(flag["id"], actor_email)
+            await db.revoke_flag(flag["id"], actor_email, tenant_id=tenant_id)
             conflicts_resolved.append(flag)
 
     # ── Execute by intent ───────────────────────────────────
@@ -458,14 +458,14 @@ async def _exec_resume(
     revoked = []
     for f in flags:
         if f["flag_value"] == target or target == "all":
-            await db.revoke_flag(f["id"], actor)
+            await db.revoke_flag(f["id"], actor, tenant_id=tenant_id)
             revoked.append(f)
 
     # Also clear global_shutdown when resuming all
     if target == "all":
         shutdown_flags = await db.get_active_flags(tenant_id, flag_type="global_shutdown")
         for f in shutdown_flags:
-            await db.revoke_flag(f["id"], actor)
+            await db.revoke_flag(f["id"], actor, tenant_id=tenant_id)
             revoked.append(f)
 
     audit = await db.create_audit_entry(
@@ -494,7 +494,7 @@ async def _exec_mode(
     existing = await db.get_active_flags(tenant_id, flag_type="force_mode")
     revoked = []
     for f in existing:
-        await db.revoke_flag(f["id"], actor)
+        await db.revoke_flag(f["id"], actor, tenant_id=tenant_id)
         revoked.append(f["flag_value"])
 
     flag = await db.set_flag(
@@ -550,7 +550,7 @@ async def _exec_route(
     revoked = []
     for f in existing:
         if f["flag_value"].startswith(f"{channel}:"):
-            await db.revoke_flag(f["id"], actor)
+            await db.revoke_flag(f["id"], actor, tenant_id=tenant_id)
             revoked.append(f["flag_value"])
 
     flag = await db.set_flag(
@@ -588,7 +588,7 @@ async def _exec_disable_rule(
     non_shutdown = [f for f in flags if f["flag_type"] != "global_shutdown"]
     if non_shutdown:
         last = non_shutdown[-1]
-        await db.revoke_flag(last["id"], actor)
+        await db.revoke_flag(last["id"], actor, tenant_id=tenant_id)
         audit = await db.create_audit_entry(
             tenant_id=tenant_id, action="control_disable_rule",
             actor_email=actor, target_type="flag", target_id=last["id"],

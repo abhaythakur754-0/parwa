@@ -291,7 +291,7 @@ async def _handle_query(intent: str, target: str, tenant_id: str, signals: Dict,
     if intent == "query_notifications":
         if target and target.startswith("PARWA-NFY"):
             # Specific notification lookup
-            nf = await db.get_notification(target)
+            nf = await db.get_notification(target, tenant_id=tenant_id)
             if nf:
                 return (
                     f"**{nf['title']}** (Key: {nf['notification_key']})\n\n"
@@ -573,9 +573,9 @@ async def _handle_provide_guidance(
     # Try to find escalation by notification key first, then by escalation ID
     from app.core.escalation_vault.vault_manager import VaultManager
 
-    record = await VaultManager.get_escalation_by_notification(target)
+    record = await VaultManager.get_escalation_by_notification(target, tenant_id=tenant_id)
     if not record:
-        record = await VaultManager.get_escalation(target)
+        record = await VaultManager.get_escalation(target, tenant_id=tenant_id)
 
     if not record:
         return (
@@ -595,6 +595,7 @@ async def _handle_provide_guidance(
         escalation_id=record["escalation_id"],
         guidance=guidance_text,
         source="jarvis_chat",
+        tenant_id=tenant_id,
     )
 
     if vault_record:
@@ -629,9 +630,9 @@ async def _handle_resume_ticket(
     from app.core.escalation_vault.vault_manager import VaultManager
 
     # Find escalation by ID or notification key
-    record = await VaultManager.get_escalation(target)
+    record = await VaultManager.get_escalation(target, tenant_id=tenant_id)
     if not record:
-        record = await VaultManager.get_escalation_by_notification(target)
+        record = await VaultManager.get_escalation_by_notification(target, tenant_id=tenant_id)
 
     if not record:
         return f"**[NOT FOUND]** No escalation found for '{target}'."

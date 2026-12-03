@@ -9,8 +9,8 @@ def test_missing_vault_configuration_is_logged_once(monkeypatch, caplog):
 
     def unavailable():
         raise RuntimeError(
-            "Production escalation vault requires SUPABASE_URL and a valid "
-            "SUPABASE_SERVICE_ROLE_KEY; refusing in-memory fallback."
+            "Production escalation vault requires JARVIS_DATABASE_URL; "
+            "refusing in-memory fallback."
         )
 
     monkeypatch.setattr(vault_manager, "get_vault_db", unavailable)
@@ -25,4 +25,4 @@ def test_missing_vault_configuration_is_logged_once(monkeypatch, caplog):
 
     assert results == [[], [], [], [], []]
     assert caplog.text.count("Durable escalation vault is unavailable") == 1
-    assert "SUPABASE_SERVICE_ROLE_KEY" in caplog.text
+    assert "JARVIS_DATABASE_URL" in caplog.text

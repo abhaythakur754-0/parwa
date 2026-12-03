@@ -35,15 +35,9 @@ services:
       # Format: postgresql://postgres.PROJECT_REF:PASSWORD@aws-1-REGION.pooler.supabase.com:6543/postgres
       - key: DATABASE_URL
         sync: false
-      # ── Supabase REST API (for Jarvis DB / Escalation Vault) ──
-      # Get from: Supabase Dashboard → Settings → API
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_ANON_KEY
-        sync: false
-      # Elevated key is server-only; required by the RLS-protected escalation vault.
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
+      # ── Restricted PostgreSQL storage (Jarvis + escalation vault) ──
+      # Runtime + migration derive a separate role password from DATABASE_URL;
+      # Session Pooler host is reused with port 5432. No extra secret to copy.
       # ── Redis (Render internal) ──
       - key: REDIS_URL
         fromService:
@@ -179,14 +173,8 @@ services:
       # Same value as parwa-backend DATABASE_URL
       - key: DATABASE_URL
         sync: false
-      # ── Supabase REST API ──
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_ANON_KEY
-        sync: false
-      # Elevated key is server-only; required by the RLS-protected escalation vault.
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
+      # ── Restricted PostgreSQL storage (Jarvis + escalation vault) ──
+      # Runtime derives the Session Pooler login from this service's DATABASE_URL.
       # ── Redis (Render internal) ──
       - key: REDIS_URL
         fromService:

@@ -206,11 +206,11 @@ async def resolve_notification(
     )
 
     # Tenant check (BC-001): only resolve notifications owned by the caller.
-    notif = await get_notification(key)
+    notif = await get_notification(key, tenant_id=company_id)
     if not notif or notif.get("tenant_id") != company_id:
         raise _err(f"Notification '{key}' not found", 404)
 
-    ok = await resolve_ntf(key)
+    ok = await resolve_ntf(key, tenant_id=company_id)
     if not ok:
         raise _err(f"Notification '{key}' not found or already resolved", 404)
     return {"ok": True, "message": f"Notification '{key}' resolved", "key": key}
@@ -383,7 +383,7 @@ async def revoke_flag(
     if not any(f.get("id") == flag_id for f in flags):
         raise _err(f"Flag '{flag_id}' not found", 404)
 
-    ok = await db.revoke_flag(flag_id, revoked_by=current_user.email)
+    ok = await db.revoke_flag(flag_id, revoked_by=current_user.email, tenant_id=tenant_id)
     if not ok:
         raise _err(f"Flag '{flag_id}' not found or already revoked", 404)
 
@@ -563,7 +563,7 @@ async def resolve_quality_alert(
     if not any(a.get("id") == alert_id for a in alerts):
         raise _err(f"Quality alert '{alert_id}' not found", 404)
 
-    ok = await db.resolve_quality_alert(alert_id)
+    ok = await db.resolve_quality_alert(alert_id, tenant_id=company_id)
     if not ok:
         raise _err(f"Quality alert '{alert_id}' not found or already resolved", 404)
     return {"ok": True, "message": f"Alert '{alert_id}' resolved", "alert_id": alert_id}
