@@ -46,24 +46,28 @@ test('integrations dashboard shows CRM recommendations and one searchable provid
   await expect(page.getByText(/CRM Analyser unavailable/i).first()).toBeVisible({ timeout: 30000 });
 });
 
-test('OSS Superglue marks hosted OAuth unavailable before any connection request', async ({ page, context }) => {
+test('unsupported Gmail OAuth is explained and cannot create a connection', async ({ page, context }) => {
   const { accessToken, user } = seedAuthenticatedUser(context);
   await context.addCookies([{ name: 'parwa_at', value: accessToken, url: 'http://localhost:3000', httpOnly: true, sameSite: 'Lax' }]);
   await page.addInitScript((profile) => window.localStorage.setItem('parwa_user', JSON.stringify(profile)), user);
 
   let createRequests = 0;
+  let oauthPopups = 0;
   page.on('request', (request) => {
     const pathname = new URL(request.url()).pathname;
     if (request.method() === 'POST' && pathname === '/api/superglue/systems') {
       createRequests += 1;
     }
   });
+  page.on('popup', () => { oauthPopups += 1; });
 
   await page.goto('/dashboard/integrations');
   const gmailCard = page.getByTestId('integration-card-gmail');
   await expect(gmailCard).toBeVisible();
-  await expect(gmailCard.getByText('Not available')).toBeVisible();
-  await expect(gmailCard.getByRole('button')).toHaveCount(0);
+  await gmailCard.getByRole('button').first().click();
+  await expect(gmailCard.getByText('OAuth connection is not available yet')).toBeVisible();
+  await expect(gmailCard.getByRole('button', { name: /Connect with Gmail|Save & Verify/i })).toHaveCount(0);
   await expect.poll(() => createRequests).toBe(0);
+  await expect.poll(() => oauthPopups).toBe(0);
   await expect(page.getByText(/Gmail connected and verified/i)).toHaveCount(0);
 });
