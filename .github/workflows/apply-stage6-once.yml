@@ -27,11 +27,10 @@ jobs:
           echo "0bd103c920676541f9b9ba95d05772af3e4d2a6e6d046f11c6d67492c744cad6  /tmp/stage6.patch.gz.b64" | sha256sum --check
           base64 --decode /tmp/stage6.patch.gz.b64 | gzip --decompress > /tmp/stage6.diff
           echo "5132174ab03a08a67c76a786661861f3d90335660c7789f02ce0b020daed2ae0  /tmp/stage6.diff" | sha256sum --check
-          git apply --check /tmp/stage6.diff
-          git apply /tmp/stage6.diff
+          git apply --check --exclude='.github/workflows/ci.yml' /tmp/stage6.diff
+          git apply --exclude='.github/workflows/ci.yml' /tmp/stage6.diff
           rm -rf .stage6-patch-parts
           rm -f .stage6-patch-trigger
-          rm -f .github/workflows/apply-stage6-once.yml
           git add -A
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
