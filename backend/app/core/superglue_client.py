@@ -437,14 +437,6 @@ async def execute_tool(
     else:
         actual_tool_id = tool_id
 
-    # Enforce tenant system ownership at the execution boundary, including
-    # callers other than Node 5. This also migrates safe legacy system refs.
-    if not await verify_tool_exists(actual_tool_id, tenant_id=tenant_id):
-        return {
-            "success": False,
-            "error": "Tool is unavailable or its tenant integration is not connected; action was not executed",
-        }
-
     # ── DB-BACKED QUEUE: persist before HTTP call (survives Render restart) ──
     # User vision: 'and other data also' — same pattern as LLM queue
     import uuid as _uuid
@@ -485,6 +477,19 @@ async def execute_tool(
         return {
             "success": False,
             "error": "Durable tenant call queue is unavailable; action was not executed",
+        }
+
+    # Do not contact Superglue until PARWA has durably recorded this call.
+    # Then verify both the tool and its tenant-owned system references.
+    if not await verify_tool_exists(actual_tool_id, tenant_id=tenant_id):
+        _mark_superglue_call_failed(
+            _call_id,
+            "Tool is unavailable or its tenant integration is not connected; action was not executed",
+            tenant_id,
+        )
+        return {
+            "success": False,
+            "error": "Tool is unavailable or its tenant integration is not connected; action was not executed",
         }
 
     try:

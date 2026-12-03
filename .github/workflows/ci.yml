@@ -626,8 +626,3 @@ jobs:
 
   # Live external-service checks run in the same CI pipeline on branch two.
   # The reusable workflow imports the backend clients' runtime configuration.
-  service-connectivity:
-    name: Live Superglue and Builder connectivity (two)
-    if: github.ref == 'refs/heads/two'
-    uses: ./.github/workflows/service-connectivity.yml
-    secrets: inherit

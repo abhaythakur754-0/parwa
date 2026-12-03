@@ -138,7 +138,10 @@ class TestListTools:
     async def test_returns_tools_on_200(self):
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {"data": [{"id": "t1", "name": "Refund"}]}
+        mock_response.json.return_value = {"data": [
+            {"id": "tenant_tenant-test__refund-tool", "name": "Refund"},
+            {"id": "tenant_other__secret-tool", "name": "Other tenant"},
+        ]}
 
         with patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls:
             mock_client = AsyncMock()
@@ -148,9 +151,9 @@ class TestListTools:
             mock_client_cls.return_value = mock_client
 
             from app.core.superglue_client import list_tools
-            tools = await list_tools()
+            tools = await list_tools(tenant_id="tenant-test")
             assert len(tools) == 1
-            assert tools[0]["id"] == "t1"
+            assert tools[0]["id"] == "tenant_tenant-test__refund-tool"
 
     @pytest.mark.asyncio
     async def test_returns_empty_on_non_200(self):
@@ -165,14 +168,14 @@ class TestListTools:
             mock_client_cls.return_value = mock_client
 
             from app.core.superglue_client import list_tools
-            tools = await list_tools()
+            tools = await list_tools(tenant_id="tenant-test")
             assert tools == []
 
     @pytest.mark.asyncio
     async def test_returns_empty_on_network_error(self):
         with patch("app.core.superglue_client.httpx.AsyncClient", side_effect=Exception("network down")):
             from app.core.superglue_client import list_tools
-            tools = await list_tools()
+            tools = await list_tools(tenant_id="tenant-test")
             assert tools == []
 
 
@@ -212,7 +215,10 @@ class TestExecuteTool:
         mock_response.status_code = 200
         mock_response.json.return_value = {"status": "success", "data": {"result": "refund_processed"}}
 
-        with patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls:
+        with patch(
+            "app.core.superglue_client.verify_tool_exists",
+            new=AsyncMock(return_value=True),
+        ), patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
             mock_client.__aexit__ = AsyncMock(return_value=False)
@@ -234,7 +240,10 @@ class TestExecuteTool:
         mock_response.status_code = 200
         mock_response.json.return_value = {"data": {}, "success": True}
 
-        with patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls:
+        with patch(
+            "app.core.superglue_client.verify_tool_exists",
+            new=AsyncMock(return_value=True),
+        ), patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
             mock_client.__aexit__ = AsyncMock(return_value=False)
@@ -265,7 +274,10 @@ class TestExecuteTool:
     async def test_write_timeout_is_recorded_as_ambiguous(self):
         from app.core import superglue_client
 
-        with patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls, patch(
+        with patch(
+            "app.core.superglue_client.verify_tool_exists",
+            new=AsyncMock(return_value=True),
+        ), patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls, patch(
             "app.core.superglue_client._mark_superglue_call_failed"
         ) as mark_failed:
             mock_client = AsyncMock()
@@ -292,7 +304,10 @@ class TestExecuteTool:
     async def test_read_timeout_remains_non_ambiguous(self):
         from app.core import superglue_client
 
-        with patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls, patch(
+        with patch(
+            "app.core.superglue_client.verify_tool_exists",
+            new=AsyncMock(return_value=True),
+        ), patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls, patch(
             "app.core.superglue_client._mark_superglue_call_failed"
         ) as mark_failed:
             mock_client = AsyncMock()
@@ -323,7 +338,7 @@ class TestVerifyToolExists:
     async def test_returns_true_on_200(self):
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {"archived": False}
+        mock_response.json.return_value = {"id": "tenant_tenant-test__refund-tool", "archived": False}
 
         with patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls:
             mock_client = AsyncMock()
@@ -333,13 +348,13 @@ class TestVerifyToolExists:
             mock_client_cls.return_value = mock_client
 
             from app.core.superglue_client import verify_tool_exists
-            assert await verify_tool_exists("refund-tool") is True
+            assert await verify_tool_exists("refund-tool", tenant_id="tenant-test") is True
 
     @pytest.mark.asyncio
     async def test_returns_false_on_archived(self):
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {"archived": True}
+        mock_response.json.return_value = {"id": "tenant_tenant-test__refund-tool", "archived": True}
 
         with patch("app.core.superglue_client.httpx.AsyncClient") as mock_client_cls:
             mock_client = AsyncMock()
@@ -349,7 +364,7 @@ class TestVerifyToolExists:
             mock_client_cls.return_value = mock_client
 
             from app.core.superglue_client import verify_tool_exists
-            assert await verify_tool_exists("refund-tool") is False
+            assert await verify_tool_exists("refund-tool", tenant_id="tenant-test") is False
 
     @pytest.mark.asyncio
     async def test_returns_false_on_404(self):
@@ -364,11 +379,11 @@ class TestVerifyToolExists:
             mock_client_cls.return_value = mock_client
 
             from app.core.superglue_client import verify_tool_exists
-            assert await verify_tool_exists("refund-tool") is False
+            assert await verify_tool_exists("refund-tool", tenant_id="tenant-test") is False
 
     @pytest.mark.asyncio
     async def test_returns_false_on_network_error(self):
         """Fail closed: an unreachable Superglue server cannot verify a tool."""
         with patch("app.core.superglue_client.httpx.AsyncClient", side_effect=Exception("network")):
             from app.core.superglue_client import verify_tool_exists
-            assert await verify_tool_exists("refund-tool") is False
+            assert await verify_tool_exists("refund-tool", tenant_id="tenant-test") is False
