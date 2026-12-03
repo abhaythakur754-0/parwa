@@ -37,6 +37,8 @@ interface CatalogSystem {
   auth_type?: string;  // oauth | api_key | database | smtp
   auth_schema?: AuthSchemaField[];
   db_type?: string;
+  connection_supported?: boolean;
+  unsupported_reason?: string | null;
 }
 
 interface ConnectedSystem {
@@ -116,6 +118,14 @@ export function SuperglueIntegrationsSection() {
   const handleConnect = async () => {
     if (!formSystem || !formName.trim()) {
       toast.error('Name is required');
+      return;
+    }
+    if (
+      formSystem.connection_supported === false
+      || formSystem.auth_type === 'oauth'
+      || (formSystem.auth_type === 'database' && formSystem.db_type !== 'postgres' && formSystem.db_type !== 'postgresql')
+    ) {
+      toast.error(formSystem.unsupported_reason || 'This connection method is not supported by the current service configuration.');
       return;
     }
     if (formSystem.auth_type === 'api_key' && !formApiKey.trim()) {
@@ -291,6 +301,9 @@ export function SuperglueIntegrationsSection() {
         {catalog.map((sys) => {
           const connectedSys = connected.find((s) => s.id === sys.id);
           const connectionStatus = connectedSys?.metadata?.local_status || connectedSys?.status;
+          const connectionSupported = sys.connection_supported !== false
+            && sys.auth_type !== 'oauth'
+            && (sys.auth_type !== 'database' || sys.db_type === 'postgres' || sys.db_type === 'postgresql');
           // Older API responses without a status represented an established connection.
           const isConnected = Boolean(connectedSys && (!connectionStatus || ['active', 'verified'].includes(connectionStatus)));
           const needsSetup = Boolean(connectedSys && !isConnected);
@@ -325,7 +338,15 @@ export function SuperglueIntegrationsSection() {
                   )}
                   {disconnectingId === sys.id ? 'Disconnecting...' : 'Connected — Click to disconnect'}
                 </button>
-              ) : (
+              ) : connectedSys ? (
+                <button
+                  onClick={() => connectedSys && handleDisconnect(connectedSys)}
+                  disabled={disconnectingId === sys.id}
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20"
+                >
+                  {disconnectingId === sys.id ? 'Disconnecting...' : 'Remove incomplete connection'}
+                </button>
+              ) : connectionSupported ? (
                 <button
                   onClick={() => openConnectForm(sys)}
                   disabled={connectingId === sys.id}
@@ -338,6 +359,10 @@ export function SuperglueIntegrationsSection() {
                   )}
                   {connectingId === sys.id ? 'Connecting...' : needsSetup ? 'Finish setup' : 'Connect'}
                 </button>
+              ) : (
+                <span className="text-[10px] text-amber-300" title={sys.unsupported_reason || 'Connection method is not supported'}>
+                  Not available
+                </span>
               )}
             </div>
           );
@@ -511,7 +536,7 @@ export function SuperglueIntegrationsSection() {
               <button
                 onClick={handleConnect}
                 disabled={
-                  submitting || !formName.trim() ||
+                  submitting || formSystem.connection_supported === false || formSystem.auth_type === 'oauth' || (formSystem.auth_type === 'database' && formSystem.db_type !== 'postgres' && formSystem.db_type !== 'postgresql') || !formName.trim() ||
                   ((formSystem.auth_type === 'api_key' || formSystem.auth_type === 'oauth') && !formUrl.trim()) ||
                   (formSystem.auth_type === 'api_key' && !formApiKey.trim()) ||
                   Boolean(formSystem.auth_schema?.some((field) => field.required && !formExtraFields[field.key]?.trim()))

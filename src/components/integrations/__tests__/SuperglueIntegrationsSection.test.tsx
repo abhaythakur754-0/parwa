@@ -23,8 +23,8 @@ const MOCK_CATALOG = {
   success: true,
   systems: [
     { id: 'shopify', name: 'Shopify', icon: '🛒', url_hint: 'https://{store}.myshopify.com', category: 'E-commerce', auth_type: 'api_key' },
-    { id: 'gmail', name: 'Gmail', icon: '📧', url_hint: 'https://gmail.googleapis.com', category: 'Email', auth_type: 'oauth' },
-    { id: 'slack', name: 'Slack', icon: '💬', url_hint: 'https://slack.com/api', category: 'Communication', auth_type: 'oauth' },
+    { id: 'gmail', name: 'Gmail', icon: '📧', url_hint: 'https://gmail.googleapis.com', category: 'Email', auth_type: 'oauth', connection_supported: false, unsupported_reason: 'Managed OAuth is not available yet.' },
+    { id: 'slack', name: 'Slack', icon: '💬', url_hint: 'https://slack.com/api', category: 'Communication', auth_type: 'oauth', connection_supported: false, unsupported_reason: 'Managed OAuth is not available yet.' },
   ],
 };
 
@@ -87,7 +87,8 @@ describe('SuperglueIntegrationsSection', () => {
     expect(screen.getByText('Communication')).toBeInTheDocument();
 
     const connectButtons = screen.getAllByText('Connect');
-    expect(connectButtons).toHaveLength(3);
+    expect(connectButtons).toHaveLength(1);
+    expect(screen.getAllByText('Not available')).toHaveLength(2);
   });
 
   it('shows the Superglue badge', async () => {
@@ -116,18 +117,13 @@ describe('SuperglueIntegrationsSection', () => {
     expect(screen.getByText('Connect & Verify')).toBeInTheDocument();
   });
 
-  it('uses secure OAuth authorization for Gmail without collecting an access token', async () => {
+  it('does not offer an OAuth flow that the connected service cannot complete', async () => {
     render(<SuperglueIntegrationsSection />);
 
     const gmailCard = await screen.findByTestId('integration-card-gmail');
-    fireEvent.click(within(gmailCard).getByText('Connect'));
-
-    await waitFor(() => {
-      expect(screen.getByText('Secure OAuth authorization')).toBeInTheDocument();
-    });
-
-    expect(screen.queryByLabelText('Access token')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Authorize with Gmail' })).toBeEnabled();
+    expect(within(gmailCard).getByText('Not available')).toBeInTheDocument();
+    expect(within(gmailCard).getByText('Not available').closest('button')).toBeNull();
+    expect(screen.getAllByText('Not available')).toHaveLength(2);
   });
 
   it('shows the SMTP credential fields without requesting an unrelated API key', async () => {
@@ -223,8 +219,9 @@ describe('SuperglueIntegrationsSection', () => {
     // Shopify should show "Connected — Click to disconnect" (not "Connect")
     expect(screen.getByText('Connected — Click to disconnect')).toBeInTheDocument();
 
-    // Only 2 Connect buttons (Gmail + Slack — Shopify is connected)
-    expect(screen.getAllByText('Connect')).toHaveLength(2);
+    // OAuth providers are unavailable until a supported OAuth flow exists.
+    expect(screen.getAllByText('Not available')).toHaveLength(2);
+    expect(screen.queryByText('Connect')).not.toBeInTheDocument();
   });
 
   it('handles fetch errors gracefully', async () => {

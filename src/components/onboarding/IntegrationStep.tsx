@@ -53,6 +53,8 @@ interface SuperglueCatalogSystem {
   auth_type?: string;
   auth_schema?: Array<{ key: string; label: string; type: string; required?: boolean; placeholder?: string }>;
   db_type?: string;
+  connection_supported?: boolean;
+  unsupported_reason?: string | null;
 }
 
 function mergeConnectionRecords(nativeResponse: unknown, superglueResponse: unknown): ConnectedIntegration[] {
@@ -314,6 +316,14 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
   };
 
   const handleSuperglueCatalogConnect = async (system: SuperglueCatalogSystem) => {
+    if (
+      system.connection_supported === false
+      || system.auth_type === 'oauth'
+      || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql')
+    ) {
+      toast.error(system.unsupported_reason || 'This connection method is not supported by the current service configuration.');
+      return;
+    }
     if (system.auth_type === 'oauth') {
       await handleSuperglueOAuthConnect({ key: system.id, name: system.name }, system);
       return;
@@ -486,7 +496,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
             integration_type: integration.key,
             name: integration.name,
             config: values,
-            validate_credentials: true,
+            validate_credentials: false,
           }),
         });
 
@@ -621,7 +631,10 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                 const isSaving = savingKey === integration.key;
                 const values = credentialValues[integration.key] || {};
                 const oauthSystem = getSuperglueSystem(integration.key);
-                const useSuperglueOAuth = oauthSystem?.auth_type === 'oauth';
+                const useSuperglueOAuth = oauthSystem?.auth_type === 'oauth'
+                  && oauthSystem.connection_supported !== false
+                  && integration.authSchema.type === 'oauth2';
+                const oauthUnsupported = integration.authSchema.type === 'oauth2' && !useSuperglueOAuth;
                 const existingIsVerified = Boolean(existing && ['active', 'verified'].includes(existing.status));
 
                 return (
@@ -672,7 +685,14 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                     {/* Expanded credential form */}
                     {isExpanded && (
                       <div className="px-4 pb-4 pt-2 border-t border-white/[0.04] space-y-3">
-                        {useSuperglueOAuth ? (
+                        {oauthUnsupported ? (
+                          <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 space-y-1">
+                            <p className="text-xs font-medium text-amber-300">OAuth connection is not available yet</p>
+                            <p className="text-xs text-zinc-400">
+                              This provider needs a complete authorization and token-refresh flow. Use a provider API token through a supported connector, or add it as a custom REST provider.
+                            </p>
+                          </div>
+                        ) : useSuperglueOAuth ? (
                           <>
                             <div className="rounded-lg border border-violet-500/20 bg-violet-500/5 p-3 space-y-1">
                               <p className="text-xs font-medium text-violet-300">Secure authorization</p>
@@ -727,7 +747,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                           </div>
                         )}
 
-                        {!useSuperglueOAuth && (
+                        {!useSuperglueOAuth && !oauthUnsupported && (
                           <button
                             onClick={() => handleSaveAndVerify(integration)}
                             disabled={isSaving}
@@ -853,10 +873,15 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                           <input type={field.type === 'password' ? 'password' : 'text'} value={values[field.key] || ''} onChange={(event) => handleFieldChange(system.id, field.key, event.target.value)} placeholder={field.placeholder || ''} className="w-full px-3 py-2 rounded-lg bg-white/[0.03] border border-white/[0.08] text-sm text-white" />
                         </div>
                       ))}
+                      {(!system.connection_supported || system.auth_type === 'oauth' || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql')) && (
+                        <p className="text-xs text-amber-300" role="status">
+                          {system.unsupported_reason || "This connection method is not supported by the current service configuration."}
+                        </p>
+                      )}
                       {verifyResult && <p className={verifyResult.verified ? 'text-xs text-emerald-400' : 'text-xs text-red-400'}>{verifyResult.message}</p>}
                       <div className="flex flex-wrap gap-2">
-                        <button type="button" onClick={() => handleSuperglueCatalogConnect(system)} disabled={Boolean(savingKey === system.id) || Boolean(existing) || Boolean(fields.some((field) => field.required && !values[field.key]?.trim()))} className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-500/20 text-violet-300 text-xs font-medium border border-violet-500/30 disabled:opacity-50">
-                          {savingKey === system.id ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Connecting...</> : <><ShieldCheck className="w-3.5 h-3.5" /> Connect & Verify</>}
+                        <button type="button" onClick={() => handleSuperglueCatalogConnect(system)} disabled={system.connection_supported === false || system.auth_type === 'oauth' || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql') || Boolean(savingKey === system.id) || Boolean(existing) || Boolean(fields.some((field) => field.required && !values[field.key]?.trim()))} className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-500/20 text-violet-300 text-xs font-medium border border-violet-500/30 disabled:opacity-50">
+                          {savingKey === system.id ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Connecting...</> : (system.connection_supported === false || system.auth_type === 'oauth' || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql')) ? "Not available" : <><ShieldCheck className="w-3.5 h-3.5" /> Connect & Verify</>}
                         </button>
                         {existing && <button type="button" onClick={() => handleDisconnectIntegration(existing)} disabled={disconnectingId === existing.id} className="px-4 py-2 rounded-lg border border-red-500/20 text-red-300 text-xs disabled:opacity-50">{disconnectingId === existing.id ? 'Disconnecting...' : 'Disconnect'}</button>}
                       </div>

@@ -24,6 +24,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -37,6 +38,7 @@ from database.base import get_db
 from database.models.core import User
 from database.models.integration import MCPConnection, Integration, DBConnection
 from shared.utils.token_encryption import encrypt_token, decrypt_token
+from app.security.outbound_url import validate_public_https_url
 
 
 router = APIRouter(prefix="/api/superglue", tags=["superglue-systems"])
@@ -153,6 +155,21 @@ def _provider_test_catalog_key(system_id: str) -> str:
     return "smtp" if system_id == "custom-smtp" else system_id
 
 
+def _validate_custom_provider_urls(base_url: str, test_url: str) -> tuple[str, str]:
+    """Require custom provider and verification URLs to share one public HTTPS host."""
+    normalized_base = validate_public_https_url(base_url, allowed_ports=(443,))
+    normalized_test = validate_public_https_url(test_url, allowed_ports=(443,))
+    base_parts = urlsplit(normalized_base)
+    test_parts = urlsplit(normalized_test)
+    if (
+        (base_parts.hostname or "").rstrip(".").lower()
+        != (test_parts.hostname or "").rstrip(".").lower()
+        or (base_parts.port or 443) != (test_parts.port or 443)
+    ):
+        raise ValueError("Custom provider test endpoint must use the same public HTTPS host as its API base URL")
+    return normalized_base, normalized_test
+
+
 def _normalize_razorpay_credentials(credentials: Dict[str, Any]) -> Dict[str, Any]:
     """Accept the dashboard and manual catalogue credential field names."""
     values = dict(credentials or {})
@@ -214,11 +231,36 @@ class CatalogResponse(BaseModel):
 
 @router.get("/systems/catalog", response_model=CatalogResponse)
 async def get_catalog() -> CatalogResponse:
-    """List popular systems users can connect (curated catalog).
+    """List providers and whether this deployment can currently connect them."""
+    systems: List[Dict[str, Any]] = []
+    for definition in POPULAR_SYSTEMS:
+        item = dict(definition)
+        auth_type = str(item.get("auth_type") or "")
+        db_type = str(item.get("db_type") or "").lower()
+        supported = True
+        reason = ""
 
-    No auth required — this is just a static catalog for the UI.
-    """
-    return CatalogResponse(success=True, systems=POPULAR_SYSTEMS)
+        if auth_type == "oauth":
+            supported = False
+            reason = (
+                "Managed OAuth is not available in the connected Superglue API. "
+                "Use a provider API token through its supported connector, or a custom REST connector."
+            )
+        elif auth_type == "database" and db_type not in {"postgres", "postgresql"}:
+            supported = False
+            reason = (
+                f"Automatic {db_type or 'database'} connections are not supported by this Superglue runtime yet. "
+                "PostgreSQL schema discovery is currently supported."
+            )
+        elif item.get("id") == "custom":
+            supported = False
+            reason = "Use Add a custom provider to configure a URL, authentication method and test endpoint."
+
+        item["connection_supported"] = supported
+        item["unsupported_reason"] = reason or None
+        systems.append(item)
+
+    return CatalogResponse(success=True, systems=systems)
 
 
 @router.get("/systems", response_model=ListSystemsResponse)
@@ -304,14 +346,14 @@ async def create_system(
         if auth_type == "oauth":
             raise HTTPException(
                 status_code=422,
-                detail="Custom OAuth providers need a provider-specific OAuth setup. Use a built-in OAuth connector when available.",
+                detail="Custom OAuth providers need a provider-specific OAuth setup. Use a provider API token or a custom REST connector instead.",
             )
         test_url = str(req.metadata.get("test_url") or "")
-        if not test_url.startswith("https://"):
-            raise HTTPException(
-                status_code=422,
-                detail="A provider-specific HTTPS test endpoint is required before this custom integration can be verified.",
-            )
+        try:
+            req.url, test_url = _validate_custom_provider_urls(req.url, test_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        req.metadata["test_url"] = test_url
     req.metadata["auth_type"] = auth_type
     has_provider_credentials = any(
         str(value).strip() for value in (req.credentials or {}).values() if value is not None

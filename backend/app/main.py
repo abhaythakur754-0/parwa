@@ -136,7 +136,6 @@ from app.api.debug import router as debug_router  # Debug endpoints for LLM test
 from app.api.onboarding_agent_builder import router as onboarding_agent_builder_router  # Onboarding agent scanner + builder
 from app.api.onboarding_builder_from_kb import router as onboarding_builder_from_kb_router  # Onboarding Builder: KB-driven agent creation
 from app.api.crm_webhooks import router as crm_webhooks_router  # CRM webhook receivers (Shopify, Stripe, etc.)
-from app.api.custom_connectors import router as custom_connectors_router  # Custom connector CRUD
 from app.api.flexpay import router as flexpay_router  # FlexPay scheduling + management
 from app.api.jarvis_chat import router as jarvis_chat_router  # Jarvis live chat endpoints
 from app.api.superglue_actions import router as superglue_actions_router  # Superglue action execution endpoints
@@ -1541,7 +1540,6 @@ app.include_router(shadow_mode_router, tags=["shadow-mode"])  # prefix: /api/sha
 app.include_router(onboarding_agent_builder_router)  # Onboarding: scan tickets + build agents
 app.include_router(onboarding_builder_from_kb_router)  # Onboarding: KB-driven agent creation (no waiting for tickets)
 app.include_router(crm_webhooks_router)  # CRM webhook receivers
-app.include_router(custom_connectors_router)  # Custom connector CRUD
 app.include_router(flexpay_router)  # FlexPay scheduling + management
 app.include_router(jarvis_chat_router)  # Jarvis live chat endpoints
 app.include_router(superglue_actions_router)  # Superglue action execution

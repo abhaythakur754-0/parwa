@@ -244,3 +244,149 @@ def test_onboarding_analyzer_enqueue_does_not_send_parwa_connection_inventory():
     assert 'connected_integrations": connected_names' not in source
     assert 'headers={"Authorization": f"Bearer {api_key}"}' in source
     assert 'CRM_ANALYSER_API_KEY not configured' in source
+
+
+def test_ticket_collection_is_bounded_bulk_loaded_and_contact_minimized(monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from app.core import crm_analyser_client
+    from database.models import tickets as ticket_models
+
+    class Column:
+        def __eq__(self, other):
+            return ("eq", other)
+
+        def __ge__(self, other):
+            return ("ge", other)
+
+        def in_(self, values):
+            return ("in", tuple(values))
+
+        def asc(self):
+            return "asc"
+
+        def desc(self):
+            return "desc"
+
+    class FakeTicket:
+        company_id = Column()
+        created_at = Column()
+
+    class FakeTicketMessage:
+        ticket_id = Column()
+        role = Column()
+        created_at = Column()
+
+    monkeypatch.setattr(ticket_models, "Ticket", FakeTicket)
+    monkeypatch.setattr(ticket_models, "TicketMessage", FakeTicketMessage)
+
+    created_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    tickets = [
+        SimpleNamespace(
+            id="ticket-1",
+            subject="Order help from customer@example.com",
+            status="open",
+            priority="high",
+            created_at=created_at,
+            customer_name="Private Person",
+            customer_email="customer@example.com",
+        )
+    ]
+    messages = [
+        SimpleNamespace(
+            ticket_id="ticket-1",
+            content="Email customer@example.com or call +1 (555) 123-4567",
+            created_at=created_at,
+        )
+    ]
+
+    class FakeQuery:
+        def __init__(self, model):
+            self.model = model
+            self.limit_value = None
+
+        def filter(self, *_args):
+            return self
+
+        def order_by(self, *_args):
+            return self
+
+        def limit(self, value):
+            self.limit_value = value
+            return self
+
+        def all(self):
+            return tickets if self.model is FakeTicket else messages
+
+    class FakeDB:
+        def __init__(self):
+            self.queries = []
+
+        def query(self, model):
+            query = FakeQuery(model)
+            self.queries.append(query)
+            return query
+
+    db = FakeDB()
+    snapshot = crm_analyser_client.collect_tenant_tickets(db, "tenant-1")
+
+    assert len(snapshot) == 1
+    assert db.queries[0].limit_value == crm_analyser_client.ANALYSIS_TICKET_LIMIT
+    assert db.queries[1].limit_value == crm_analyser_client.ANALYSIS_TICKET_LIMIT * 10
+    assert len(db.queries) == 2
+    assert snapshot[0]["requester"] == {"name": "", "email": ""}
+    assert "customer@example.com" not in snapshot[0]["subject"]
+    assert "customer@example.com" not in snapshot[0]["description"]
+    assert "[redacted-email]" in snapshot[0]["description"]
+    assert "[redacted-phone]" in snapshot[0]["description"]
+
+
+@pytest.mark.asyncio
+async def test_crm_analyser_snapshot_uses_valid_utc_timestamp(monkeypatch):
+    import httpx
+    from app.core import crm_analyser_client
+
+    captured = {}
+
+    class Response:
+        def __init__(self, body):
+            self.body = body
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.body
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def post(self, url, json, headers=None):
+            captured["snapshot"] = json["data"]
+            return Response({"request_id": "req-test"})
+
+        async def get(self, url, params, headers=None):
+            return Response({"status": {"status": "completed", "result": {"work_order": {}}}})
+
+    monkeypatch.setattr(crm_analyser_client, "get_crm_analyser_url", lambda: "https://analyser.example")
+    monkeypatch.setenv("CRM_ANALYSER_API_KEY", "test-only")
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    await crm_analyser_client.analyze_crm_external(
+        tickets=[{"subject": "Where is my order?"}],
+        company_name="Example tenant",
+        poll_interval=0,
+        max_poll_attempts=1,
+    )
+
+    fetched_at = captured["snapshot"]["fetched_at"]
+    assert fetched_at.endswith("Z")
+    assert not fetched_at.endswith("+00:00Z")

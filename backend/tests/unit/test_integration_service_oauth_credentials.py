@@ -3,6 +3,9 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
+from app.exceptions import ValidationError
 from app.services.integration_service import IntegrationService
 
 
@@ -192,6 +195,78 @@ def test_disconnect_state_also_disables_the_tenant_database_context():
     )
     assert row.status == "revocation_failed"
 
+def test_static_oauth2_connection_is_rejected_before_persistence():
+    db = _DB()
+    service = IntegrationService(db)
+
+    with pytest.raises(ValidationError, match="OAuth2 authorization"):
+        service.create_integration(
+            company_id="tenant-1",
+            integration_type="salesforce",
+            name="Salesforce",
+            config={},
+            validate=False,
+        )
+
+    assert db.added is None
+
+
+def test_replacing_credentials_moves_verified_connection_back_to_pending(monkeypatch):
+    row = SimpleNamespace(
+        id="integration-1",
+        company_id="tenant-1",
+        integration_type="hubspot",
+        status="active",
+        credentials_encrypted=None,
+        settings=json.dumps({"auth_type": "oauth"}),
+        error_message="old verification error",
+        updated_at=None,
+    )
+    db = _DB(row)
+    service = IntegrationService(db)
+    monkeypatch.setattr("app.services.integration_service.encrypt_token", lambda _value: "encrypted")
+    monkeypatch.setattr(
+        IntegrationService,
+        "_to_dict",
+        lambda self, integration, mask_credentials=False: {
+            "status": integration.status,
+            "error_message": integration.error_message,
+        },
+    )
+
+    result = service.update_integration(
+        "integration-1",
+        "tenant-1",
+        {"credentials_encrypted": {"api_key": "replacement"}},
+    )
+
+    assert result["status"] == "pending"
+    assert row.status == "pending"
+    assert row.error_message is None
+    assert json.loads(row.settings) == {}
+
+
+def test_oauth2_credential_replacement_is_rejected():
+    row = SimpleNamespace(
+        id="integration-1",
+        company_id="tenant-1",
+        integration_type="salesforce",
+        status="active",
+        credentials_encrypted=None,
+        settings="{}",
+        error_message=None,
+        updated_at=None,
+    )
+    service = IntegrationService(_DB(row))
+
+    with pytest.raises(ValidationError, match="OAuth2 credentials cannot be stored"):
+        service.update_integration(
+            "integration-1",
+            "tenant-1",
+            {"credentials_encrypted": {"refresh_token": "static-refresh-token"}},
+        )
+
+
 def test_credential_probe_uses_pinned_https_transport(monkeypatch):
     from app.services import integration_service as service_module
 
@@ -208,13 +283,13 @@ def test_credential_probe_uses_pinned_https_transport(monkeypatch):
     service = IntegrationService(_DB())
 
     result = service._test_credentials(
-        "paypal",
-        {"base_url": "https://api-m.paypal.com", "refresh_token": "test-token"},
+        "hubspot",
+        {"api_key": "test-token"},
     )
 
     assert result["success"] is True
     assert calls and calls[0][0] == "GET"
-    assert calls[0][1].startswith("https://api-m.paypal.com/")
+    assert calls[0][1].startswith("https://api.hubapi.com/")
     assert calls[0][3] == 10.0
 
 
@@ -241,8 +316,8 @@ def test_credential_probe_rejects_private_dns_destination(monkeypatch):
     service = IntegrationService(_DB())
 
     result = service._test_credentials(
-        "paypal",
-        {"base_url": "https://customer.example"},
+        "hubspot",
+        {"api_key": "test-token"},
     )
 
     assert result["success"] is False

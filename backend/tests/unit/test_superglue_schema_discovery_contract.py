@@ -2,6 +2,8 @@
 
 import pytest
 
+from app.api import superglue_systems
+
 from app.core import superglue_client
 from app.api.superglue_systems import _sanitize_schema_metadata
 
@@ -259,3 +261,37 @@ def test_business_data_map_reports_connection_access_evidence():
     assert source["connection_status"] == "verified"
     assert source["read_access_evidence"] == "verified_at_discovery"
     assert source["write_access"] == "unsupported_read_only"
+
+
+
+@pytest.mark.asyncio
+async def test_superglue_catalog_marks_unsupported_auth_and_database_methods():
+    catalog = await superglue_systems.get_catalog()
+    systems = {system["id"]: system for system in catalog.systems}
+
+    assert systems["postgres"]["connection_supported"] is True
+    assert systems["gmail"]["connection_supported"] is False
+    assert systems["gmail"]["unsupported_reason"]
+    assert systems["mysql"]["connection_supported"] is False
+
+
+def test_custom_provider_verification_endpoint_must_share_public_api_host(monkeypatch):
+    monkeypatch.setattr(
+        superglue_systems,
+        "validate_public_https_url",
+        lambda url, **_kwargs: url,
+    )
+
+    assert superglue_systems._validate_custom_provider_urls(
+        "https://api.example.com/v1",
+        "https://api.example.com/health",
+    ) == (
+        "https://api.example.com/v1",
+        "https://api.example.com/health",
+    )
+
+    with pytest.raises(ValueError, match="same public HTTPS host"):
+        superglue_systems._validate_custom_provider_urls(
+            "https://api.example.com/v1",
+            "https://attacker.example/collect",
+        )

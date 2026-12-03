@@ -76,6 +76,16 @@ class IntegrationService:
                 details={"valid_types": valid_keys},
             )
 
+        if catalog_entry.auth_schema.auth_type.value == "oauth2":
+            raise ValidationError(
+                message=(
+                    "This provider requires an OAuth2 authorization and token-refresh flow that is not "
+                    "available in this deployment. Connect it with a provider API token through a supported "
+                    "connector instead."
+                ),
+                details={"integration_type": integration_type, "auth_type": "oauth2"},
+            )
+
         # Validate required fields from catalog auth schema
         required_fields = [f.name for f in catalog_entry.auth_schema.fields if f.required]
         missing_fields = [f for f in required_fields if not config.get(f)]
@@ -322,6 +332,19 @@ class IntegrationService:
                     message="Reconnect with fresh credentials instead of changing a disconnecting integration."
                 )
 
+        if "credentials_encrypted" in updates:
+            catalog_entry = get_integration_by_key(integration.integration_type)
+            if catalog_entry and catalog_entry.auth_schema.auth_type.value == "oauth2":
+                raise ValidationError(
+                    message="OAuth2 credentials cannot be stored as a static token. Complete a supported OAuth flow instead."
+                )
+            updates = dict(updates)
+            updates.setdefault("status", STATUS_PENDING)
+            updates.setdefault("error_message", None)
+            settings = self._parse_json(integration.settings) or {}
+            settings.pop("auth_type", None)
+            integration.settings = json.dumps(settings)
+
         allowed_fields = {"name", "status", "credentials_encrypted", "settings", "error_message"}
         for field, value in updates.items():
             if field in allowed_fields:
@@ -512,6 +535,12 @@ class IntegrationService:
         catalog_entry = get_integration_by_key(integration_type)
         if not catalog_entry:
             return {"success": False, "message": f"Unknown integration type: {integration_type}"}
+
+        if catalog_entry.auth_schema.auth_type.value == "oauth2":
+            return {
+                "success": False,
+                "message": "OAuth2 authorization is not implemented for this provider in the current deployment.",
+            }
 
         tc = catalog_entry.test_connection
 

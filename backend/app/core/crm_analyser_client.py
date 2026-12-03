@@ -23,10 +23,22 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("parwa.crm_analyser_client")
+
+ANALYSIS_TICKET_LIMIT = 500
+_EMAIL_PATTERN = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
+_PHONE_PATTERN = re.compile(r"(?<!\w)\+?\d[\d\s().-]{7,}\d(?!\w)")
+
+
+def _redact_ticket_text(value: Any) -> str:
+    """Remove common direct contact details before ticket text leaves PARWA."""
+    text = str(value or "")
+    text = _EMAIL_PATTERN.sub("[redacted-email]", text)
+    return _PHONE_PATTERN.sub("[redacted-phone]", text)
 
 # Configure CRM_ANALYSER_URL per environment. Never default to a preview service.
 # The external analyser performs deep analysis; PARWA only sends a bounded
@@ -111,7 +123,7 @@ async def analyze_crm_external(
     snapshot = {
         "source": "upload",
         "company_name": company_name,
-        "fetched_at": datetime.now(timezone.utc).isoformat() + "Z",
+        "fetched_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "tickets": tickets,
         "contacts": [],
         "deals": [],
@@ -253,47 +265,52 @@ async def analyze_crm_external(
 
 
 def collect_tenant_tickets(db, company_id: str, days: int = 30) -> List[Dict[str, Any]]:
-    """Collect tenant's tickets from Render's DB for CRM analysis.
-
-    Fetches all tickets from the last N days and formats them
-    as the CRMSnapshot expects.
-    """
-    from datetime import datetime, timezone, timedelta
+    """Build a bounded, contact-minimized ticket snapshot for CRM analysis."""
+    from datetime import timedelta
     from database.models.tickets import Ticket, TicketMessage
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    tickets = db.query(Ticket).filter(
-        Ticket.company_id == company_id,
-        Ticket.created_at >= cutoff,
-    ).all()
+    tickets = (
+        db.query(Ticket)
+        .filter(
+            Ticket.company_id == company_id,
+            Ticket.created_at >= cutoff,
+        )
+        .order_by(Ticket.created_at.desc())
+        .limit(ANALYSIS_TICKET_LIMIT)
+        .all()
+    )
+
+    first_messages: Dict[str, Any] = {}
+    ticket_ids = [ticket.id for ticket in tickets]
+    if ticket_ids:
+        messages = (
+            db.query(TicketMessage)
+            .filter(
+                TicketMessage.ticket_id.in_(ticket_ids),
+                TicketMessage.role == "customer",
+            )
+            .order_by(TicketMessage.ticket_id.asc(), TicketMessage.created_at.asc())
+            .limit(ANALYSIS_TICKET_LIMIT * 10)
+            .all()
+        )
+        for message in messages:
+            first_messages.setdefault(str(message.ticket_id), message)
 
     result = []
-    for t in tickets:
-        # Get first customer message
-        first_msg = db.query(TicketMessage).filter(
-            TicketMessage.ticket_id == t.id,
-            TicketMessage.role == "customer",
-        ).order_by(TicketMessage.created_at.asc()).first()
-
-        description = ""
-        if first_msg:
-            description = first_msg.content or ""
-        if not description and t.subject:
-            description = t.subject
-
+    for ticket in tickets:
+        first_message = first_messages.get(str(ticket.id))
+        description = (first_message.content if first_message else "") or ticket.subject or ""
         result.append({
-            "id": str(t.id),
-            "subject": getattr(t, "subject", "") or "",
-            "description": description[:1000],
-            "status": getattr(t, "status", "open") or "open",
-            "priority": getattr(t, "priority", "medium") or "medium",
+            "id": str(ticket.id),
+            "subject": _redact_ticket_text(getattr(ticket, "subject", "") or "")[:300],
+            "description": _redact_ticket_text(description)[:1000],
+            "status": getattr(ticket, "status", "open") or "open",
+            "priority": getattr(ticket, "priority", "medium") or "medium",
             "type": "problem",
             "tags": [],
-            "created_at": t.created_at.isoformat() if t.created_at else "",
-            "requester": {
-                "name": getattr(t, "customer_name", "") or getattr(t, "name", "") or "",
-                "email": getattr(t, "customer_email", "") or getattr(t, "email", "") or "",
-            },
+            "created_at": ticket.created_at.isoformat() if ticket.created_at else "",
+            "requester": {"name": "", "email": ""},
         })
 
     return result
