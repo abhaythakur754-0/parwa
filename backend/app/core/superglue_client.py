@@ -51,14 +51,14 @@ HTTP_TIMEOUT = 30.0
 
 # Runtime defaults for the currently connected Superglue OSS deployment.
 # Environment variables override these values for staging/production deployments.
-DEFAULT_SUPERGLUE_URL = "https://preview-chat-57c587a9-5bfa-49a2-a723-08e25fa91694/sgapi"
-DEFAULT_SUPERGLUE_QUEUE_URL = "https://preview-chat-57c587a9-5bfa-49a2-a723-08e25fa91694/sgq/jobs"
-DEFAULT_SUPERGLUE_STATUS_URL = "https://preview-chat-57c587a9-5bfa-49a2-a723-08e25fa91694/sgq/jobs"
-DEFAULT_SUPERGLUE_CORE_URL = "https://preview-chat-57c587a9-5bfa-49a2-a723-08e25fa91694/sgapi/v1/tools"
+DEFAULT_SUPERGLUE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
+DEFAULT_SUPERGLUE_QUEUE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgq/jobs"
+DEFAULT_SUPERGLUE_STATUS_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgq/jobs"
+DEFAULT_SUPERGLUE_CORE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi/v1/tools"
 
 # Superglue's own LLM (OpenAI-compatible /sgai/v1) — separate key from the
 # admin API token and still supplied through SUPERGLUE_LLM_API_KEY.
-DEFAULT_SUPERGLUE_LLM_URL = "https://preview-chat-57c587a9-5bfa-49a2-a723-08e25fa91694/sgai/v1/chat/completions"
+DEFAULT_SUPERGLUE_LLM_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgai/v1/chat/completions"
 DEFAULT_SUPERGLUE_LLM_MODEL = "open-mistral-7b"
 
 # Legacy gateway ports (kept for import compatibility; no longer appended
