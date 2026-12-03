@@ -53,7 +53,7 @@ from datetime import datetime, timedelta, timezone
 
 # ── Config (credentials are environment-only) ───────────────────────────────
 DEFAULT_SUPERGLUE_URL = (
-    "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
+    "https://preview-chat-57c587a9-5bfa-49a2-a723-08e25fa91694/sgapi"
 )
 
 SUPERGLUE_URL = os.environ.get(

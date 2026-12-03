@@ -80,3 +80,20 @@ def test_production_e2e_script_reads_builder_key_from_environment(monkeypatch):
 
     script = importlib.reload(production_e2e_test)
     assert script.BUILDER_KEY == ""
+
+
+
+def test_tool_factory_and_self_extension_use_the_configured_superglue_stack(monkeypatch):
+    monkeypatch.delenv("SUPERGLUE_API_URL", raising=False)
+    monkeypatch.delenv("SUPERGLUE_LLM_URL", raising=False)
+
+    from app.core import superglue_client
+    import tool_factory
+    import self_extension_loop
+
+    client = importlib.reload(superglue_client)
+    factory = importlib.reload(tool_factory)
+    extension = importlib.reload(self_extension_loop)
+
+    assert factory.SUPERGLUE_URL == client.DEFAULT_SUPERGLUE_URL
+    assert extension.LLM_URL == client._get_llm_url()

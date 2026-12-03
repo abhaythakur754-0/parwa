@@ -60,7 +60,7 @@ except Exception:  # noqa: BLE001
     register_tool = None
 
 # Superglue's own LLM lane (OpenAI-compatible) — $0 generation cost for Parwa
-DEFAULT_LLM_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgai/v1/chat/completions"
+DEFAULT_LLM_URL = "https://preview-chat-57c587a9-5bfa-49a2-a723-08e25fa91694/sgai/v1/chat/completions"
 LLM_MODEL = "open-mistral-7b"
 
 LLM_URL = os.environ.get("SUPERGLUE_LLM_URL", DEFAULT_LLM_URL)

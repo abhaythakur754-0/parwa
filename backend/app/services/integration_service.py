@@ -47,6 +47,13 @@ STATUS_VERIFIED = "verified"
 CONNECTED_STATUSES = (STATUS_ACTIVE, STATUS_VERIFIED)
 
 
+def _catalog_uses_oauth2(catalog_entry: Any) -> bool:
+    """Return whether a catalog entry requires OAuth2 without assuming test/schema shape."""
+    auth_schema = getattr(catalog_entry, "auth_schema", None)
+    auth_type = getattr(auth_schema, "auth_type", None)
+    return getattr(auth_type, "value", auth_type) == "oauth2"
+
+
 class IntegrationService:
     """Service for managing third-party integrations backed by real DB."""
 
@@ -76,7 +83,7 @@ class IntegrationService:
                 details={"valid_types": valid_keys},
             )
 
-        if catalog_entry.auth_schema.auth_type.value == "oauth2":
+        if _catalog_uses_oauth2(catalog_entry):
             raise ValidationError(
                 message=(
                     "This provider requires an OAuth2 authorization and token-refresh flow that is not "
@@ -334,7 +341,7 @@ class IntegrationService:
 
         if "credentials_encrypted" in updates:
             catalog_entry = get_integration_by_key(integration.integration_type)
-            if catalog_entry and catalog_entry.auth_schema.auth_type.value == "oauth2":
+            if catalog_entry and _catalog_uses_oauth2(catalog_entry):
                 raise ValidationError(
                     message="OAuth2 credentials cannot be stored as a static token. Complete a supported OAuth flow instead."
                 )
@@ -536,7 +543,7 @@ class IntegrationService:
         if not catalog_entry:
             return {"success": False, "message": f"Unknown integration type: {integration_type}"}
 
-        if catalog_entry.auth_schema.auth_type.value == "oauth2":
+        if _catalog_uses_oauth2(catalog_entry):
             return {
                 "success": False,
                 "message": "OAuth2 authorization is not implemented for this provider in the current deployment.",
