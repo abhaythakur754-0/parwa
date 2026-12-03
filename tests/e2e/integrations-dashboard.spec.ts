@@ -46,37 +46,24 @@ test('integrations dashboard shows CRM recommendations and one searchable provid
   await expect(page.getByText(/CRM Analyser unavailable/i).first()).toBeVisible({ timeout: 30000 });
 });
 
-test('OSS Superglue rejects hosted OAuth and does not create a false connected integration', async ({ page, context }) => {
+test('OSS Superglue marks hosted OAuth unavailable before any connection request', async ({ page, context }) => {
   const { accessToken, user } = seedAuthenticatedUser(context);
   await context.addCookies([{ name: 'parwa_at', value: accessToken, url: 'http://localhost:3000', httpOnly: true, sameSite: 'Lax' }]);
   await page.addInitScript((profile) => window.localStorage.setItem('parwa_user', JSON.stringify(profile)), user);
 
-  const apiStatuses = new Map<string, number>();
-  page.on('response', (response) => {
-    const pathname = new URL(response.url()).pathname;
-    if (pathname.startsWith('/api/superglue/systems') || pathname.startsWith('/api/integrations/')) {
-      apiStatuses.set(response.request().method() + ' ' + pathname, response.status());
+  let createRequests = 0;
+  page.on('request', (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && pathname === '/api/superglue/systems') {
+      createRequests += 1;
     }
   });
 
   await page.goto('/dashboard/integrations');
   const gmailCard = page.getByTestId('integration-card-gmail');
   await expect(gmailCard).toBeVisible();
-  await gmailCard.getByRole('button').first().click();
-  await expect(gmailCard.getByText('Secure authorization')).toBeVisible();
-  const connectButton = gmailCard.getByRole('button', { name: 'Connect with Gmail' });
-  await expect(connectButton).toBeEnabled();
-
-  const popupPromise = page.waitForEvent('popup');
-  await connectButton.click();
-  const popup = await popupPromise;
-
-  await expect.poll(() => apiStatuses.get('POST /api/superglue/systems'), {
-    message: 'PARWA must reject unsupported hosted OAuth before creating a connection',
-    timeout: 30000,
-  }).toBe(501);
-  await expect(page.getByText(/Managed OAuth is not available in this Superglue OSS API version/i)).toBeVisible();
-  await expect.poll(() => popup.isClosed()).toBe(true);
+  await expect(gmailCard.getByText('Not available')).toBeVisible();
+  await expect(gmailCard.getByRole('button')).toHaveCount(0);
+  await expect.poll(() => createRequests).toBe(0);
   await expect(page.getByText(/Gmail connected and verified/i)).toHaveCount(0);
-  await expect(gmailCard.getByRole('button', { name: 'Disconnect' })).toHaveCount(0);
 });
