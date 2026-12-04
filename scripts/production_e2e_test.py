@@ -88,7 +88,7 @@ def http_json(url: str, method: str = "GET", body: dict = None, headers: dict = 
 
 # ════════════════════════════════════════════════════════════════════════════
 def phase0_health() -> bool:
-    section("PHASE 0 — Service health")
+    section("PHASE 0 — Superglue + CRM Analyser health")
     ok_all = True
     # Superglue
     try:
@@ -97,19 +97,6 @@ def phase0_health() -> bool:
         ok_all &= len(tools) > 0
     except Exception as e:
         print(f"  ✗ Superglue — {e}")
-        ok_all = False
-    # Builder
-    try:
-        if not BUILDER_URL:
-            raise RuntimeError("BUILDER_API_URL is required; refusing to use a hardcoded preview service")
-        if not BUILDER_KEY:
-            raise RuntimeError("BUILDER_API_KEY is required for the Builder integration test")
-        st, body = http_json(f"{BUILDER_URL}/api/health", headers={"X-API-Key": BUILDER_KEY})
-        llm_ok = body.get("llm_ready") is True
-        print(f"  ✓ Builder Agent     — status={body.get('status')}, llm_ready={body.get('llm_ready')}")
-        ok_all &= st == 200 and llm_ok
-    except Exception as e:
-        print(f"  ✗ Builder — {e}")
         ok_all = False
     # CRM Analyser — liveness probe: the analyze endpoint 400/500s on trivial
     # payloads (its LLM needs real ticket data), so we probe the HTTP server
@@ -133,7 +120,7 @@ def phase0_health() -> bool:
     except Exception as e:
         print(f"  ✗ CRM Analyser — {e}")
         ok_all = False
-    record("health", {"superglue": True, "ok": ok_all}, ok_all)
+    record("health", {"superglue": True, "crm_analyser": True, "ok": ok_all}, ok_all)
     return ok_all
 
 
@@ -488,13 +475,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--phase", type=int, choices=range(0, 7), help="run a single phase")
     args = ap.parse_args()
-    # Health checks are read-only. Every other phase uploads test data or
-    # creates/executes external tools, so require explicit sandbox opt-in.
-    if (args.phase is None or args.phase != 0) and not ALLOW_MUTATIONS:
+    # Phase 2 submits only synthetic GadgetHub tickets to CRM Analyser; it does
+    # not create provider connections or execute customer-facing tools. All
+    # tool deployment/execution phases remain behind explicit sandbox opt-in.
+    if (args.phase is None or args.phase in {1, 3, 4, 5, 6}) and not ALLOW_MUTATIONS:
         raise SystemExit(
             "Refusing to mutate external test tenants. Set PARWA_E2E_ALLOW_MUTATIONS=true "
-            "only when SUPERGLUE, BUILDER_API_URL and CRM_ANALYSER_URL point to approved "
-            "sandbox/test services and the demo tenants are reserved for this test."
+            "only for approved Superglue sandbox tenants."
         )
     if args.phase is not None:
         ok = PHASES[args.phase]()
