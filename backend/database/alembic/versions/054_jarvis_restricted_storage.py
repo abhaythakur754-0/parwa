@@ -61,13 +61,40 @@ def upgrade() -> None:
         END $$;
         """
     )
+    # Supabase's managed postgres role can create constrained roles, but it is
+    # not a PostgreSQL superuser and cannot ALTER ROLE ... NOSUPERUSER. The
+    # CREATE ROLE statements above set these flags at creation. For an
+    # idempotent rerun, verify pre-existing roles rather than trying to mutate
+    # role attributes that require superuser privileges.
     op.execute(
-        "ALTER ROLE jarvis_storage_app NOLOGIN NOSUPERUSER NOCREATEDB "
-        "NOCREATEROLE NOREPLICATION NOBYPASSRLS"
-    )
-    op.execute(
-        "ALTER ROLE jarvis_storage_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB "
-        "NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 10"
+        """
+        DO $
+        DECLARE
+          app_role RECORD;
+          login_role RECORD;
+        BEGIN
+          SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication,
+                 rolbypassrls, rolcanlogin
+          INTO app_role
+          FROM pg_roles WHERE rolname = 'jarvis_storage_app';
+          IF NOT FOUND OR app_role.rolsuper OR app_role.rolcreaterole
+             OR app_role.rolcreatedb OR app_role.rolreplication
+             OR app_role.rolbypassrls OR app_role.rolcanlogin THEN
+            RAISE EXCEPTION 'jarvis_storage_app must remain a non-login, non-privileged role';
+          END IF;
+
+          SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication,
+                 rolbypassrls, rolcanlogin, rolinherit, rolconnlimit
+          INTO login_role
+          FROM pg_roles WHERE rolname = 'jarvis_storage_login';
+          IF NOT FOUND OR login_role.rolsuper OR login_role.rolcreaterole
+             OR login_role.rolcreatedb OR login_role.rolreplication
+             OR login_role.rolbypassrls OR NOT login_role.rolcanlogin
+             OR login_role.rolinherit OR login_role.rolconnlimit <> 10 THEN
+            RAISE EXCEPTION 'jarvis_storage_login has unexpected or excessive role privileges';
+          END IF;
+        END $;
+        """
     )
     # Keep a separate login credential without asking operators to copy the
     # Supabase pooler host or expose a database password in application code.

@@ -42,6 +42,14 @@ def test_migration_054_provisions_non_bypass_login_and_tenant_rls(monkeypatch):
     assert "LOGIN NOINHERIT NOSUPERUSER" in sql
     assert "WITH INHERIT FALSE, SET TRUE" in sql
     assert "ALTER ROLE jarvis_storage_login PASSWORD 'derived-password'" in sql
+    # Managed Supabase's postgres role can create a constrained role and set
+    # its password, but cannot ALTER ROLE NOSUPERUSER (that requires superuser).
+    assert "ALTER ROLE jarvis_storage_app" not in sql
+    assert "ALTER ROLE jarvis_storage_login LOGIN" not in sql
+    assert "must remain a non-login, non-privileged role" in sql
+    assert "has unexpected or excessive role privileges" in sql
+    assert "rolsuper" in sql and "rolbypassrls" in sql
+    assert "rolinherit" in sql and "rolconnlimit <> 10" in sql
     assert "GRANT USAGE ON SCHEMA public TO jarvis_storage_app" in sql
     assert "REVOKE CREATE ON SCHEMA public FROM jarvis_storage_app, jarvis_storage_login" in sql
     assert "GRANT CONNECT ON DATABASE %I TO jarvis_storage_login" in sql
