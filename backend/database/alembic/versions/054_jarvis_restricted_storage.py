@@ -63,39 +63,41 @@ def upgrade() -> None:
     )
     # Supabase's managed postgres role can create constrained roles, but it is
     # not a PostgreSQL superuser and cannot ALTER ROLE ... NOSUPERUSER. The
-    # CREATE ROLE statements above set these flags at creation. For an
-    # idempotent rerun, verify pre-existing roles rather than trying to mutate
-    # role attributes that require superuser privileges.
-    op.execute(
-        """
-        DO $
-        DECLARE
-          app_role RECORD;
-          login_role RECORD;
-        BEGIN
-          SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication,
-                 rolbypassrls, rolcanlogin
-          INTO app_role
-          FROM pg_roles WHERE rolname = 'jarvis_storage_app';
-          IF NOT FOUND OR app_role.rolsuper OR app_role.rolcreaterole
-             OR app_role.rolcreatedb OR app_role.rolreplication
-             OR app_role.rolbypassrls OR app_role.rolcanlogin THEN
-            RAISE EXCEPTION 'jarvis_storage_app must remain a non-login, non-privileged role';
-          END IF;
-
-          SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication,
-                 rolbypassrls, rolcanlogin, rolinherit, rolconnlimit
-          INTO login_role
-          FROM pg_roles WHERE rolname = 'jarvis_storage_login';
-          IF NOT FOUND OR login_role.rolsuper OR login_role.rolcreaterole
-             OR login_role.rolcreatedb OR login_role.rolreplication
-             OR login_role.rolbypassrls OR NOT login_role.rolcanlogin
-             OR login_role.rolinherit OR login_role.rolconnlimit <> 10 THEN
-            RAISE EXCEPTION 'jarvis_storage_login has unexpected or excessive role privileges';
-          END IF;
-        END $;
-        """
+    # CREATE ROLE statements above set these flags at creation. On an idempotent
+    # rerun, inspect existing roles and fail closed if either has drifted.
+    role_result = bind.execute(
+        text(
+            "SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, "
+            "rolbypassrls, rolcanlogin, rolinherit, rolconnlimit "
+            "FROM pg_roles WHERE rolname IN (:app_role, :login_role)"
+        ),
+        {
+            "app_role": "jarvis_storage_app",
+            "login_role": "jarvis_storage_login",
+        },
     )
+    role_map = {row["rolname"]: row for row in role_result.mappings().all()}
+    app_role = role_map.get("jarvis_storage_app")
+    login_role = role_map.get("jarvis_storage_login")
+    app_privileges = (
+        "rolsuper", "rolcreaterole", "rolcreatedb", "rolreplication", "rolbypassrls"
+    )
+    if app_role is None or app_role["rolcanlogin"] or any(
+        app_role[privilege] for privilege in app_privileges
+    ):
+        raise RuntimeError(
+            "jarvis_storage_app must remain a non-login, non-privileged role"
+        )
+    if (
+        login_role is None
+        or not login_role["rolcanlogin"]
+        or login_role["rolinherit"]
+        or login_role["rolconnlimit"] != 10
+        or any(login_role[privilege] for privilege in app_privileges)
+    ):
+        raise RuntimeError(
+            "jarvis_storage_login has unexpected or excessive role privileges"
+        )
     # Keep a separate login credential without asking operators to copy the
     # Supabase pooler host or expose a database password in application code.
     # The same domain-separated HMAC is used by jarvis_storage.py at runtime.

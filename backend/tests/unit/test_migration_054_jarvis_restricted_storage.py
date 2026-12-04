@@ -28,13 +28,54 @@ def test_migration_054_provisions_non_bypass_login_and_tenant_rls(monkeypatch):
     bind = MagicMock()
     bind.dialect.name = "postgresql"
     bind.engine.url.password = "database-root-password"
-    bind.execute.return_value.scalar_one.return_value = "'derived-password'"
     statements = []
+    role_rows = [
+        {
+            "rolname": "jarvis_storage_app",
+            "rolsuper": False,
+            "rolcreaterole": False,
+            "rolcreatedb": False,
+            "rolreplication": False,
+            "rolbypassrls": False,
+            "rolcanlogin": False,
+            "rolinherit": True,
+            "rolconnlimit": -1,
+        },
+        {
+            "rolname": "jarvis_storage_login",
+            "rolsuper": False,
+            "rolcreaterole": False,
+            "rolcreatedb": False,
+            "rolreplication": False,
+            "rolbypassrls": False,
+            "rolcanlogin": True,
+            "rolinherit": False,
+            "rolconnlimit": 10,
+        },
+    ]
+
+    class MappingResult:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return role_rows
+
+    class ScalarResult:
+        def scalar_one(self):
+            return "'derived-password'"
+
+    def fake_execute(statement, params=None):
+        if "FROM pg_roles" in str(statement):
+            return MappingResult()
+        return ScalarResult()
+
+    bind.execute.side_effect = fake_execute
     monkeypatch.setattr(migration.op, "get_bind", lambda: bind)
     monkeypatch.setattr(migration.op, "execute", lambda statement: statements.append(str(statement)))
 
     migration.upgrade()
-    sql = "\n".join(statements)
+    sql = "\\n".join(statements)
 
     assert "CREATE ROLE jarvis_storage_app NOLOGIN NOSUPERUSER NOCREATEDB" in sql
     assert "NOCREATEROLE NOREPLICATION NOBYPASSRLS" in sql
@@ -46,10 +87,10 @@ def test_migration_054_provisions_non_bypass_login_and_tenant_rls(monkeypatch):
     # its password, but cannot ALTER ROLE NOSUPERUSER (that requires superuser).
     assert "ALTER ROLE jarvis_storage_app" not in sql
     assert "ALTER ROLE jarvis_storage_login LOGIN" not in sql
-    assert "must remain a non-login, non-privileged role" in sql
-    assert "has unexpected or excessive role privileges" in sql
-    assert "rolsuper" in sql and "rolbypassrls" in sql
-    assert "rolinherit" in sql and "rolconnlimit <> 10" in sql
+    role_query = str(bind.execute.call_args_list[0].args[0])
+    assert "FROM pg_roles" in role_query
+    assert "rolsuper" in role_query and "rolbypassrls" in role_query
+    assert "rolinherit" in role_query and "rolconnlimit" in role_query
     assert "GRANT USAGE ON SCHEMA public TO jarvis_storage_app" in sql
     assert "REVOKE CREATE ON SCHEMA public FROM jarvis_storage_app, jarvis_storage_login" in sql
     assert "GRANT CONNECT ON DATABASE %I TO jarvis_storage_login" in sql
