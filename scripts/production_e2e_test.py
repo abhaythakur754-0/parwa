@@ -90,11 +90,14 @@ def http_json(url: str, method: str = "GET", body: dict = None, headers: dict = 
 def phase0_health() -> bool:
     section("PHASE 0 — Superglue + CRM Analyser health")
     ok_all = True
+    superglue_ok = False
+    crm_analyser_ok = False
     # Superglue
     try:
         tools = list_tools()
-        print(f"  ✓ Superglue         — {len(tools)} tools on stack")
-        ok_all &= len(tools) > 0
+        superglue_ok = len(tools) > 0
+        print(f"  {'✓' if superglue_ok else '✗'} Superglue         — {len(tools)} tools on stack")
+        ok_all &= superglue_ok
     except Exception as e:
         print(f"  ✗ Superglue — {e}")
         ok_all = False
@@ -115,12 +118,13 @@ def phase0_health() -> bool:
                 alive = r.status == 200
         except urllib.error.HTTPError as e:
             alive = e.code in (200, 301, 302, 404)
-        print(f"  {'✓' if alive else '✗'} CRM Analyser      — HTTP server alive (functional analysis proven in Phase 2)")
-        ok_all &= alive
+        crm_analyser_ok = alive
+        print(f"  {'✓' if crm_analyser_ok else '✗'} CRM Analyser      — HTTP server alive (functional analysis proven in Phase 2)")
+        ok_all &= crm_analyser_ok
     except Exception as e:
         print(f"  ✗ CRM Analyser — {e}")
         ok_all = False
-    record("health", {"superglue": True, "crm_analyser": True, "ok": ok_all}, ok_all)
+    record("health", {"superglue": superglue_ok, "crm_analyser": crm_analyser_ok, "ok": ok_all}, ok_all)
     return ok_all
 
 
