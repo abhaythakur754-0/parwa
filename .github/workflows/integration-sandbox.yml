@@ -29,6 +29,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
+      - name: Check Superglue endpoint reachability (read-only, unauthenticated)
+        run: |
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 20 -H 'x-session-id: parwa-runtime' 'https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi/v1/tools' || true)"
+          echo "Superglue unauthenticated GET response: HTTP ${status:-000}"
+          if [ "${status:-000}" = "000" ]; then
+            echo "::warning::Superglue host was not reachable from this runner; authenticated test still requires credentials."
+          else
+            echo "The Superglue host responded. This does not verify authentication or tenant tools."
+          fi
+
       - name: Run live Superglue and CRM Analyser checks
         env:
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
