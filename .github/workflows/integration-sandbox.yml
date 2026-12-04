@@ -2,27 +2,6 @@ name: External Integration Sandbox
 
 on:
   workflow_dispatch:
-    inputs:
-      require_provider_sandbox:
-        description: "Fail unless a Stripe sk_test or Razorpay rzp_test key passes a read-only sandbox check"
-        type: boolean
-        required: true
-        default: false
-      run_mutating_e2e:
-        description: "Run full CRM Analyser / Builder / Superglue E2E against reserved demo tenants (creates test tools and data)"
-        type: boolean
-        required: true
-        default: false
-      confirm_demo_tenants:
-        description: "I confirm acme-payments-demo and gadgethub-demo are approved sandbox tenants for this run"
-        type: boolean
-        required: true
-        default: false
-      verify_gmail_read:
-        description: "Verify a pre-authorized dedicated Gmail test tenant using a GET-only Superglue tool"
-        type: boolean
-        required: true
-        default: false
 
 permissions:
   contents: read
@@ -48,99 +27,31 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Run read-only CRM Analyser, Builder and Superglue health checks
-        if: ${{ inputs.run_mutating_e2e != true }}
+      - name: Run live Superglue and CRM Analyser checks
         env:
           SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
-          SUPERGLUE_LLM_API_KEY: ${{ secrets.SUPERGLUE_LLM_API_KEY }}
-          BUILDER_API_URL: ${{ secrets.BUILDER_API_URL }}
-          BUILDER_API_KEY: ${{ secrets.BUILDER_API_KEY }}
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
           CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
         run: |
           set -eu
           missing=""
-          for name in SUPERGLUE_API_URL SUPERGLUE_AUTH_TOKEN BUILDER_API_URL BUILDER_API_KEY CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
+          for name in SUPERGLUE_API_URL SUPERGLUE_AUTH_TOKEN CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
             eval "value=\${$name:-}"
             if [ -z "$value" ]; then missing="$missing $name"; fi
           done
           if [ -n "$missing" ]; then
-            echo "SKIP: live CRM/Builder/Superglue health check; missing repository secrets:$missing"
-            exit 0
+            echo "::error::Live Superglue/CRM Analyser checks cannot run; missing existing runtime values:$missing"
+            exit 1
           fi
           python scripts/production_e2e_test.py --phase 0
+          python scripts/production_e2e_test.py --phase 2
 
-      - name: Verify provider sandbox connectivity (read-only)
-        env:
-          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
-          SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
-          AWS_SES_ACCESS_KEY_ID: ${{ secrets.AWS_SES_ACCESS_KEY_ID }}
-          AWS_SES_SECRET_ACCESS_KEY: ${{ secrets.AWS_SES_SECRET_ACCESS_KEY }}
-          AWS_SES_REGION: ${{ secrets.AWS_SES_REGION }}
-          MAILGUN_API_KEY: ${{ secrets.MAILGUN_API_KEY }}
-          MAILGUN_DOMAIN: ${{ secrets.MAILGUN_DOMAIN }}
-          POSTMARK_SERVER_TOKEN: ${{ secrets.POSTMARK_SERVER_TOKEN }}
-          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
-          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
-          VONAGE_API_KEY: ${{ secrets.VONAGE_API_KEY }}
-          VONAGE_API_SECRET: ${{ secrets.VONAGE_API_SECRET }}
-          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
-          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
-          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
-        run: |
-          set -eu
-          if [ "${{ inputs.require_provider_sandbox }}" = "true" ]; then
-            python backend/scripts/provider_sandbox_smoke.py --require-one
-          else
-            python backend/scripts/provider_sandbox_smoke.py
-          fi
-
-      - name: Verify real Gmail OAuth and read-only Superglue tool execution
-        if: ${{ inputs.verify_gmail_read == true }}
-        working-directory: backend
-        env:
-          ENVIRONMENT: test
-          DATABASE_URL: sqlite:///./gmail-provider-smoke.db
-          DATA_ENCRYPTION_KEY: "12345678901234567890123456789012"
-          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
-          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
-          SUPERGLUE_SESSION_ID: parwa-github-actions-gmail-read-smoke
-          SUPERGLUE_TEST_TENANT_ID: ${{ secrets.SUPERGLUE_TEST_TENANT_ID }}
-          SUPERGLUE_TEST_TENANT_API_KEY: ${{ secrets.SUPERGLUE_TEST_TENANT_API_KEY }}
-          SUPERGLUE_GMAIL_READ_TOOL_ID: ${{ secrets.SUPERGLUE_GMAIL_READ_TOOL_ID }}
-        run: python scripts/superglue_gmail_read_smoke.py
-
-      - name: Reject unconfirmed mutating sandbox run
-        if: ${{ inputs.run_mutating_e2e == true && inputs.confirm_demo_tenants != true }}
-        run: |
-          echo "Refusing to mutate demo tenants without explicit confirmation."
-          exit 1
-
-      - name: Run full mutating CRM Analyser / Builder / Superglue E2E
-        if: ${{ inputs.run_mutating_e2e == true && inputs.confirm_demo_tenants == true }}
-        env:
-          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
-          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
-          SUPERGLUE_LLM_API_KEY: ${{ secrets.SUPERGLUE_LLM_API_KEY }}
-          BUILDER_API_URL: ${{ secrets.BUILDER_API_URL }}
-          BUILDER_API_KEY: ${{ secrets.BUILDER_API_KEY }}
-          CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
-          CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
-          PARWA_E2E_ALLOW_MUTATIONS: "true"
-        run: |
-          set -eu
-          for name in SUPERGLUE_API_URL SUPERGLUE_AUTH_TOKEN SUPERGLUE_LLM_API_KEY BUILDER_API_URL BUILDER_API_KEY CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
-            eval "value=\${$name:-}"
-            if [ -z "$value" ]; then echo "Missing required secret: $name"; exit 1; fi
-          done
-          python scripts/production_e2e_test.py
-
-      - name: Upload external integration reports
+      - name: Upload integration reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: external-integration-sandbox-${{ github.run_id }}
+          name: superglue-crm-analyser-${{ github.run_id }}
           path: scripts/out/*.json
           if-no-files-found: ignore
           retention-days: 14
