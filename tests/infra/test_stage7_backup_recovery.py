@@ -12,7 +12,7 @@ DOCKERFILE = ROOT / "infra/docker/backup.Dockerfile"
 HEALTHCHECK = ROOT / "infra/docker/healthcheck.sh"
 COMPOSE = ROOT / "docker-compose.prod.yml"
 
-def executable(path: pathlib.Path, content: str) -> None:
+def _executable(path: pathlib.Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
     path.chmod(0o755)
 
