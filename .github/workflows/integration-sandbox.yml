@@ -31,14 +31,13 @@ jobs:
 
       - name: Run live Superglue and CRM Analyser checks
         env:
-          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
           CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
         run: |
           set -eu
           missing=""
-          for name in SUPERGLUE_API_URL SUPERGLUE_AUTH_TOKEN CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
+          for name in SUPERGLUE_AUTH_TOKEN CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
             eval "value=\${$name:-}"
             if [ -z "$value" ]; then missing="$missing $name"; fi
           done
