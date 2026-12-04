@@ -1,6 +1,8 @@
 name: External Integration Sandbox
 
 on:
+  push:
+    branches: [two]
   workflow_dispatch:
 
 permissions:
