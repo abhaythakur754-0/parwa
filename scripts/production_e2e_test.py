@@ -199,7 +199,7 @@ def phase2_crm() -> bool:
     snapshot = {
         "source": "upload",
         "company_name": "GadgetHub",
-        "fetched_at": datetime.now(timezone.utc).isoformat() + "Z",
+        "fetched_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "tickets": [
             {"id": 1, "subject": "Where is my order?", "description": "I ordered a phone case 5 days ago and have no tracking info.", "status": "open", "priority": "high"},
             {"id": 2, "subject": "Warranty question", "description": "Is my iPhone still under warranty? Screen is flickering.", "status": "open", "priority": "medium"},
@@ -251,8 +251,20 @@ def phase2_crm() -> bool:
         print(f"  ✓ work order — integrations: {work_order.get('integrations')}")
         print(f"              agents: {work_order.get('agents')}")
         print(f"              tools: {work_order.get('tools')}")
-        ok = isinstance(work_order, dict)
-        record("crm_analyser", {"work_order": work_order}, ok)
+        recommendation_fields = ("integrations", "integrations_needed", "agents", "tools")
+        invalid_fields = [
+            name for name in recommendation_fields
+            if name in work_order and not isinstance(work_order[name], list)
+        ] if isinstance(work_order, dict) else list(recommendation_fields)
+        recommendation_count = sum(
+            len(work_order.get(name, []))
+            for name in recommendation_fields
+            if isinstance(work_order, dict) and isinstance(work_order.get(name, []), list)
+        ) if not invalid_fields else 0
+        ok = isinstance(work_order, dict) and not invalid_fields and recommendation_count > 0
+        if not ok:
+            print(f"  ✗ invalid or empty work order (invalid_fields={invalid_fields}, recommendations={recommendation_count})")
+        record("crm_analyser", {"work_order": work_order, "recommendation_count": recommendation_count, "invalid_fields": invalid_fields}, ok)
         return ok
     except Exception as e:
         print(f"  ✗ {e}")
