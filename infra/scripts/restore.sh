@@ -9,6 +9,7 @@
 # ════════════════════════════════════════════════════════════════
 
 set -euo pipefail
+umask 077
 
 # ────────────────────────────────────────────────────────────────
 # Configuration
@@ -18,9 +19,11 @@ DB_PORT="${DB_PORT:-5432}"
 DB_NAME="${DB_NAME:-parwa_db}"
 DB_USER="${DB_USER:-parwa}"
 DB_PASSWORD="${DB_PASSWORD:-}"
+DATABASE_URL="${DATABASE_URL:-}"
 
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 RESTORE_FILE=""           # Will be set from args or latest backup
+S3_PATH=""                # Deferred until every flag is parsed
 PRE_RESTORE_BACKUP=true   # Create backup of current state before restoring
 FORCE="${FORCE:-false}"   # Skip confirmation prompts
 DRY_RUN="${DRY_RUN:-false}"  # Show what would happen without doing it
@@ -41,6 +44,22 @@ error() {
 
 warn() {
     log "WARN: $*" >&2
+}
+
+psql_target() {
+    if [[ -n "${DATABASE_URL}" ]]; then
+        psql "$@" "${DATABASE_URL}"
+    else
+        psql "$@" -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}"
+    fi
+}
+
+pg_dump_target() {
+    if [[ -n "${DATABASE_URL}" ]]; then
+        pg_dump "$@" "${DATABASE_URL}"
+    else
+        pg_dump "$@" -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}"
+    fi
 }
 
 # ────────────────────────────────────────────────────────────────
@@ -116,9 +135,6 @@ parse_args() {
                 ;;
             --s3)
                 S3_PATH="$2"
-                # Download from S3 to local temp file
-                RESTORE_FILE="${BACKUP_DIR}/s3_restore_${TIMESTAMP}.sql.gz"
-                download_from_s3 "${S3_PATH}" "${RESTORE_FILE}"
                 shift 2
                 ;;
             -t|--tables)
@@ -141,9 +157,24 @@ parse_args() {
         esac
     done
 
+    # Dry-run must not download remote files or mutate the database. Resolve
+    # S3 only after every flag has been parsed so option order cannot bypass it.
+    if [[ -n "${S3_PATH}" ]]; then
+        if [[ -n "${RESTORE_FILE}" ]]; then
+            error "Specify either --s3 or a local backup file, not both"
+            exit 1
+        fi
+        if [[ "${DRY_RUN}" == "true" ]]; then
+            RESTORE_FILE="${S3_PATH}"
+            return 0
+        fi
+        RESTORE_FILE="${BACKUP_DIR}/s3_restore_${TIMESTAMP}/$(basename "${S3_PATH}")"
+        download_from_s3 "${S3_PATH}" "${RESTORE_FILE}"
+    fi
+
     # Validate we have a backup file
     if [[ -z "${RESTORE_FILE}" ]]; then
-        error "No backup file specified. Use --latest, --date, or --file"
+        error "No backup file specified. Use --latest, --date, --file, or --s3"
         usage 1
     fi
 
@@ -183,13 +214,17 @@ verify_backup_file() {
     local checksum_file="${file}.sha256"
     if [[ -f "${checksum_file}" ]]; then
         log "Verifying SHA-256 checksum..."
-        if ! sha256sum -c "${checksum_file}" > /dev/null 2>&1; then
+        if ! (cd "$(dirname "${file}")" && sha256sum -c "$(basename "${checksum_file}")") > /dev/null 2>&1; then
             error "SHA-256 checksum verification failed: ${file}"
             return 1
         fi
         log "SHA-256 checksum verified"
     else
-        warn "No checksum file found (${checksum_file}) — skipping checksum verification"
+        if [[ "${ALLOW_UNCHECKSUMMED_BACKUP:-false}" != "true" ]]; then
+            error "No SHA-256 checksum sidecar found (${checksum_file}); refusing restore"
+            return 1
+        fi
+        warn "ALLOW_UNCHECKSUMMED_BACKUP=true — restoring legacy media without checksum verification"
     fi
 
     # Verify SQL content
@@ -214,33 +249,45 @@ create_pre_restore_backup() {
     fi
 
     local pre_backup_file="${BACKUP_DIR}/parwa_prerestore_${TIMESTAMP}.sql.gz"
+    local pre_backup_tmp="${pre_backup_file}.tmp"
+    local checksum_tmp="${pre_backup_file}.sha256.tmp"
+    mkdir -p "${BACKUP_DIR}"
     log "Creating pre-restore backup of current database state..."
 
-    export PGPASSWORD="${DB_PASSWORD}"
+    if [[ -z "${DATABASE_URL}" ]]; then
+        export PGPASSWORD="${DB_PASSWORD}"
+    fi
 
-    if ! pg_dump \
-        -h "${DB_HOST}" \
-        -p "${DB_PORT}" \
-        -U "${DB_USER}" \
-        -d "${DB_NAME}" \
+    if ! pg_dump_target \
         --format=plain \
+        --clean \
+        --if-exists \
         --no-owner \
         --no-acl \
-        2>"${pre_backup_file}.err" | gzip -9 > "${pre_backup_file}"; then
+        2>"${pre_backup_file}.err" | gzip -9 > "${pre_backup_tmp}"; then
         error "Pre-restore backup failed!"
+        rm -f "${pre_backup_tmp}" "${pre_backup_file}" "${checksum_tmp}"
         if [[ -f "${pre_backup_file}.err" ]]; then
             error "$(cat "${pre_backup_file}.err")"
             rm -f "${pre_backup_file}.err"
         fi
-        unset PGPASSWORD
+        if [[ -z "${DATABASE_URL}" ]]; then unset PGPASSWORD; fi
         return 1
     fi
 
     rm -f "${pre_backup_file}.err"
-    unset PGPASSWORD
-
-    # Generate checksum for pre-restore backup
-    sha256sum "${pre_backup_file}" > "${pre_backup_file}.sha256" 2>/dev/null || true
+    if [[ ! -s "${pre_backup_tmp}" ]] || ! gzip -t "${pre_backup_tmp}"; then
+        error "Pre-restore backup gzip verification failed"
+        rm -f "${pre_backup_tmp}" "${checksum_tmp}"
+        if [[ -z "${DATABASE_URL}" ]]; then unset PGPASSWORD; fi
+        return 1
+    fi
+    mv "${pre_backup_tmp}" "${pre_backup_file}"
+    chmod 600 "${pre_backup_file}"
+    if [[ -z "${DATABASE_URL}" ]]; then unset PGPASSWORD; fi
+    sha256sum "${pre_backup_file}" > "${checksum_tmp}"
+    mv "${checksum_tmp}" "${pre_backup_file}.sha256"
+    chmod 600 "${pre_backup_file}.sha256"
 
     log "Pre-restore backup created: ${pre_backup_file}"
     return 0
@@ -324,12 +371,17 @@ download_from_s3() {
     fi
 
     log "Downloading backup from S3: ${s3_path}"
+    mkdir -p "$(dirname "${local_file}")"
     if ! aws s3 cp "${s3_path}" "${local_file}" --no-progress; then
         error "Failed to download backup from S3"
         return 1
     fi
-
-    log "S3 download completed: ${local_file}"
+    if ! aws s3 cp "${s3_path}.sha256" "${local_file}.sha256" --no-progress; then
+        error "Failed to download the backup SHA-256 sidecar from S3"
+        rm -f "${local_file}" "${local_file}.sha256"
+        return 1
+    fi
+    log "S3 backup and checksum downloaded: ${local_file}"
     return 0
 }
 
@@ -349,12 +401,11 @@ perform_restore() {
         return 0
     fi
 
-    export PGPASSWORD="${DB_PASSWORD}"
+    if [[ -z "${DATABASE_URL}" ]]; then export PGPASSWORD="${DB_PASSWORD}"; fi
 
-    # Terminate existing connections to the database (except our own)
     log "Terminating existing connections to ${DB_NAME}..."
-    psql -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d postgres -c \
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${DB_NAME}' AND pid <> pg_backend_pid() AND usename NOT IN ('postgres_exporter', 'monitoring', 'pg_readonly');" \
+    psql_target -c \
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND usename NOT IN ('postgres_exporter', 'monitoring', 'pg_readonly');" \
         > /dev/null 2>&1 || warn "Could not terminate all existing connections"
 
     # Perform the restore
@@ -365,22 +416,18 @@ perform_restore() {
         local table_filter
         table_filter=$(echo "${RESTORE_TABLES}" | tr ',' '|')
         zcat "${file}" | grep -E "(^COPY .*(${table_filter}) |^INSERT INTO .*(${table_filter})|^CREATE TABLE .*(${table_filter})|^ALTER TABLE .*(${table_filter})|^-- Name: .*(${table_filter}))" | \
-            psql -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" -v ON_ERROR_STOP=1 --quiet 2>"${BACKUP_DIR}/restore_${TIMESTAMP}.err"
+            psql_target -v ON_ERROR_STOP=1 --quiet 2>"${BACKUP_DIR}/restore_${TIMESTAMP}.err"
         local restore_rc=$?
         if [[ ${restore_rc} -ne 0 ]]; then
             error "Partial database restore failed!"
             if [[ -f "${BACKUP_DIR}/restore_${TIMESTAMP}.err" ]]; then
                 error "$(tail -50 "${BACKUP_DIR}/restore_${TIMESTAMP}.err")"
             fi
-            unset PGPASSWORD
+            if [[ -z "${DATABASE_URL}" ]]; then unset PGPASSWORD; fi
             return 1
         fi
     else
-        if ! zcat "${file}" | psql \
-            -h "${DB_HOST}" \
-            -p "${DB_PORT}" \
-            -U "${DB_USER}" \
-            -d "${DB_NAME}" \
+        if ! zcat "${file}" | psql_target \
             -v ON_ERROR_STOP=1 \
             --quiet \
             2>"${BACKUP_DIR}/restore_${TIMESTAMP}.err"; then
@@ -388,23 +435,23 @@ perform_restore() {
             if [[ -f "${BACKUP_DIR}/restore_${TIMESTAMP}.err" ]]; then
                 error "$(tail -50 "${BACKUP_DIR}/restore_${TIMESTAMP}.err")"
             fi
-            unset PGPASSWORD
+            if [[ -z "${DATABASE_URL}" ]]; then unset PGPASSWORD; fi
             return 1
         fi
     fi
 
-    unset PGPASSWORD
+    if [[ -z "${DATABASE_URL}" ]]; then unset PGPASSWORD; fi
     rm -f "${BACKUP_DIR}/restore_${TIMESTAMP}.err"
 
     # Verify database is accessible after restore
     log "Verifying database accessibility after restore..."
-    export PGPASSWORD="${DB_PASSWORD}"
-    if ! psql -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" -c "SELECT 1;" > /dev/null 2>&1; then
+    if [[ -z "${DATABASE_URL}" ]]; then export PGPASSWORD="${DB_PASSWORD}"; fi
+    if ! psql_target -c "SELECT 1;" > /dev/null 2>&1; then
         error "Database is not accessible after restore!"
-        unset PGPASSWORD
+        if [[ -z "${DATABASE_URL}" ]]; then unset PGPASSWORD; fi
         return 1
     fi
-    unset PGPASSWORD
+    if [[ -z "${DATABASE_URL}" ]]; then unset PGPASSWORD; fi
 
     log "Database restore completed successfully"
     return 0
@@ -420,6 +467,20 @@ main() {
     log "=========================================="
 
     parse_args "$@"
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        if [[ -n "${S3_PATH}" ]]; then
+            log "[DRY RUN] Would download ${S3_PATH} and restore it to ${DB_NAME}@${DB_HOST}:${DB_PORT}"
+        else
+            if ! verify_backup_file "${RESTORE_FILE}"; then
+                error "Backup integrity verification failed — aborting dry-run"
+                exit 1
+            fi
+            log "[DRY RUN] Backup integrity verified; would restore ${RESTORE_FILE} to ${DB_NAME}@${DB_HOST}:${DB_PORT}"
+        fi
+        log "[DRY RUN] No database, backup, or application state was changed"
+        return 0
+    fi
 
     # Step 1: Verify backup integrity
     if ! verify_backup_file "${RESTORE_FILE}"; then
@@ -445,8 +506,7 @@ main() {
     # Step 5: Perform the restore
     if ! perform_restore "${RESTORE_FILE}"; then
         error "Restore failed — pre-restore backup is available in ${BACKUP_DIR}"
-        start_application
-        exit 1
+        exit 1  # EXIT trap restarts the application exactly once.
     fi
 
     # Step 6: Restart application after restore
@@ -461,9 +521,5 @@ main() {
     log "=========================================="
 }
 
-# Run main with error handling
-if ! main "$@"; then
-    exit_code=$?
-    log "Restore failed with exit code ${exit_code}"
-    exit ${exit_code}
-fi
+# Keep set -e active inside main so unexpected command failures abort safely.
+main "$@"

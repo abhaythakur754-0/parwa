@@ -1,17 +1,18 @@
 #!/bin/sh
-# ────────────────────────────────────────────────────────────────────────
+# ───────────────────────────────────────────────────────────
 # PARWA Backup Health Check
 # Verifies that the most recent backup is less than 7 hours old
 # Returns 0 if healthy, 1 if unhealthy
-# ────────────────────────────────────────────────────────────────────────
+# ───────────────────────────────────────────────────────
 
 MAX_AGE_SECONDS=25200  # 7 hours
+BACKUP_DIR="${BACKUP_DIR:-/backups}"
 
 # Find the most recent backup file
-LATEST=$(ls -1t /backups/parwa_backup_*.sql.gz 2>/dev/null | head -1)
+LATEST=$(ls -1t "${BACKUP_DIR}"/parwa_backup_*.sql.gz 2>/dev/null | head -1)
 
 if [ -z "${LATEST}" ]; then
-    echo "ERROR: No backup files found in /backups/"
+    echo "ERROR: No backup files found in ${BACKUP_DIR}/"
     exit 1
 fi
 
@@ -38,9 +39,17 @@ if [ ! -s "${LATEST}" ]; then
     exit 1
 fi
 
-# Optional: verify gzip integrity
+# Verify the compressed dump and its mandatory SHA-256 sidecar.
 if ! gzip -t "${LATEST}" 2>/dev/null; then
     echo "ERROR: Latest backup fails gzip integrity test: ${LATEST}"
+    exit 1
+fi
+if [ ! -s "${LATEST}.sha256" ]; then
+    echo "ERROR: Latest backup has no SHA-256 checksum: ${LATEST}"
+    exit 1
+fi
+if ! (cd "${BACKUP_DIR}" && sha256sum -c "$(basename "${LATEST}").sha256") >/dev/null 2>&1; then
+    echo "ERROR: Latest backup SHA-256 verification failed: ${LATEST}"
     exit 1
 fi
 

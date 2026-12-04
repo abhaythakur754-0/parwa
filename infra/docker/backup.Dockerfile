@@ -25,15 +25,17 @@
 #         timeout: 10s
 #         retries: 3
 # ────────────────────────────────────────────────────────────────────────
-FROM alpine:3.19
+FROM alpine:3.23
 
 LABEL maintainer="PARWA DevOps <devops@parwa.buzz>"
 LABEL description="Automated PostgreSQL backup with rotation"
 LABEL version="1.0.0"
 
-# Install postgresql-client and cron
+# Install PostgreSQL 17 client, AWS CLI, Bash, and UTC timezone data
 RUN apk add --no-cache \
-    postgresql16-client \
+    bash \
+    postgresql17-client \
+    aws-cli \
     curl \
     tzdata \
     && cp /usr/share/zoneinfo/UTC /etc/localtime \

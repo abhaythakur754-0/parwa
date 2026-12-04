@@ -211,3 +211,41 @@ When the separate agent/integration work is merged, do not restart this audit. R
 
 
 - **CSRF production-mode detection hardening:** the empty-allowlist fail-closed guard now reads the effective Pydantic `ENVIRONMENT` setting (including env-file configuration), not only `os.environ`. If settings cannot be loaded and no explicit non-production mode is available, it defaults to production-safe rejection. Direct local check with `ENVIRONMENT=production` passed.
+
+
+## Stage 7 — Backup and recovery safety (2026-12-04)
+
+**Status: PARTIAL — backup, integrity, encrypted S3 upload/read-back, and restore safeguards are implemented in source; live off-site operation and an isolated production-like restore are not yet proven.**
+
+### Confirmed production facts
+- Supabase project `parwa` is ACTIVE_HEALTHY on PostgreSQL 17.6 and the connected organization is on the Free plan.
+- Database size was approximately 35 MB when checked. Supabase Free requires self-managed dumps and off-site storage; it does not receive automatic daily managed backups.
+- The current Render workspace contains only `parwa-backend`; no scheduled backup job is deployed there. Production backup runs through the Docker Compose backup container when that stack is deployed.
+- The old backup image installed PostgreSQL 16 client tooling against the live PostgreSQL 17 server.
+- A logical database dump does not include Supabase Storage objects.
+
+### Source changes and controls
+- Backup image uses Alpine 3.23, PostgreSQL 17 client, Bash, and AWS CLI. The container memory cap is raised to 512 MiB for the AWS CLI runtime.
+- Runner rejects an undersized `pg_dump` client, serializes concurrent runs with an atomic lock directory, uses `umask 077`, a mode-0700 backup directory, and mode-0600 artifacts.
+- Dump and checksum are written to temporary files; gzip is verified before publication. The SHA-256 sidecar records only the portable basename, so it can be checked after copying to another machine.
+- When `S3_BUCKET` is configured, the runner uploads both dump and checksum with SSE-S3 (AES256) or SSE-KMS, downloads both objects again, and verifies the compressed dump and matching SHA-256 before publishing the local backup pair. S3 settings are now required by the production Compose backup service; local-only execution is explicitly warned and is not considered production recovery.
+- Local rotation retains the configured latest N dumps. Remote retention, bucket versioning, public-access blocking, and lifecycle expiration must be configured on the bucket itself.
+- Healthcheck requires a recent, non-empty dump, valid gzip stream, and matching SHA-256 sidecar.
+- Restore supports a Supabase `DATABASE_URL`, requires checksum sidecars by default, downloads the checksum sidecar from S3, preserves the dump basename for portable verification, and creates atomic mode-0600 pre-restore snapshots.
+- Restore dry-run exits before database commands, app stop/start, pre-restore backup, or S3 download regardless of option order.
+- CI Security Regression Suite runs the new Stage 7 tests and existing backup/restore E2E tests.
+
+### Verification performed
+- Local tests: **32 passed** across Stage 7 regressions and the existing backup/restore E2E suite. This includes simulated S3 upload + encrypted option flags + remote read-back/checksum verification, plus a simulated S3 download and restore using a portable sidecar.
+- `bash -n` / `sh -n` passed for the restore, backup runner and healthcheck scripts. Python test compilation and YAML parsing passed.
+- Live production metadata-only inventory found 20 populated `integrations` credential rows with no Fernet prefix; two OAuth rows had empty access/refresh token fields. No credential contents were read or migrated.
+
+### Still required for Stage 7 sign-off
+1. Configure an actual private S3 bucket, least-privilege write/read credentials or IAM role, and bucket versioning/lifecycle policy. The current connected account has no bucket configured in this session.
+2. Build and run the backup container against live PostgreSQL 17; verify a successful upload/read-back from the real bucket. No real Docker image build or live `pg_dump` was available in this environment.
+3. Restore into a separate disposable PostgreSQL 17 database and verify Alembic state, tenant data, RLS, restricted Jarvis role grants, and application smoke tests. Never overwrite production.
+4. Back up and restore Supabase Storage objects separately.
+5. Record the restore procedure for recreating/resetting custom database-role passwords and validate it in the isolated environment.
+6. Only after recoverability is proven, perform the dry-run-first legacy integration credential encryption migration.
+
+No real S3 bucket upload, live dump, Docker build, isolated database restore, or Storage-object restore has been performed. Keep the Stage 7 status PARTIAL and keep legacy credential encryption blocked until those operational checks pass.

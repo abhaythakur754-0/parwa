@@ -411,6 +411,8 @@ jobs:
             tests/unit/test_mfa_session_storage_security.py \
             tests/unit/test_stage3_high_impact_security.py \
             -v --tb=short
+          # Backup and restore controls are part of the required security gate.
+          python -m pytest ../tests/infra/test_stage7_backup_recovery.py ../tests/infra/test_backup_restore_e2e.py -v --tb=short --noconftest
           python -m pytest tests/test_day1_jarvis_cc_service.py -k GetCCSession -v --tb=short
 
       - name: Run deterministic full agent pipeline regression suite

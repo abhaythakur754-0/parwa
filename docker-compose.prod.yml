@@ -278,15 +278,23 @@ services:
     image: parwa/backup:${VERSION:-latest}
     restart: always
     cpus: '0.25'
-    mem_limit: 256m
+    mem_limit: 512m
     mem_reservation: 128m
     environment:
       # Explicit external Supabase URL avoids silently backing up local Compose Postgres.
       - DATABASE_URL=${SUPABASE_BACKUP_DATABASE_URL:?...}
       - BACKUP_DIR=/backups
       - BACKUP_RETENTION_COUNT=${BACKUP_RETENTION_COUNT:-7}
-      - S3_BUCKET=${S3_BUCKET:-}
+      # Production backups require encrypted off-site S3 storage; configure a scoped IAM role or credentials.
+      - S3_BUCKET=${S3_BUCKET:?...}
       - S3_PREFIX=${S3_PREFIX:-parwa-backups}
+      - S3_SSE=${S3_SSE:-AES256}
+      - S3_SSE_KMS_KEY_ID=${S3_SSE_KMS_KEY_ID:-}
+      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:?...}
+      - AWS_ACCESS_KEY_ID
+      - AWS_SECRET_ACCESS_KEY
+      - AWS_SESSION_TOKEN
+      - AWS_CLI_AUTO_PROMPT=off
     volumes:
       - backup_data:/backups
     networks:
