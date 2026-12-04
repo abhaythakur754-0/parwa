@@ -17,18 +17,6 @@ jobs:
       - name: Checkout selected branch
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-
-      - name: Install backend dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-
       - name: Check Superglue endpoint reachability (read-only, unauthenticated)
         run: |
           status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 20 -H 'x-session-id: parwa-runtime' 'https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi/v1/tools' || true)"
@@ -39,7 +27,7 @@ jobs:
             echo "The Superglue host responded. This does not verify authentication or tenant tools."
           fi
 
-      - name: Run live Superglue and CRM Analyser checks
+      - name: Verify live service credentials are available
         env:
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
@@ -52,9 +40,28 @@ jobs:
             if [ -z "$value" ]; then missing="$missing $name"; fi
           done
           if [ -n "$missing" ]; then
-            echo "::error::Live Superglue/CRM Analyser checks cannot run; missing existing runtime values:$missing"
+            echo "::error::Live Superglue/CRM Analyser checks are blocked; missing existing runtime values:$missing"
             exit 1
           fi
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run live Superglue and CRM Analyser checks
+        env:
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
+          CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
+        run: |
           python scripts/production_e2e_test.py --phase 0
           python scripts/production_e2e_test.py --phase 2
 
