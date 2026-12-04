@@ -84,6 +84,7 @@ def api_request(method: str, path: str, body: dict = None, timeout: float = HTTP
         try:
             req = urllib.request.Request(url, data=data, method=method)
             req.add_header("Authorization", f"Bearer {SUPERGLUE_TOKEN}")
+            req.add_header("x-session-id", os.environ.get("SUPERGLUE_SESSION_ID", "").strip() or "parwa-runtime")
             if data is not None:
                 req.add_header("Content-Type", "application/json")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
