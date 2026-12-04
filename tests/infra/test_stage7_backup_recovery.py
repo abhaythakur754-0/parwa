@@ -16,6 +16,9 @@ def _executable(path: pathlib.Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
     path.chmod(0o755)
 
+# Preserve the helper name used by the earlier Stage 7 regression cases.
+executable = _executable
+
 def make_dump(path: pathlib.Path) -> None:
     with path.open("wb") as output:
         subprocess.run(["gzip", "-c"], input=b"-- PostgreSQL database dump\nCREATE TABLE probe (id integer);\n", stdout=output, check=True)
