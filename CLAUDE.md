@@ -96,12 +96,6 @@ Before writing or modifying any code in this project:
 - Always connect technical decisions to business impact (revenue, customer experience, shipping speed).
 - Every code change should answer: "How does this help us ship the product?"
 
-## 8. ECC Engineering Workflow
-
-- `ECC.md` at the repository root is the required companion operating playbook. Read it before every substantive coding, review, testing, or deployment task, together with this file and `AGENTS.md`.
-- Apply its understand → plan → test → implement → review → verify → document cycle. Its review lenses are structured checks, not a claim that independent subagents ran.
-- `ECC.md` supplements these project rules; it does not relax Graphify, Ponytail, security, or the user's explicit workflow requirements.
-
 ## 7. Ponytail — Lazy Senior Dev Mode (adopted)
 
 This repo runs with [Ponytail](https://github.com/DietrichGebert/ponytail) (MIT).
@@ -112,6 +106,11 @@ Before writing code, stop at the first rung that holds: (1) does this need to ex
 - Never cut validation, error handling, security, or accessibility to be lazy. Lazy about the solution, never about reading.
 - Deliberate simplifications with a real ceiling get a `ponytail:` comment naming the ceiling and the upgrade path.
 
+## 8. ECC Engineering Workflow
+
+- `ECC.md` at the repository root is the required companion operating playbook. Read it before every substantive coding, review, testing, or deployment task, together with this file and `AGENTS.md`.
+- Apply its understand → plan → test → implement → review → verify → document cycle. Its review lenses are structured checks, not a claim that independent subagents ran.
+- `ECC.md` supplements these project rules; it does not relax Graphify, Ponytail, security, or the user's explicit workflow requirements.
 ---
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
