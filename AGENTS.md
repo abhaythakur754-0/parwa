@@ -30,3 +30,9 @@ Rules:
 Not lazy about: understanding the problem (read it fully and trace the real flow before picking a rung, a small diff you don't understand is just laziness dressed up as efficiency), input validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs (the platform is never the spec ideal, a clock drifts, a sensor reads off), anything explicitly requested. Lazy code without its check is unfinished: non-trivial logic leaves ONE runnable check behind, the smallest thing that fails if the logic breaks (an assert-based demo/self-check or one small test file; no frameworks, no fixtures). Trivial one-liners need no test.
 
 (Yes, this file also applies to agents working on the ponytail repo itself. Especially to them.)
+
+## Companion operating playbook
+
+Before any substantive implementation, review, test, or deployment task, read the root `ECC.md` and apply its PARWA workflow. It complements this `AGENTS.md` and `CLAUDE.md`; it does not override project safeguards, Graphify requirements, security requirements, or explicit user instructions.
+
+For PARWA repository work, follow the Git discipline in `ECC.md`: work directly on `main`, do not create a branch unless the user explicitly authorizes it, run available local checks before pushing, and report any check that could not be run as unverified.
