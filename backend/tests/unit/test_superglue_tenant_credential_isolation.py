@@ -279,7 +279,7 @@ async def test_basic_auth_credential_is_derived_inside_superglue_system(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_custom_provider_success_without_response_body_still_verifies(monkeypatch):
+async def test_custom_provider_success_with_empty_response_body_still_verifies(monkeypatch):
     calls = []
 
     class ProbeClient(_Client):
@@ -292,6 +292,7 @@ async def test_custom_provider_success_without_response_body_still_verifies(monk
                 "stepResults": [{
                     "stepId": "verify_provider",
                     "success": True,
+                    "http": {"statusCode": 204, "headers": {}},
                 }],
             })
 
@@ -305,6 +306,34 @@ async def test_custom_provider_success_without_response_body_still_verifies(monk
     )
 
     assert result["success"] is True
+
+
+@pytest.mark.parametrize("http_metadata", [None, {"statusCode": 401}, {"statusCode": 500}])
+@pytest.mark.asyncio
+async def test_custom_provider_requires_real_2xx_http_status(monkeypatch, http_metadata):
+    calls = []
+
+    class ProbeClient(_Client):
+        async def post(self, url, **kwargs):
+            calls.append(("POST", url, kwargs))
+            if url.endswith("/v1/tools"):
+                return _Response(201, {"success": True})
+            step = {"stepId": "verify_provider", "success": True}
+            if http_metadata is not None:
+                step["http"] = http_metadata
+            return _Response(200, {"status": "success", "stepResults": [step]})
+
+    _configure(monkeypatch, calls, ProbeClient(calls))
+    result = await superglue_client.verify_custom_provider_via_superglue(
+        system_id="custom-no-http-status",
+        tenant_id="tenant-1",
+        test_url="https://api.example.test/health",
+        auth_type="bearer",
+        credentials={"api_key": "secret"},
+    )
+
+    assert result["success"] is False
+    assert result["status_code"] in (None, 401, 500)
 
 
 def test_custom_provider_verification_route_uses_superglue_not_direct_http():
