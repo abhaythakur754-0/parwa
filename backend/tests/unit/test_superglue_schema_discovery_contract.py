@@ -172,6 +172,10 @@ def test_database_system_url_uses_protocol_and_secret_references():
     assert "db-password-value" not in pg + sql + mongo
     with pytest.raises(ValueError, match="hostname or IP"):
         _database_system_url("tenant_company__pg", "postgresql", "https://db.example.test/path", 5432, "support")
+    with pytest.raises(ValueError, match="hostname or IP"):
+        _database_system_url("tenant_company__pg", "postgresql", r"db\\evil.test", 5432, "support")
+    with pytest.raises(ValueError, match="1 and 65535"):
+        _database_system_url("tenant_company__pg", "postgresql", "db.example.test", 65536, "support")
 
 
 @pytest.mark.asyncio

@@ -201,7 +201,7 @@ def _database_system_url(
 
     normalized = str(db_type or "").lower()
     safe_host = str(host or "").strip()
-    if not safe_host or any(char in safe_host for char in ("/", "\\\\", "?", "#", "@")):
+    if not safe_host or any(char in safe_host for char in ("/", "\\", "?", "#", "@")):
         raise ValueError("Database host must be a hostname or IP address, not a URL")
     safe_database = quote(str(database or ""), safe="")
     username = f"<<{system_id}_username>>"
@@ -395,17 +395,16 @@ async def create_system(
             detail="Provider credentials are required for this integration.",
         )
 
-    # The connected Superglue OSS runtime currently has a verified PostgreSQL
-    # strategy. Reject other database engines before saving any remote or local
-    # connection state; a green "connected" badge must mean the engine can run.
+    # Reject database engines whose protocol has no implemented schema discovery
+    # path before saving any remote or local connection state.
     if is_database:
         db_type = str(req.db_type or system_definition.get("db_type") or "postgresql").lower()
         if db_type not in SUPPORTED_DATABASE_TYPES:
             raise HTTPException(
                 status_code=501,
                 detail=(
-                    f"{db_type} connections are not supported by the connected Superglue OSS runtime yet. "
-                    "PostgreSQL is currently supported; this connection was not saved."
+                    f"{db_type} connections are not supported by the connected Superglue runtime yet. "
+                    "This connection was not saved."
                 ),
             )
         if db_type in {"postgres", "postgresql"}:
@@ -415,9 +414,12 @@ async def create_system(
         if not req.db_host or not req.db_name or not req.db_username:
             raise HTTPException(
                 status_code=400,
-                detail="PostgreSQL connections require host, database name and username.",
+                detail="Database connections require host, database name and username.",
             )
-        db_port = req.db_port or 5432
+        default_ports = {"postgresql": 5432, "mongodb": 27017, "sqlserver": 1433}
+        db_port = req.db_port or default_ports[db_type]
+        if not 1 <= db_port <= 65535:
+            raise HTTPException(status_code=400, detail="Database port must be between 1 and 65535.")
         db_credentials = dict(req.credentials or {})
         db_credentials.update({
             "db_type": db_type,
