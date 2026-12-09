@@ -33,6 +33,6 @@ Not lazy about: understanding the problem (read it fully and trace the real flow
 
 ## Companion operating playbook
 
-Before any substantive implementation, review, test, or deployment task, read the root `ECC.md` and apply its PARWA workflow. It complements this `AGENTS.md` and `CLAUDE.md`; it does not override project safeguards, Graphify requirements, security requirements, or explicit user instructions.
+Before any substantive implementation, review, test, or deployment task, read the root `ECC.md` and apply its PARWA workflow. It complements this `AGENTS.md` and `CLAUDE.md`; it does not override project safeguards, security requirements, or explicit user instructions.
 
 For PARWA repository work, follow the Git discipline in `ECC.md`: work directly on `main`, do not create a branch unless the user explicitly authorizes it, run available local checks before pushing, and report any check that could not be run as unverified.
