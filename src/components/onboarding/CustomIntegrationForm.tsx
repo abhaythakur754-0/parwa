@@ -78,8 +78,14 @@ export function CustomIntegrationForm({ onSaved, initialName = '', initialCatego
       });
       const data = await res.json();
 
-      if (data.success && data.fields && data.fields.length > 0) {
-        // Superglue returned auth schema → use it
+      // The backend labels its generic credential form as a fallback. It is not
+      // a provider-specific schema, so keep the auth selector visible.
+      if (
+        data.success
+        && Array.isArray(data.fields)
+        && data.fields.length > 0
+        && data.discovery_source !== 'parwa_fallback'
+      ) {
         const credentialFields = data.fields.filter((field: CredentialField) => fieldId(field) !== 'base_url');
         setSuperglueFields(credentialFields);
         const discoveredBaseUrl = data.url_hint || data.fields.find((field: CredentialField) => fieldId(field) === 'base_url')?.placeholder;
@@ -87,9 +93,12 @@ export function CustomIntegrationForm({ onSaved, initialName = '', initialCatego
         if (data.auth_type && AUTH_TYPES.some((type) => type.value === data.auth_type)) setAuthType(data.auth_type);
         toast.success(`Connection details found for "${integrationName}"`);
       } else {
-        // Superglue doesn't know this platform → fallback to manual
         setSuperglueFields([]);
-        toast(`Automatic setup details weren't found for "${integrationName}" — enter the connection details manually`, { icon: 'ℹ️' });
+        if (data.discovery_source === 'parwa_fallback') {
+          toast(`No provider-specific authentication details were found for "${integrationName}" — choose the authentication type manually`, { icon: 'ℹ️' });
+        } else {
+          toast(`Automatic setup details weren't found for "${integrationName}" — enter the connection details manually`, { icon: 'ℹ️' });
+        }
       }
     } catch {
       setSuperglueFields([]);
@@ -219,7 +228,7 @@ export function CustomIntegrationForm({ onSaved, initialName = '', initialCatego
         )}
       </button>
       <p className="text-[10px] text-zinc-500 -mt-2">
-        PARWA will look up the connection method and required fields for this provider
+        PARWA checks for known connection details; providers without a specific schema can use manual authentication settings.
       </p>
 
       {/* Show Superglue-discovered fields if available */}
