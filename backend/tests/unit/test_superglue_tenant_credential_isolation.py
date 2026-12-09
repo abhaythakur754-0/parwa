@@ -272,6 +272,11 @@ def test_custom_provider_verification_route_uses_superglue_not_direct_http():
     source = (backend_root / "app/api/superglue_systems.py").read_text(encoding="utf-8")
     assert "verify_custom_provider_via_superglue" in source
     assert "verify_custom_provider_credentials" not in source
+    custom_branch = source.split('if custom_settings.get("custom_provider"):', 1)[1].split(
+        "# ── Provider-specific credential test", 1
+    )[0]
+    assert "_set_mcp_connection_status" in custom_branch
+    assert '"connected" if works else "error"' in custom_branch
 
 
 @pytest.mark.asyncio
