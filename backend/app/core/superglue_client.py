@@ -25,11 +25,11 @@ Execution endpoint:
 Env vars (set on Render — one URL is enough, the rest derive from it):
   SUPERGLUE_API_URL=https://<your-superglue-host>/sgapi
   SUPERGLUE_AUTH_TOKEN=<required backend runtime secret>
-  SUPERGLUE_LLM_API_KEY=<set in environment ONLY — never in code>  (required by the LLM lane)
+  SUPERGLUE_LLM_API_KEY=<optional; only for the separate Superglue LLM lane>
 
-Runtime configuration uses the connected Superglue URL default. The backend API key
-must be supplied through SUPERGLUE_AUTH_TOKEN at runtime; it is never embedded in source. The separate
-SUPERGLUE_LLM_API_KEY for Superglue's LLM lane still comes from the environment.
+The Superglue URL and backend API token must be explicitly supplied by each
+deployment. PARWA never defaults to a preview or sandbox host. The optional
+SUPERGLUE_LLM_API_KEY is not required to create, store, or verify integrations.
 """
 
 from __future__ import annotations
@@ -42,23 +42,21 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from datetime import datetime, timezone
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 logger = logging.getLogger("parwa.superglue_client")
 
 HTTP_TIMEOUT = 30.0
 
 
-# Runtime defaults for the currently connected Superglue OSS deployment.
-# Environment variables override these values for staging/production deployments.
-DEFAULT_SUPERGLUE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
-DEFAULT_SUPERGLUE_QUEUE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgq/jobs"
-DEFAULT_SUPERGLUE_STATUS_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgq/jobs"
-DEFAULT_SUPERGLUE_CORE_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi/v1/tools"
+# Superglue hosts are deployment configuration. Never fall back to a preview service.
+DEFAULT_SUPERGLUE_URL = ""
+DEFAULT_SUPERGLUE_QUEUE_URL = ""
+DEFAULT_SUPERGLUE_STATUS_URL = ""
+DEFAULT_SUPERGLUE_CORE_URL = ""
 
-# Superglue's own LLM (OpenAI-compatible /sgai/v1) — separate key from the
-# admin API token and still supplied through SUPERGLUE_LLM_API_KEY.
-DEFAULT_SUPERGLUE_LLM_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgai/v1/chat/completions"
+# Superglue's optional hosted LLM lane is independent of connector management.
+DEFAULT_SUPERGLUE_LLM_URL = ""
 DEFAULT_SUPERGLUE_LLM_MODEL = "open-mistral-7b"
 
 # Legacy gateway ports (kept for import compatibility; no longer appended
@@ -96,9 +94,24 @@ def _get_tenant_api_key(tenant_id: Optional[str]) -> str:
 
 
 def _get_config() -> tuple[str, str]:
-    """Get the Superglue URL and backend-only API token from runtime config."""
-    url = os.environ.get("SUPERGLUE_API_URL", DEFAULT_SUPERGLUE_URL).strip().rstrip("/")
+    """Get a validated, explicitly configured Superglue URL and backend token."""
+    url = os.environ.get("SUPERGLUE_API_URL", "").strip().rstrip("/")
     token = os.environ.get("SUPERGLUE_AUTH_TOKEN", "").strip()
+    if url:
+        parsed = urlparse(url)
+        local_http = parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        if (
+            (parsed.scheme != "https" and not local_http)
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            logger.error("SUPERGLUE_API_URL must be an HTTPS endpoint (HTTP is allowed only for localhost).")
+            url = ""
+    if not url:
+        logger.error("SUPERGLUE_API_URL is not configured — Superglue calls are disabled.")
     if not token:
         logger.error("SUPERGLUE_AUTH_TOKEN is empty — Superglue calls are disabled.")
     return url, token
@@ -130,9 +143,8 @@ def _get_queue_url() -> str:
     explicit = os.environ.get("SUPERGLUE_QUEUE_URL", "").strip()
     if explicit:
         return explicit
-    if os.environ.get("SUPERGLUE_API_URL", "").strip():
-        return _stack_root() + "/sgq/jobs"
-    return DEFAULT_SUPERGLUE_QUEUE_URL
+    url, _ = _get_config()
+    return _stack_root() + "/sgq/jobs" if url else ""
 
 
 def _get_status_url() -> str:
@@ -141,9 +153,8 @@ def _get_status_url() -> str:
     explicit = os.environ.get("SUPERGLUE_STATUS_URL", "").strip()
     if explicit:
         return explicit
-    if os.environ.get("SUPERGLUE_API_URL", "").strip():
-        return _stack_root() + "/sgq/jobs"
-    return DEFAULT_SUPERGLUE_STATUS_URL
+    url, _ = _get_config()
+    return _stack_root() + "/sgq/jobs" if url else ""
 
 
 def _get_core_url() -> str:
@@ -153,9 +164,8 @@ def _get_core_url() -> str:
     explicit = os.environ.get("SUPERGLUE_CORE_URL", "").strip()
     if explicit:
         return explicit
-    if os.environ.get("SUPERGLUE_API_URL", "").strip():
-        return _stack_root() + "/sgapi/v1/tools"
-    return DEFAULT_SUPERGLUE_CORE_URL
+    url, _ = _get_config()
+    return _stack_root() + "/sgapi/v1/tools" if url else ""
 
 
 def _get_llm_url() -> str:
@@ -164,9 +174,8 @@ def _get_llm_url() -> str:
     explicit = os.environ.get("SUPERGLUE_LLM_URL", "").strip()
     if explicit:
         return explicit
-    if os.environ.get("SUPERGLUE_API_URL", "").strip():
-        return _stack_root() + "/sgai/v1/chat/completions"
-    return DEFAULT_SUPERGLUE_LLM_URL
+    url, _ = _get_config()
+    return _stack_root() + "/sgai/v1/chat/completions" if url else ""
 
 
 def _get_llm_key() -> str:
