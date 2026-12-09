@@ -14,6 +14,8 @@ on:
       - "backend/app/core/integration_catalog.py"
       - "backend/app/core/superglue_tool_generator.py"
       - "scripts/superglue_*.py"
+      - "scripts/tool_factory.py"
+      - "scripts/self_extension_loop.py"
       - "scripts/production_e2e_test.py"
   workflow_dispatch:
 
@@ -31,13 +33,14 @@ jobs:
 
       - name: Verify live service credentials are available
         env:
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
           CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
         run: |
           set -eu
           missing=""
-          for name in SUPERGLUE_AUTH_TOKEN CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
+          for name in SUPERGLUE_API_URL SUPERGLUE_AUTH_TOKEN CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
             eval "value=\${$name:-}"
             if [ -z "$value" ]; then missing="$missing $name"; fi
           done
@@ -45,13 +48,17 @@ jobs:
             echo "::error::Service preflight is blocked; missing runtime values:$missing"
             exit 1
           fi
+          case "$SUPERGLUE_API_URL" in
+            https://*) ;;
+            *) echo "::error::SUPERGLUE_API_URL must be an explicit HTTPS deployment endpoint"; exit 1 ;;
+          esac
 
       - name: Push Superglue credential into CRM Analyser runtime
         env:
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
           CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
-          SUPERGLUE_API_URL: "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_SESSION_ID: "parwa-runtime"
         run: |
           python - <<'PY'
@@ -113,7 +120,7 @@ jobs:
 
       - name: Verify Superglue systems, tools and authentication methods
         env:
-          SUPERGLUE_API_URL: "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           SUPERGLUE_SESSION_ID: "parwa-runtime"
           PARWA_SUPERGLUE_SMOKE_TENANT_ID: "integration-readiness"
@@ -122,7 +129,7 @@ jobs:
       - name: Verify Superglue OSS tenant namespace resolution
         if: always()
         env:
-          SUPERGLUE_API_URL: "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           SUPERGLUE_SESSION_ID: "parwa-runtime"
         run: python scripts/superglue_tenant_isolation_smoke.py
@@ -130,6 +137,7 @@ jobs:
       - name: Run isolated live service checks
         if: always()
         env:
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
           CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
