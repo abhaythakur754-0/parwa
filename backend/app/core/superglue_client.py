@@ -1449,7 +1449,7 @@ async def analyze_db_schema(
             "success": False,
             "schema": None,
             "error": (
-                f"Automatic schema discovery for {db_type or 'this database'} is not supported "
+                f"Automatic schema discovery for {db_type or 'this database'} is not yet supported "
                 "by the configured Superglue runtime. The connection remains unverified."
             ),
         }
