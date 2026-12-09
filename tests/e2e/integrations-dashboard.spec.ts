@@ -142,13 +142,13 @@ test('customer can connect, verify, reload, and disconnect a catalogue provider 
   await apiKeyInput.fill('e2e-fixture-key');
   await card.getByRole('button', { name: 'Connect & Verify' }).click();
 
-  await expect.poll(() => submittedCredentials).toMatchObject({
+  await expect(card.getByText('Fixture credentials verified')).toBeVisible();
+  expect(submittedCredentials).toMatchObject({
     system_id: 'sendgrid',
     credentials: { api_key: 'e2e-fixture-key' },
   });
   await expect(card.getByRole('button', { name: 'Update & Verify' })).toBeVisible();
   await expect(card.getByRole('button', { name: 'Disconnect' })).toBeVisible();
-  await expect(card.getByText('Fixture credentials verified')).toBeVisible();
 
   await page.reload();
   const reloadedCard = page.getByTestId('integration-card-sendgrid');
