@@ -3,6 +3,7 @@ import ast
 import importlib.util
 import json
 from pathlib import Path
+from typing import Any, Dict, Optional
 
 import pytest
 from cryptography.fernet import Fernet
@@ -22,7 +23,7 @@ def _load_function(name):
     tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
     module = ast.Module(body=[node], type_ignores=[])
-    namespace = {"json": json}
+    namespace = {"json": json, "Any": Any, "Dict": Dict, "Optional": Optional}
     exec(compile(module, str(source), "exec"), namespace)
     return namespace[name]
 
