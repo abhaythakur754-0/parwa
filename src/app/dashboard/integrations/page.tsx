@@ -5,7 +5,7 @@
  * The CRM Analyzer recommends what the company needs; PARWA owns connection status.
  */
 
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { IntegrationStep } from '@/components/onboarding/IntegrationStep';
 import { CRMAnalyzerCard } from '@/components/integrations/CRMAnalyzerCard';
 import { useAuth } from '@/hooks/useAuth';
@@ -15,7 +15,23 @@ export default function IntegrationsPage() {
   const [focusName, setFocusName] = useState<string>('');
   const [focusCategory, setFocusCategory] = useState<string>('');
   const [focusGuidance, setFocusGuidance] = useState<string>('');
+  const [hasConnectedCrm, setHasConnectedCrm] = useState(false);
+  const [connectionsLoaded, setConnectionsLoaded] = useState(false);
   const { user } = useAuth();
+
+  const handleConnectionsChanged = useCallback((connections: Array<{
+    type?: string;
+    integration_type?: string;
+    status: string;
+    is_crm?: boolean;
+  }>) => {
+    const connectedCrm = connections.some((connection) =>
+      connection.is_crm === true
+      && ['active', 'verified', 'connected'].includes(String(connection.status || '').toLowerCase())
+    );
+    setHasConnectedCrm(connectedCrm);
+    setConnectionsLoaded(true);
+  }, []);
 
   // Send a recommendation to its built-in card or prefill the Superglue fallback.
   const handleConnectRecommendation = (
@@ -36,36 +52,44 @@ export default function IntegrationsPage() {
       <div>
         <h1 className="text-2xl font-bold text-white">Integrations</h1>
         <p className="text-sm text-zinc-500 mt-1">
-          PARWA recommends the tools your support team needs. You can also browse and connect any other supported provider below.
+          {!connectionsLoaded
+            ? 'Checking your connected systems...'
+            : hasConnectedCrm
+              ? 'Manage your connected systems and add more as your support needs grow.'
+              : 'Connect the CRM your business already uses. PARWA will analyse it and prepare the integrations your support team needs.'}
         </p>
       </div>
 
-      <section aria-labelledby="integration-recommendations-heading" className="space-y-3">
-        <div>
-          <h2 id="integration-recommendations-heading" className="text-sm font-medium text-white">
-            Recommendations from your CRM analysis
-          </h2>
-          <p className="text-xs text-zinc-500 mt-1">
-            PARWA waits for the CRM Analyzer's completed result, then checks connection status separately.
-          </p>
-        </div>
-        <CRMAnalyzerCard companyId={user?.company_id} onConnect={handleConnectRecommendation} />
-      </section>
+      {hasConnectedCrm && (
+        <section aria-labelledby="integration-recommendations-heading" className="space-y-3">
+          <div>
+            <h2 id="integration-recommendations-heading" className="text-sm font-medium text-white">
+              Recommendations from your CRM analysis
+            </h2>
+            <p className="text-xs text-zinc-500 mt-1">
+              PARWA analyses your connected CRM first, then recommends additional systems based on your support needs.
+            </p>
+          </div>
+          <CRMAnalyzerCard companyId={user?.company_id} onConnect={handleConnectRecommendation} />
+        </section>
+      )}
 
       <section id="integration-catalog" aria-labelledby="integration-catalog-heading" className="scroll-mt-20 space-y-3">
-        <div>
-          <h2 id="integration-catalog-heading" className="text-sm font-medium text-white">
-            Browse all integrations
-          </h2>
-          <p className="text-xs text-zinc-500 mt-1">
-            Choose a provider recommended by PARWA or connect another provider from the catalogue.
-          </p>
-        </div>
+        {hasConnectedCrm && (
+          <div>
+            <h2 id="integration-catalog-heading" className="text-sm font-medium text-white">Your integrations</h2>
+            <p className="text-xs text-zinc-500 mt-1">
+              Connect more systems whenever new customer-support requirements arise.
+            </p>
+          </div>
+        )}
         <IntegrationStep
           focusKey={focusKey}
           focusName={focusName}
           focusCategory={focusCategory}
           focusGuidance={focusGuidance}
+          crmOnly={!hasConnectedCrm}
+          onConnectionsChanged={handleConnectionsChanged}
         />
       </section>
     </div>
