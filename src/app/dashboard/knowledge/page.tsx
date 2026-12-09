@@ -72,12 +72,25 @@ interface KnowledgeDocument {
   status: DocStatus;
   uploadedAt: string;
   chunks?: number;
+  category: string;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
 const ACCEPTED_TYPES = ['.pdf', '.txt', '.docx', '.csv', '.md'];
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50 MB
+const DOCUMENT_CATEGORIES = [
+  { value: 'general', label: 'General information' },
+  { value: 'policy', label: 'Company policy / rulebook' },
+  { value: 'sop', label: 'Standard operating procedure (SOP)' },
+  { value: 'faq', label: 'Frequently asked questions' },
+  { value: 'training', label: 'Employee training' },
+  { value: 'product', label: 'Product information' },
+  { value: 'shipping', label: 'Shipping and delivery' },
+  { value: 'returns', label: 'Returns and refunds' },
+  { value: 'billing', label: 'Billing and payments' },
+  { value: 'technical', label: 'Technical support' },
+];
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -282,6 +295,8 @@ const ARTICLE_CATEGORIES = [
   { value: 'general', label: 'General' },
   { value: 'faq', label: 'FAQ' },
   { value: 'policy', label: 'Policy' },
+  { value: 'sop', label: 'SOP / Procedure' },
+  { value: 'training', label: 'Employee Training' },
   { value: 'shipping', label: 'Shipping' },
   { value: 'returns', label: 'Returns & Refunds' },
   { value: 'billing', label: 'Billing' },
@@ -497,6 +512,7 @@ export default function KnowledgePage() {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadFileName, setUploadFileName] = useState('');
+  const [uploadCategory, setUploadCategory] = useState('general');
   const [deleteTarget, setDeleteTarget] = useState<KnowledgeDocument | null>(
     null
   );
@@ -523,6 +539,7 @@ export default function KnowledgePage() {
                 status: mapApiStatus(doc.status as string),
                 uploadedAt: (doc.created_at as string) || new Date().toISOString(),
                 chunks: (doc.chunk_count as number) || undefined,
+                category: (doc.category as string) || 'general',
               }) as KnowledgeDocument
           )
         );
@@ -595,13 +612,14 @@ export default function KnowledgePage() {
         size: file.size,
         status: 'processing',
         uploadedAt: new Date().toISOString(),
+        category: uploadCategory,
       };
       setDocuments((prev) => [newDoc, ...prev]);
 
       try {
         const result = await knowledgeApi.upload(file, (progress) => {
           setUploadProgress(progress);
-        });
+        }, uploadCategory);
 
         // Replace temp doc with real one if API returned data
         if (result) {
@@ -815,6 +833,25 @@ export default function KnowledgePage() {
           </Button>
         </div>
 
+        <div className="mb-4 max-w-md space-y-1.5">
+          <label htmlFor="knowledge-document-category" className="text-xs font-medium text-zinc-400">
+            What kind of document is this?
+          </label>
+          <select
+            id="knowledge-document-category"
+            value={uploadCategory}
+            onChange={(event) => setUploadCategory(event.target.value)}
+            className="w-full rounded-lg border border-white/10 bg-[#1B1B1F] px-3 py-2 text-sm text-white"
+          >
+            {DOCUMENT_CATEGORIES.map((category) => (
+              <option key={category.value} value={category.value}>{category.label}</option>
+            ))}
+          </select>
+          <p className="text-[11px] text-zinc-500">
+            Mark rulebooks and procedures clearly so PARWA can distinguish company instructions from general product information.
+          </p>
+        </div>
+
         {/* Drag & Drop Zone */}
         <div
           className={`relative border-2 border-dashed rounded-xl p-8 text-center transition-all duration-200 cursor-pointer ${
@@ -974,6 +1011,9 @@ export default function KnowledgePage() {
                         Type
                       </TableHead>
                       <TableHead className="text-zinc-500 font-medium">
+                        Category
+                      </TableHead>
+                      <TableHead className="text-zinc-500 font-medium">
                         Size
                       </TableHead>
                       <TableHead className="text-zinc-500 font-medium">
@@ -1016,6 +1056,11 @@ export default function KnowledgePage() {
                             className={`text-[10px] px-1.5 py-0 ${getTypeColor(doc.type)}`}
                           >
                             {doc.type.toUpperCase()}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="text-[10px] border-violet-500/20 bg-violet-500/10 text-violet-300">
+                            {DOCUMENT_CATEGORIES.find((category) => category.value === doc.category)?.label || doc.category}
                           </Badge>
                         </TableCell>
                         <TableCell className="text-sm text-zinc-400">
@@ -1085,6 +1130,9 @@ export default function KnowledgePage() {
                               className={`text-[10px] px-1.5 py-0 ${getTypeColor(doc.type)}`}
                             >
                               {doc.type.toUpperCase()}
+                            </Badge>
+                            <Badge variant="outline" className="text-[10px] border-violet-500/20 bg-violet-500/10 text-violet-300">
+                              {DOCUMENT_CATEGORIES.find((category) => category.value === doc.category)?.label || doc.category}
                             </Badge>
                             <span className="text-xs text-zinc-600">
                               {formatFileSize(doc.size)}
