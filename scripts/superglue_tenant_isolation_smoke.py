@@ -139,13 +139,37 @@ def _run_shared_tool(base: str, account: dict, session: str, tool_id: str,
 def _cleanup(base: str, admin_key: str, session: str, state: dict) -> list[str]:
     failures = []
     for account in reversed(state["accounts"]):
+        # Discover the connection from the service account if the create response
+        # did not expose an ID, then try the customer key before the admin key.
         connection_id = account.get("connection_id")
-        if connection_id and account.get("api_key"):
-            path = "/v1/connections/" + quote(connection_id, safe="")
+        if not connection_id and account.get("api_key") and state.get("system_id"):
             try:
-                request_json(base, account["api_key"], session, "DELETE", path, allowed=(200, 204, 404))
-            except Exception as exc:
-                failures.append(f"connection cleanup failed: {type(exc).__name__}")
+                listing = request_json(
+                    base, account["api_key"], session, "GET",
+                    "/v1/connections?systemId=" + quote(state["system_id"], safe=""),
+                    allowed=(200,),
+                )
+                rows = _list_items(listing, "connections")
+                connection_id = next((row.get("id") for row in rows if row.get("id")), None)
+            except Exception:
+                connection_id = None
+        if connection_id:
+            path = "/v1/connections/" + quote(str(connection_id), safe="")
+            deleted = False
+            for token in (account.get("api_key"), admin_key):
+                if not token:
+                    continue
+                try:
+                    request_json(base, token, session, "DELETE", path, allowed=(200, 204, 404))
+                    deleted = True
+                    break
+                except Exception:
+                    continue
+            if not deleted:
+                # Keep the owning account rather than deleting it and orphaning
+                # the connection under the administrator.
+                failures.append("connection cleanup failed; service account retained for safe manual cleanup")
+                continue
         account_id = account.get("id")
         if account_id:
             try:
@@ -260,7 +284,8 @@ def run() -> dict:
         result["tenant_connection_create"] = "passed"
 
         for account in state["accounts"]:
-            _assert_connection_key(base, account, session, system_id)
+            verified_connection = _assert_connection_key(base, account, session, system_id)
+            account["connection_id"] = str(verified_connection.get("id") or account["connection_id"])
         result["tenant_connection_status"] = "passed"
 
         first, second = state["accounts"]
@@ -283,6 +308,25 @@ def run() -> dict:
         result["service_account_tool_execution"] = "passed"
         result["credential_isolation"] = "passed"
 
+    except ProbeError as exc:
+        if exc.status == 404 and exc.path == "/v1/service-accounts":
+            failure = (
+                "The connected Superglue runtime does not expose service-account creation. "
+                "Service accounts are an Enterprise feature; enable ACCOUNT_API_ACCESS=true "
+                "on a self-hosted Enterprise deployment or use the supported Enterprise API."
+            )
+        elif exc.status in (401, 403) and exc.path == "/v1/service-accounts":
+            failure = (
+                "Superglue rejected service-account provisioning. Confirm the Enterprise "
+                "service-account feature is enabled and SUPERGLUE_AUTH_TOKEN is a full-access admin key."
+            )
+        elif exc.status == 404 and exc.path == "/v1/connections":
+            failure = (
+                "The connected Superglue runtime does not expose the customer-scoped /v1/connections API. "
+                "The current PARWA systems-only integration path cannot provide service-account isolation."
+            )
+        else:
+            failure = str(exc)
     except Exception as exc:
         failure = str(exc)
     finally:
