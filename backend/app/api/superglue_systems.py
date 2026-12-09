@@ -32,7 +32,6 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core import superglue_client
-from app.core.custom_provider_healthcheck import verify_custom_provider_credentials
 from app.logger import get_logger
 from database.base import get_db
 from database.models.core import User
@@ -1082,9 +1081,9 @@ async def test_system(
 ) -> TestResponse:
     """Test that a connected system's credentials actually work.
 
-    Makes a REAL HTTP GET request to the system's URL with the stored
-    credentials. This is NOT a fake check — it confirms the API key/token
-    actually authenticates against the real external API.
+    Custom-provider HTTP checks and database introspection run through
+    Superglue. A local Integration row or successful API-root response is
+    never sufficient proof that provider credentials work.
 
     Used by onboarding Step 2 to prevent users proceeding with broken
     integrations (wrong API key, wrong URL, expired token).
@@ -1215,16 +1214,49 @@ async def test_system(
             sample_data={"db_type": db_conn.db_type, "schema_ready": works},
         )
 
-    # ── Custom provider test: require an explicit authenticated HTTPS endpoint ──
+    # ── Custom provider test: execute the authenticated probe through Superglue ──
     custom_settings = IntegrationService._parse_json(integration.settings) or {}
     if custom_settings.get("custom_provider"):
-        verification = verify_custom_provider_credentials(
-            test_url=custom_settings.get("test_url", ""),
-            auth_type=custom_settings.get("auth_type", ""),
-            credentials=credentials,
-        )
+        try:
+            base_url = validate_public_https_url(system_url)
+            test_url = validate_public_https_url(str(custom_settings.get("test_url") or ""))
+            if urlsplit(base_url).hostname != urlsplit(test_url).hostname:
+                raise ValueError("Provider test URL must use the same host as its configured API base URL")
+            # Re-upsert from the encrypted tenant record. This ensures a Basic
+            # auth reference exists for customers connected before this change.
+            sync_result = await superglue_client.create_system(
+                system_id=system_id,
+                name=integration.name,
+                url=base_url,
+                tenant_id=tenant_id,
+                credentials=credentials,
+                metadata=custom_settings,
+                icon=str(data.get("icon") or ""),
+                specific_instructions=str(data.get("specificInstructions") or ""),
+                credential_url=base_url,
+            )
+            if not sync_result.get("success"):
+                verification = {
+                    "success": False,
+                    "error": "Superglue could not refresh the tenant connection credentials",
+                }
+            else:
+                verification = await superglue_client.verify_custom_provider_via_superglue(
+                    system_id=system_id,
+                    tenant_id=tenant_id,
+                    test_url=test_url,
+                    auth_type=str(custom_settings.get("auth_type") or ""),
+                    credentials=credentials,
+                )
+        except ValueError as exc:
+            verification = {"success": False, "error": str(exc)[:180]}
+
         works = bool(verification.get("success"))
-        message = str(verification.get("message") or "Custom provider verification failed")
+        message = str(
+            verification.get("message")
+            or verification.get("error")
+            or "Superglue could not verify the custom provider credentials"
+        )
         integration.status = "verified" if works else "error"
         integration.error_message = None if works else message[:500]
         IntegrationService.record_test_result(integration, works, message, tested_at)
