@@ -19,13 +19,36 @@ from urllib.request import Request, urlopen
 
 
 class ProbeError(RuntimeError):
-    def __init__(self, method: str, path: str, status: int):
-        super().__init__(f"{method} {path}: HTTP {status}")
+    def __init__(self, method: str, path: str, status: int, detail: str = ""):
+        suffix = f": {detail}" if detail else ""
+        super().__init__(f"{method} {path}: HTTP {status}{suffix}")
         self.status = status
+        self.path = path
+        self.detail = detail
+
+
+def _safe_error_detail(raw: str) -> str:
+    try:
+        payload = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    detail = payload.get("detail") or payload.get("message") or payload.get("error")
+    if isinstance(detail, dict):
+        detail = detail.get("message") or detail.get("error") or detail.get("code")
+    if not isinstance(detail, str):
+        return ""
+    import re
+    detail = re.sub(
+        r"(?i)(authorization|api[_-]?key|access[_-]?token|password|secret)\\s*[:=]\\s*[^,\\s}]+",
+        r"\\1=[REDACTED]", detail,
+    )
+    return detail[:180]
 
 
 def request_json(base: str, token: str, session: str, method: str, path: str,
-                 body=None, allowed=(200,)) -> dict:
+                 body=None, allowed=(200,), include_error_detail=False) -> dict:
     payload = None if body is None else json.dumps(body).encode("utf-8")
     request = Request(base.rstrip("/") + path, data=payload, method=method, headers={
         "Authorization": f"Bearer {token}",
@@ -41,7 +64,8 @@ def request_json(base: str, token: str, session: str, method: str, path: str,
     except (URLError, TimeoutError, OSError) as exc:
         raise RuntimeError(f"{method} {path}: {type(exc).__name__}") from exc
     if status not in allowed:
-        raise ProbeError(method, path, status)
+        detail = _safe_error_detail(raw) if include_error_detail else ""
+        raise ProbeError(method, path, status, detail)
     if status in (204, 404) or not raw:
         return {}
     try:
@@ -151,7 +175,7 @@ def _delete_or_archive_tool(base: str, admin_key: str, session: str, tool_id: st
     except ProbeError as exc:
         if exc.status != 400:
             raise
-    request_json(base, admin_key, session, "PUT", path, {"archived": True}, allowed=(200,))
+    request_json(base, admin_key, session, "PUT", path, {"archived": True}, allowed=(200,), include_error_detail=True)
     active_tools = request_json(base, admin_key, session, "GET", "/v1/tools", allowed=(200,))
     if any(row.get("id") == tool_id for row in _list_items(active_tools, "tools")):
         raise RuntimeError("Archived tool remains in Superglue's active tool list")
@@ -188,7 +212,7 @@ def _cleanup(base: str, admin_key: str, session: str, state: dict) -> list[str]:
                 if not token:
                     continue
                 try:
-                    request_json(base, token, session, "DELETE", path, allowed=(200, 204, 404))
+                    request_json(base, token, session, "DELETE", path, allowed=(200, 204, 404), include_error_detail=True)
                     deleted = True
                     break
                 except Exception:
@@ -204,7 +228,7 @@ def _cleanup(base: str, admin_key: str, session: str, state: dict) -> list[str]:
                 request_json(
                     base, admin_key, session, "DELETE",
                     "/v1/service-accounts/" + quote(account_id, safe=""),
-                    allowed=(200, 204, 404),
+                    allowed=(200, 204, 404), include_error_detail=True,
                 )
             except Exception as exc:
                 failures.append(f"service-account cleanup failed: {type(exc).__name__}")
@@ -218,7 +242,7 @@ def _cleanup(base: str, admin_key: str, session: str, state: dict) -> list[str]:
             request_json(
                 base, admin_key, session, "DELETE",
                 "/v1/systems/" + quote(state["system_id"], safe="") + "?env=prod",
-                allowed=(200, 204, 404),
+                allowed=(200, 204, 404), include_error_detail=True,
             )
         except Exception as exc:
             failures.append(f"system cleanup failed: {type(exc).__name__}")

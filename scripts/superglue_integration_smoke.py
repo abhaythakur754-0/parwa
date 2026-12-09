@@ -11,7 +11,27 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 
-def request_json(base, token, session, method, path, body=None, allowed=(200,)):
+def _safe_error_detail(raw):
+    try:
+        payload = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    detail = payload.get("detail") or payload.get("message") or payload.get("error")
+    if isinstance(detail, dict):
+        detail = detail.get("message") or detail.get("error") or detail.get("code")
+    if not isinstance(detail, str):
+        return ""
+    import re
+    detail = re.sub(
+        r"(?i)(authorization|api[_-]?key|access[_-]?token|password|secret)\\s*[:=]\\s*[^,\\s}]+",
+        r"\\1=[REDACTED]", detail,
+    )
+    return detail[:180]
+
+
+def request_json(base, token, session, method, path, body=None, allowed=(200,), include_error_detail=False):
     data = None if body is None else json.dumps(body).encode()
     req = Request(base.rstrip("/") + path, data=data, method=method, headers={
         "Authorization": f"Bearer {token}", "Content-Type": "application/json",
@@ -25,7 +45,9 @@ def request_json(base, token, session, method, path, body=None, allowed=(200,)):
     except (URLError, TimeoutError, OSError) as exc:
         raise RuntimeError(f"{method} {path}: {type(exc).__name__}") from exc
     if status not in allowed:
-        raise RuntimeError(f"{method} {path}: unexpected HTTP {status}")
+        detail = _safe_error_detail(raw) if include_error_detail else ""
+        suffix = f": {detail}" if detail else ""
+        raise RuntimeError(f"{method} {path}: unexpected HTTP {status}{suffix}")
     if status in (204, 404) or not raw:
         return status, {}
     try:
@@ -36,7 +58,7 @@ def request_json(base, token, session, method, path, body=None, allowed=(200,)):
 
 def _delete_or_archive_tool(base, token, session, tool_path, tool_id):
     try:
-        request_json(base, token, session, "DELETE", tool_path, allowed=(200, 204, 404))
+        request_json(base, token, session, "DELETE", tool_path, allowed=(200, 204, 404), include_error_detail=True)
         return "deleted"
     except RuntimeError as delete_error:
         if "HTTP 400" not in str(delete_error):
@@ -45,7 +67,7 @@ def _delete_or_archive_tool(base, token, session, tool_path, tool_id):
         # PUT supports archiving. Use the supported archive operation as a safe
         # fallback, then verify it disappears from the active tool catalogue.
         request_json(
-            base, token, session, "PUT", tool_path, {"archived": True}, allowed=(200,)
+            base, token, session, "PUT", tool_path, {"archived": True}, allowed=(200,), include_error_detail=True
         )
         _, listed = request_json(base, token, session, "GET", "/v1/tools", allowed=(200,))
         rows = listed.get("data", listed) if isinstance(listed, dict) else listed
@@ -146,7 +168,7 @@ def main():
             result["tool_cleanup"] = "failed"
             failure = failure or f"Tool cleanup failed: {exc}"
         try:
-            request_json(base, token, session, "DELETE", system_path + "?env=prod", allowed=(200, 204, 404))
+            request_json(base, token, session, "DELETE", system_path + "?env=prod", allowed=(200, 204, 404), include_error_detail=True)
             result["system_cleanup"] = "passed"
         except Exception as exc:
             result["system_cleanup"] = "failed"

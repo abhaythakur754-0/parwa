@@ -54,7 +54,7 @@ def test_superglue_connection_status_requires_connection_id():
 def test_tool_cleanup_falls_back_to_archiving_and_verifies_active_catalog(monkeypatch):
     calls = []
 
-    def fake_request(base, token, session, method, path, body=None, allowed=(200,)):
+    def fake_request(base, token, session, method, path, body=None, allowed=(200,), **kwargs):
         calls.append((method, path, body))
         if method == "DELETE":
             raise RuntimeError("DELETE failed: unexpected HTTP 400")
@@ -76,7 +76,7 @@ def test_tool_cleanup_falls_back_to_archiving_and_verifies_active_catalog(monkey
 
 
 def test_tool_cleanup_rejects_archive_when_tool_is_still_active(monkeypatch):
-    def fake_request(base, token, session, method, path, body=None, allowed=(200,)):
+    def fake_request(base, token, session, method, path, body=None, allowed=(200,), **kwargs):
         if method == "DELETE":
             raise RuntimeError("DELETE failed: unexpected HTTP 400")
         if method == "PUT":
@@ -91,3 +91,13 @@ def test_tool_cleanup_rejects_archive_when_tool_is_still_active(monkeypatch):
             "https://sg.test/sgapi", "admin-key", "parwa-test",
             "/v1/tools/temporary", "temporary",
         )
+
+
+def test_safe_error_detail_redacts_secrets_and_ignores_unstructured_text():
+    detail = smoke._safe_error_detail(
+        '{"detail":"api_key: abc123 is invalid; password=secret456"}'
+    )
+    assert "abc123" not in detail
+    assert "secret456" not in detail
+    assert "[REDACTED]" in detail
+    assert smoke._safe_error_detail("raw provider error with no JSON") == ""

@@ -1,6 +1,7 @@
 name: PARWA Integration Production Readiness
 # Manual only: contacts live CRM Analyser and Superglue services; no Builder Agent.
 # Synthetic Superglue smoke objects are deleted after the read-only execution test.
+# The next push is a deliberate live verification trigger; ordinary code pushes are gated.
 on:
   push:
     branches:
