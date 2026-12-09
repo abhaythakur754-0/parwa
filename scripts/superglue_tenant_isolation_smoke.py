@@ -189,7 +189,9 @@ def _cleanup(base: str, admin_key: str, session: str, state: dict) -> list[str]:
         # Discover the connection from the service account if the create response
         # did not expose an ID, then try the customer key before the admin key.
         connection_id = account.get("connection_id")
-        connection_lookup_ok = bool(connection_id)
+        # A newly created account without a returned API key cannot own any
+        # probe connection yet; it is still safe to remove directly as admin.
+        connection_lookup_ok = bool(connection_id) or not account.get("api_key")
         if not connection_id and account.get("api_key") and state.get("system_id"):
             try:
                 listing = request_json(
@@ -362,8 +364,8 @@ def run() -> dict:
         if exc.status == 404 and exc.path == "/v1/service-accounts":
             failure = (
                 "The connected Superglue runtime does not expose service-account creation. "
-                "Service accounts are an Enterprise feature; enable ACCOUNT_API_ACCESS=true "
-                "on a self-hosted Enterprise deployment or use the supported Enterprise API."
+                "Service accounts are an Enterprise feature; use a Superglue Enterprise deployment "
+                "with the service-account API enabled before claiming per-customer credential isolation."
             )
         elif exc.status in (401, 403) and exc.path == "/v1/service-accounts":
             failure = (

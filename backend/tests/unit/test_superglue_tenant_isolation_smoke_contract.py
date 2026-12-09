@@ -144,3 +144,28 @@ def test_safe_error_detail_redacts_secrets_and_ignores_unstructured_text():
     assert "secret456" not in detail
     assert "[REDACTED]" in detail
     assert smoke._safe_error_detail("raw provider error with no JSON") == ""
+
+
+def test_cleanup_removes_partial_service_account_when_api_key_was_not_returned(monkeypatch):
+    calls = []
+
+    def fake_request(base, token, session, method, path, body=None, allowed=(200,), **kwargs):
+        calls.append((method, path, token))
+        return 200, {}
+
+    monkeypatch.setattr(smoke, "request_json", fake_request)
+    failures = smoke._cleanup(
+        "https://sg.test/sgapi",
+        "admin-key",
+        "parwa-test",
+        {
+            "accounts": [{"id": "partial-service-account"}],
+            "system_id": "temporary-system",
+            "tool_id": "temporary-tool",
+        },
+    )
+
+    assert failures == []
+    assert ("DELETE", "/v1/service-accounts/partial-service-account", "admin-key") in calls
+    assert any(call[1] == "/v1/tools/temporary-tool" for call in calls)
+    assert any(call[1].startswith("/v1/systems/temporary-system") for call in calls)
