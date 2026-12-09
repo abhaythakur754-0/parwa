@@ -53,11 +53,6 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
-      - name: Install backend dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-
       - name: Run isolated live service checks
         env:
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
