@@ -1,9 +1,8 @@
 name: CRM Analyser + Superglue Verification
 # Triggered from GitHub Contents API so this push starts a fresh Actions run.
 
+# Manual only: this workflow calls the live CRM Analyser and consumes service credits.
 on:
-  push:
-    branches: [two]
   workflow_dispatch:
 
 permissions:
