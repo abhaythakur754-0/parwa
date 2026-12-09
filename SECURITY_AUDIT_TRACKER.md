@@ -15,7 +15,7 @@
 | 1 | Finish critical authentication and authorization gaps | Verify the full password → MFA challenge → token issuance flow (C-09); confirm dashboard/API authentication, real token validation, admin/platform-admin boundaries, billing endpoint protection, and RAG tenant scoping (C-01, C-02, C-10, C-11, C-12). Fix only confirmed gaps. | 2–3 hours | COMPLETE |
 | 2 | Finish critical secrets, session and infrastructure gaps | Verify production secret fail-closed behavior, refresh-token pepper, MCP token enforcement, CORS fallback, trusted tenant-header handling, OAuth token encryption, PostgreSQL TLS, and whether historical `.env.prod` exposure requires credential rotation (C-04–C-08, C-13–C-15). Do not rework controls already proven effective. | 2–3 hours | CODE + CI COMPLETE — production operational checks remain |
 | 3 | Close only high-impact remaining attack paths | Check the still-relevant high-risk items: open redirects, email/OTP verification weaknesses, billing/admin middleware coverage, webhook fail-closed/replay behavior, OAuth URL leakage, billing roles, webhook status/retry authorization, HTML injection, API-key disclosure, chat API auth/rate limits, CSRF where cookie auth applies, mock-login remnants, and workflow tenant-IDOR. Existing completed webhook, onboarding, tenant, and Jarvis fixes are credited—not repeated. | 2–3 hours | **COMPLETE** — exact current `main` SHA `cc929197400062aa21baae4477812bed1b706f01` passed CI run [#2317](https://github.com/abhaythakur754-0/parwa/actions/runs/48065276948); all required jobs and the Security Regression Suite passed. |
-| 4 | One final verification and sign-off | Confirm production proxy/TLS configuration, validate any evidence-based credential rotation, and complete the legacy credential encryption only after a verified backup and isolated restore. Record only genuine residual risks and evidence. | 1–2 hours | **IN PROGRESS — operational closeout only.** Application code review and CI are complete; C-14 and Stage 7 backup/restore plus production proxy/TLS confirmation remain. |
+| 4 | Complete credential protection and operational sign-off | Fix and migrate the confirmed legacy credential storage paths (integrations, custom REST connectors and voice-channel token), only after a verified backup and isolated restore; confirm deployment proxy/TLS and close Stage 7 recovery. | Not re-estimated until the minimal code changes and runtime host are confirmed | **IN PROGRESS — additional live C-14 gaps confirmed on 2026-12-09.** Do not mark production security sign-off complete yet. |
 
 **Remaining scope:** the high-impact application-code remediation is closed. What remains is bounded operational verification listed under Stage 4 and Stage 7; do not restart a broad audit or invent further security phases without a concrete finding.
 
@@ -269,4 +269,53 @@ No real S3 bucket upload, live dump, Docker build, isolated database restore, or
 2. **Stage 7 backup/recovery:** source controls and simulated S3 tests pass, but no real private S3 upload/read-back, live PostgreSQL dump, isolated PostgreSQL restore, or Supabase Storage object restore has been proven. Keep Stage 7 **PARTIAL** and do not describe a CI mock as a live recovery test.
 3. **Production proxy/TLS and credentials:** the Render service is the live backend and its configuration-key names are present, but the effective proxy forwarding chain, deployed database TLS mode, and secret values were not exposed by the read-only audit. Validate these through safe deployment/runtime checks. Rotate any secret only if evidence shows it was exposed or an operator confirms it was disclosed.
 
-No new code vulnerability was confirmed in this closeout pass. No credentials or customer data were read. No production data was modified.
+That earlier statement is superseded by the 2026-12-09 credential-storage extension below: additional plaintext/weakly encrypted credential paths were confirmed. No credential values or customer data were read, and no production data was modified.
+
+
+## 2026-12-09 — credential-storage inventory extension (supersedes the earlier C-14 scope)
+
+### Live, metadata-only counts
+
+Read-only aggregate queries were run against the active Supabase project. No credential values were selected, logged or exposed.
+
+| Live field | Populated rows | Fernet-prefixed | Finding |
+|---|---:|---:|---|
+| `integrations.credentials_encrypted` | 20 | 0 | 20 legacy non-Fernet rows |
+| `rest_connectors.auth_config_encrypted` | 4 | 0 | 4 non-Fernet rows |
+| `voice_channel_configs.twilio_auth_token_encrypted` | 1 | 0 | 1 legacy custom-XOR/base64 record |
+| `oauth_accounts.access_token` / `refresh_token` | 0 populated across 2 rows | — | No OAuth token payload to migrate currently |
+| `mfa_secrets.secret_key` | 0 | — | No live MFA secret rows |
+| `db_connections.connection_string_encrypted` | 0 | — | No live DB connection credentials |
+| `mcp_connections.auth_token_encrypted` | 0 | — | No live MCP token |
+| `provider_configurations.credentials` | 0 | — | No populated provider-config credentials |
+| `sms_channel_configs.twilio_auth_token_encrypted` | 0 | — | No live SMS channel token |
+| `webhook_integrations.secret` / `outgoing_webhooks.secret` | 0 | — | No live webhook secrets |
+| `service_configs.api_key_encrypted` / `api_secret_encrypted` | 0 | — | No live service-config secrets |
+| `superglue_tenant_accounts.api_key_encrypted` | 0 | — | No live Superglue tenant key |
+
+The one voice-channel value has a 60-character base64 envelope, matching the current legacy implementation's 12-byte nonce plus 32-byte XOR payload. Only its length was queried; no value was read.
+
+### Confirmed source-code issues requiring remediation
+
+- **Custom REST connector credentials:** `backend/app/services/custom_connector_service.py` stores `json.dumps(auth_config)` directly in both `RESTConnector.auth_config_encrypted` and the related `Integration.credentials_encrypted` during create/update. The service and `backend/app/core/react_tools/custom_connector_client.py` read the value with `json.loads`. The live database has four populated REST connector records, none with a Fernet prefix. Correct behavior requires encrypting new writes with the shared Fernet helper and decrypting reads with a narrowly-scoped legacy JSON compatibility/migration path.
+- **Voice/SMS channel credential crypto:** `VoiceChannelService._encrypt_credential` and `SMSChannelService._encrypt_credential` use custom XOR with a 12-byte nonce that is not incorporated into the XOR operation; the payload is padded/truncated to 32 bytes and has no authentication tag. On exceptions, the code falls back to base64 encoding. This is not secure authenticated encryption. The active database currently has one voice-channel credential using the legacy 60-character format and zero populated SMS-channel credentials. New writes must use the shared Fernet helper; the one live voice record needs a verified legacy decoder and migration after backup/restore.
+- **Migration coverage:** `backend/scripts/migrate_oauth_credentials_encryption.py` currently covers `Integration` and `OAuthAccount` only. It does not cover `RESTConnector` or `VoiceChannelConfig`, so do not run the current migration with the assumption that it completes C-14.
+- **Non-blocking credential tables:** the current live inventory has no populated MFA, DB-connection, MCP, webhook, SMS-channel, provider-config, service-config or Superglue tenant credentials. Recheck only if these tables gain data or the relevant code changes.
+
+### Additional verification completed
+
+- Stage 7 local regressions: **32/32 passed** against the complete extracted source snapshot.
+- OAuth credential migration unit tests: **8/8 passed**.
+- Existing SMS encryption behavior tests: **7/7 passed**, but these test round-trip behavior only and do not establish cryptographic strength.
+- Shell syntax passed for the backup entrypoint, backup runner, healthcheck and restore script; production Compose YAML parsed successfully and contains the backup service with a 512 MiB limit.
+- Supabase connector's database session reports TLS 1.3. This validates the connector-to-Supabase connection only; it does not prove Render backend's live connection settings.
+- The active Supabase project currently has **no Storage buckets**, so there are no current Storage objects to copy. If buckets are created later, they require separate object backup.
+- The current Render workspace still has only the `parwa-backend` web service; no backup cron/worker is deployed. The local environment has no Docker binary, AWS CLI, AWS credential environment variables, or connected AWS IAM/S3 management tool; no real S3 upload, Docker image build, or isolated restore was performed.
+- The only saved Graphify bundle available was generated 2026-11-23 from commit `e714c62b`; it is stale for current `main`. The Graphify CLI is not installed/cached in this execution environment. Per `CLAUDE.md`, do not make source-code edits while claiming Graphify was queried; refresh the graph against current `main` before implementing the credential fixes.
+
+### Updated sign-off boundary
+
+- Stage 3 high-impact attack-path remediation remains **COMPLETE** based on the successful CI run for its tested application source.
+- The broader application-security phase is **NOT signed off** until the REST connector and voice credential encryption defects are fixed, covered by regression tests, migrated safely after backup/restore, and verified on the deployed application.
+- Stage 7 remains **PARTIAL** until the existing backup container is deployed on a confirmed Docker host, real S3 upload/read-back passes, and a restore succeeds in an isolated PostgreSQL 17 target.
+- Do not reopen the original seven completed checks or repeat the broad historical audit.
