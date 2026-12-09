@@ -418,9 +418,10 @@ export const knowledgeApi = {
   /**
    * Upload document.
    */
-  upload: async (file: File, onProgress?: (progress: number) => void) => {
+  upload: async (file: File, onProgress?: (progress: number) => void, category = 'general') => {
     const formData = new FormData();
     formData.append('file', file);
+    formData.append('category', category);
 
     const response = await apiClient.post('/api/kb/upload', formData, {
       headers: {
