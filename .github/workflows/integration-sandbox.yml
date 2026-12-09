@@ -1,7 +1,7 @@
 name: PARWA Integration Production Readiness
 # Manual only: contacts live CRM Analyser and Superglue services; no Builder Agent.
 # Synthetic Superglue smoke objects are deleted after the read-only execution test.
-# A marked push validates the OSS tenant-namespace readiness contract; ordinary code pushes remain gated.
+# A marked push validates the complete OSS tenant-namespace readiness contract; ordinary code pushes remain gated.
 on:
   push:
     branches:

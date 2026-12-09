@@ -116,22 +116,43 @@ def test_request_json_sends_content_type_only_when_body_is_present(monkeypatch, 
     assert seen[-1].get_header("Content-type") == "application/json"
 
 
+
 def test_tenant_probe_runs_each_namespaced_tool_with_distinct_credentials(monkeypatch):
     calls = []
 
-    class FakeRequest:
-        def __init__(self, *args, **kwargs):
-            pass
-
     def fake_request(base, token, session, method, path, body=None, allowed=(200,), **kwargs):
-        calls.append((method, path, body))
-        if method == "POST" and path.endswith("/run"):
-            tool_id = path.rsplit("/", 2)[-2]
-            if tool_id.endswith("tenant-a"):
-                return {"status": "success", "data": {"headers": {"authorization": "secret-a"}}}
-            return {"status": "success", "data": {"headers": {"authorization": "secret-b"}}}
-        return {"success": True}
+        calls.append((method, path))
+        if path.endswith("/tenant_a__probe/run"):
+            return {"status": "success", "data": {"authorization": "secret-a"}}
+        if path.endswith("/tenant_b__probe/run"):
+            return {"status": "success", "data": {"authorization": "secret-b"}}
+        raise AssertionError(f"Unexpected request: {method} {path}")
 
     monkeypatch.setattr(smoke, "request_json", fake_request)
-    with pytest.raises(ValueError):
-        smoke.namespaced_id("", "")
+    smoke._verify_tool_run(
+        "https://sg.test/sgapi", "admin-key", "parwa-test",
+        "tenant_tenant-a__probe", "secret-a", "secret-b",
+    )
+    smoke._verify_tool_run(
+        "https://sg.test/sgapi", "admin-key", "parwa-test",
+        "tenant_tenant-b__probe", "secret-b", "secret-a",
+    )
+
+    assert len(calls) == 2
+
+
+def test_tenant_probe_rejects_cross_namespace_credential_resolution(monkeypatch):
+    monkeypatch.setattr(
+        smoke,
+        "request_json",
+        lambda *_args, **_kwargs: {
+            "status": "success",
+            "data": {"authorization": "tenant-b-secret"},
+        },
+    )
+
+    with pytest.raises(RuntimeError, match="Tenant namespace mix-up"):
+        smoke._verify_tool_run(
+            "https://sg.test/sgapi", "admin-key", "parwa-test",
+            "tenant_tenant-a__probe", "tenant-a-secret", "tenant-b-secret",
+        )

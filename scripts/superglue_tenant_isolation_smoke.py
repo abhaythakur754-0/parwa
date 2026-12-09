@@ -280,13 +280,10 @@ def run() -> dict:
             state["tools"].append(tool_id)
         result["tool_create"] = "passed"
 
-        _, systems = request_json(
+        systems = request_json(
             base, token, session, "GET",
             "/v1/systems?limit=1000&mode=prod", allowed=(200,),
-        ) if False else (200, request_json(
-            base, token, session, "GET",
-            "/v1/systems?limit=1000&mode=prod", allowed=(200,),
-        ))
+        )
         system_rows = _list_items(systems, "systems")
         system_ids = {row.get("id") for row in system_rows}
         if system_a not in system_ids or system_b not in system_ids:
