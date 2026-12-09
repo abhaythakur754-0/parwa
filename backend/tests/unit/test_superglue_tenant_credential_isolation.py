@@ -112,6 +112,7 @@ async def test_custom_provider_http_probe_runs_through_tenant_superglue_tool(mon
                 "stepResults": [{
                     "stepId": "verify_provider",
                     "success": True,
+                    "http": {"statusCode": 200, "headers": {}},
                     "data": {"ok": True},
                 }],
             })
@@ -147,8 +148,11 @@ async def test_custom_provider_query_auth_uses_tenant_credential_reference(monke
     class ProbeClient(_Client):
         async def post(self, url, **kwargs):
             calls.append(("POST", url, kwargs))
+            if url.endswith("/v1/tools"):
+                return _Response(201, {"success": True, "data": {}})
             return _Response(200, {
                 "status": "success",
+                "data": {"ok": True},
                 "stepResults": [{
                     "stepId": "verify_provider",
                     "success": True,
