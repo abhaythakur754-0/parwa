@@ -25,8 +25,8 @@ def _safe_error_detail(raw):
         return ""
     import re
     detail = re.sub(
-        r"(?i)(authorization|api[_-]?key|access[_-]?token|password|secret)\\s*[:=]\\s*[^,\\s}]+",
-        r"\\1=[REDACTED]", detail,
+        r"(?i)(authorization|api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*[^,\s}]+",
+        r"\1=[REDACTED]", detail,
     )
     return detail[:180]
 
