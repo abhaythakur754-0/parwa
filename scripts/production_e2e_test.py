@@ -286,8 +286,17 @@ def phase2_crm() -> bool:
             str(item.get("category", "")).strip().lower().replace(" ", "_")
             for item in recommendations if isinstance(item, dict)
         }
+        # This GadgetHub fixture contains both a missing shipment-tracking need
+        # and a duplicate-payment need. Require both categories, not either one.
+        covered_gap_categories = set()
+        for category in categories:
+            if category in {"shipping", "shipping_delivery", "delivery", "logistics"}:
+                covered_gap_categories.add("shipping")
+            if category in {"payment", "payments", "payment_processing", "billing"}:
+                covered_gap_categories.add("payments")
         expected_gap_categories = {"shipping", "payments"}
-        covered_gap_categories = sorted(categories & expected_gap_categories)
+        missing_gap_categories = sorted(expected_gap_categories - covered_gap_categories)
+
         work_order_integrations = work_order.get("integrations", []) if isinstance(work_order, dict) else None
         work_order_agents = work_order.get("agents", []) if isinstance(work_order, dict) else None
         work_order_tools = work_order.get("tools", []) if isinstance(work_order, dict) else None
@@ -300,13 +309,50 @@ def phase2_crm() -> bool:
             )
             if not isinstance(value, list)
         ]
-        ok = (
+
+        # New CRM Analyser responses expose the detailed diagnostic under
+        # "superglue"; keep compatibility with the earlier top-level fields.
+        superglue_diag = analysis_result.get("superglue", {})
+        if not isinstance(superglue_diag, dict):
+            superglue_diag = {}
+        superglue_reachable = analysis_result.get("superglue_reachable")
+        if not isinstance(superglue_reachable, bool):
+            superglue_reachable = superglue_diag.get("reachable")
+        catalog_count = analysis_result.get("catalog_count")
+        if not isinstance(catalog_count, int):
+            catalog_count = superglue_diag.get("catalog_count")
+        if not isinstance(catalog_count, int):
+            catalogs = analysis_result.get("catalogs", [])
+            catalog_count = len(catalogs) if isinstance(catalogs, list) else None
+
+        recommendations_ok = (
             isinstance(work_order, dict)
             and not invalid_work_order_fields
             and len(recommendations) > 0
             and not malformed_recommendations
-            and bool(covered_gap_categories)
+            and not missing_gap_categories
             and len(work_order_integrations) > 0
+        )
+        catalog_ok = superglue_reachable is True and isinstance(catalog_count, int) and catalog_count > 0
+        ok = recommendations_ok and catalog_ok
+
+        print(
+            "  CRM Superglue diagnostic: "
+            + json.dumps({
+                "configured": superglue_diag.get("configured"),
+                "reachable": superglue_reachable,
+                "catalog_count": catalog_count,
+                "detail": superglue_diag.get("detail"),
+                "latency_ms": superglue_diag.get("latency_ms"),
+            }, default=str)
+        )
+        print(
+            f"  Recommendation contract: {'PASS' if recommendations_ok else 'FAIL'} "
+            f"(missing_gap_categories={missing_gap_categories}, malformed={malformed_recommendations})"
+        )
+        print(
+            f"  CRM internal Superglue catalog: {'PASS' if catalog_ok else 'FAIL'} "
+            f"(reachable={superglue_reachable}, catalog_count={catalog_count})"
         )
 
         crm_report = {
@@ -316,10 +362,19 @@ def phase2_crm() -> bool:
             "integrations_needed": recommendations,
             "work_order": work_order,
             "recommended_categories": sorted(categories),
-            "covered_expected_gap_categories": covered_gap_categories,
+            "covered_expected_gap_categories": sorted(covered_gap_categories),
+            "missing_expected_gap_categories": missing_gap_categories,
             "malformed_recommendations": malformed_recommendations,
-            "catalog_count": len(analysis_result.get("catalogs", [])) if isinstance(analysis_result.get("catalogs"), list) else None,
-            "superglue_reachable": analysis_result.get("superglue_reachable"),
+            "catalog_count": catalog_count,
+            "superglue_reachable": superglue_reachable,
+            "superglue_diagnostic": {
+                "configured": superglue_diag.get("configured"),
+                "host": superglue_diag.get("host"),
+                "detail": superglue_diag.get("detail"),
+                "latency_ms": superglue_diag.get("latency_ms"),
+            },
+            "recommendations_passed": recommendations_ok,
+            "catalog_passed": catalog_ok,
             "passed": ok,
         }
         os.makedirs(OUT_DIR, exist_ok=True)

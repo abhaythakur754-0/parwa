@@ -1,4 +1,4 @@
-name: External Integration Sandbox
+name: CRM Analyser + Superglue Verification
 
 on:
   push:
@@ -12,32 +12,20 @@ jobs:
   integration-sandbox:
     if: github.ref == 'refs/heads/two'
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 20
     steps:
       - name: Checkout selected branch
         uses: actions/checkout@v4
-
-      - name: Check Superglue endpoint reachability (read-only, unauthenticated)
-        run: |
-          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 20 -H 'x-session-id: parwa-runtime' 'https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi/v1/tools' || true)"
-          echo "Superglue unauthenticated GET response: HTTP ${status:-000}"
-          if [ "${status:-000}" = "000" ]; then
-            echo "::warning::Superglue host was not reachable from this runner; authenticated test still requires credentials."
-          else
-            echo "The Superglue host responded. This does not verify authentication or tenant tools."
-          fi
 
       - name: Verify live service credentials are available
         env:
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
           CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
-          BUILDER_API_URL: ${{ secrets.BUILDER_API_URL }}
-          BUILDER_API_KEY: ${{ secrets.BUILDER_API_KEY }}
         run: |
           set -eu
           missing=""
-          for name in SUPERGLUE_AUTH_TOKEN CRM_ANALYSER_URL CRM_ANALYSER_API_KEY BUILDER_API_URL BUILDER_API_KEY; do
+          for name in SUPERGLUE_AUTH_TOKEN CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
             eval "value=\${$name:-}"
             if [ -z "$value" ]; then missing="$missing $name"; fi
           done
@@ -58,15 +46,11 @@ jobs:
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
           CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
-          BUILDER_API_URL: ${{ secrets.BUILDER_API_URL }}
-          BUILDER_API_KEY: ${{ secrets.BUILDER_API_KEY }}
-          PARWA_E2E_ALLOW_MUTATIONS: "true"
         run: |
-          # Run each provider check even when a previous provider fails, so the report
-          # shows the independent status of Superglue, CRM Analyser, and Builder Agent.
+          # CRM + Superglue only. Builder Agent and mutation phases are deliberately
+          # excluded so this verification does not spend Builder credits or modify tools.
           failed=0
           python scripts/production_e2e_test.py --phase 0 || failed=1
-          python scripts/production_e2e_test.py --phase 3 || failed=1
           python scripts/production_e2e_test.py --phase 2 || failed=1
           exit "$failed"
 
