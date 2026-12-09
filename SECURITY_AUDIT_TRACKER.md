@@ -391,3 +391,12 @@ The **company-table tenant RLS coverage repair is complete and live-verified**, 
 - Added 9 focused RLS hook tests, fixed hard-coded `/home/z/my-project/parwa` references in the existing tenant-KB isolation tests, and added both suites to the required CI Security Regression Suite.
 - Local focused result: **23/23 passed** across RLS hook tests, RLS migration-helper tests, tenant-KB isolation tests, credential encryption/migration tests, and backup/restore regression tests. Python compilation and CI YAML validation also passed.
 - **Important boundary:** this hook change does not switch Render away from the live `postgres` role (`BYPASSRLS`) and does not close the runtime-role or system/admin-session architecture work. It is groundwork for a later restricted runtime role, not a claim that production request queries are currently being enforced by RLS. This source change is not yet CI/deployment verified at the time of this note.
+
+
+## 2026-12-09 — close remaining ad-hoc PostgreSQL engine hook paths (source change pending CI/deploy)
+
+- Found three additional runtime code areas that construct SQLAlchemy engines outside `database.base.engine`: `app/shared/knowledge_base/vector_search.py` (six short-lived engines), `shared/knowledge_base/vector_search.py` (custom connection-string engine path), and `app/tasks/analytics_tasks.py` (ROI calculation task).
+- Registered the same transaction-pinned, fail-closed PostgreSQL RLS hook on each of those ad-hoc engines. Non-PostgreSQL dialects do not register it. This means those connections now bind the ContextVar/thread-local tenant setting for each transaction rather than relying only on SQL `company_id` filters.
+- Added two unit checks covering PostgreSQL-only registration and SQLite non-registration; included the new test in the required Security Regression Suite.
+- Local focused suite after these changes: **86/86 passed**. Three modified modules and new tests pass Python compilation.
+- **Boundary:** no credentials, database roles, tenant data, or production configuration changed. The main backend is still on the existing BYPASSRLS database login; this closes code paths needed for a future restricted runtime role, not production database-level enforcement today. CI and Render deployment for this source change are still pending.

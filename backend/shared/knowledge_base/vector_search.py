@@ -565,6 +565,10 @@ class PgVectorStore(VectorStore):
 
             from sqlalchemy import create_engine  # type: ignore[import-untyped]
             self._engine = create_engine(url, pool_pre_ping=True)
+            if self._engine.dialect.name == "postgresql":
+                from app.core.db_rls import register_rls_hooks
+
+                register_rls_hooks(self._engine)
             from sqlalchemy.orm import sessionmaker  # type: ignore[import-untyped]
             self._session_factory = sessionmaker(
                 bind=self._engine,

@@ -28,6 +28,26 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("parwa.vector_search")
 
+
+def _create_engine_with_rls(database_url: str):
+    """Create a database engine with transaction-local tenant RLS binding.
+
+    This module historically created short-lived engines independently of
+    ``database.base``. Register the same fail-closed RLS hook on those engines
+    so they do not bypass tenant context merely because they use a separate
+    SQLAlchemy pool. The hook is a no-op for SQLite and other non-PostgreSQL
+    dialects.
+    """
+    from sqlalchemy import create_engine
+
+    engine = create_engine(database_url)
+    if engine.dialect.name == "postgresql":
+        from app.core.db_rls import register_rls_hooks
+
+        register_rls_hooks(engine)
+    return engine
+
+
 # ── Constants ───────────────────────────────────────────────────────
 
 EMBEDDING_DIMENSION: int = 768  # Google AI embedding dimension
@@ -353,11 +373,11 @@ class PgVectorStore(VectorStore):
                 f"Received: {company_id!r}"
             )
 
-        from sqlalchemy import create_engine, text
+        from sqlalchemy import text
         from app.core.config import get_settings
 
         settings = get_settings()
-        engine = create_engine(settings.DATABASE_URL)
+        engine = _create_engine_with_rls(settings.DATABASE_URL)
 
         try:
             with engine.begin() as conn:
@@ -412,11 +432,11 @@ class PgVectorStore(VectorStore):
                 f"Received: {company_id!r}"
             )
 
-        from sqlalchemy import create_engine, text
+        from sqlalchemy import text
         from app.core.config import get_settings
 
         settings = get_settings()
-        engine = create_engine(settings.DATABASE_URL)
+        engine = _create_engine_with_rls(settings.DATABASE_URL)
 
         query_sql = """
             SELECT id, document_id, chunk_index, content,
@@ -467,11 +487,11 @@ class PgVectorStore(VectorStore):
                 f"Received: {company_id!r}"
             )
 
-        from sqlalchemy import create_engine, text
+        from sqlalchemy import text
         from app.core.config import get_settings
 
         settings = get_settings()
-        engine = create_engine(settings.DATABASE_URL)
+        engine = _create_engine_with_rls(settings.DATABASE_URL)
 
         try:
             with engine.begin() as conn:
@@ -501,11 +521,11 @@ class PgVectorStore(VectorStore):
         if not company_id or not company_id.strip():
             return {}
 
-        from sqlalchemy import create_engine, text
+        from sqlalchemy import text
         from app.core.config import get_settings
 
         settings = get_settings()
-        engine = create_engine(settings.DATABASE_URL)
+        engine = _create_engine_with_rls(settings.DATABASE_URL)
 
         result: Dict[str, Any] = {}
         try:
@@ -549,11 +569,11 @@ class PgVectorStore(VectorStore):
         if not company_id or not company_id.strip():
             return None
 
-        from sqlalchemy import create_engine, text
+        from sqlalchemy import text
         from app.core.config import get_settings
 
         settings = get_settings()
-        engine = create_engine(settings.DATABASE_URL)
+        engine = _create_engine_with_rls(settings.DATABASE_URL)
 
         try:
             with engine.connect() as conn:
@@ -598,11 +618,11 @@ class PgVectorStore(VectorStore):
     def is_available(self) -> bool:
         """Check if pgvector extension is available."""
         try:
-            from sqlalchemy import create_engine, text
+            from sqlalchemy import text
             from app.core.config import get_settings
 
             settings = get_settings()
-            engine = create_engine(settings.DATABASE_URL)
+            engine = _create_engine_with_rls(settings.DATABASE_URL)
 
             with engine.connect() as conn:
                 result = conn.execute(

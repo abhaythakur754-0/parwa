@@ -111,6 +111,10 @@ def calculate_roi(self, company_id: str,
             # Database connection
             database_url = os.environ.get("DATABASE_URL", "sqlite:///./parwa.db")
             engine = create_engine(database_url)
+            if engine.dialect.name == "postgresql":
+                from app.core.db_rls import register_rls_hooks
+
+                register_rls_hooks(engine)
             Session = sessionmaker(bind=engine)
             session = Session()
             
