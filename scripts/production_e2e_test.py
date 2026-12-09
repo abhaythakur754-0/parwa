@@ -207,12 +207,26 @@ def phase2_crm() -> bool:
             {"id": 4, "subject": "Payment failed", "description": "My card was charged twice for the same order.", "status": "open", "priority": "urgent"},
             {"id": 7, "subject": "Warranty claim", "description": "My smartwatch battery died in 2 weeks, want warranty replacement.", "status": "open", "priority": "high"},
         ],
-        "contacts": [], "deals": [], "orders": [],
+        "contacts": [
+            {"id": "demo-contact-1", "name": "Demo Customer One"},
+            {"id": "demo-contact-2", "name": "Demo Customer Two"},
+            {"id": "demo-contact-3", "name": "Demo Customer Three"},
+        ],
+        "deals": [],
+        "orders": [
+            {"id": "DEMO-ORDER-1001", "status": "in_transit", "tracking_available": False, "payment_status": "unknown"},
+            {"id": "DEMO-ORDER-1002", "status": "processing", "tracking_available": False, "payment_status": "unknown"},
+            {"id": "DEMO-ORDER-1003", "status": "delivered", "tracking_available": False, "payment_status": "unknown"},
+        ],
         "data_profile": {
-            "total_tickets": 5, "total_contacts": 0, "total_deals": 0, "total_orders": 0,
-            "has_products": True, "has_shipping_addresses": True, "has_payment_data": True,
+            "total_tickets": 5, "total_contacts": 3, "total_deals": 0, "total_orders": 3,
+            "has_products": True, "has_shipping_addresses": False, "has_payment_data": False,
             "has_email_campaigns": False, "has_ticket_data": True,
             "industries_detected": ["ecommerce"], "payment_methods_seen": ["card"],
+            "data_points": [
+                {"source": "gadgethub-demo", "type": "ecommerce", "order_count": 3},
+                {"source": "gadgethub-demo", "type": "support", "ticket_count": 5},
+            ],
         },
         "connected_integrations": [],
     }
@@ -229,7 +243,7 @@ def phase2_crm() -> bool:
             record("crm_analyser", {"error": resp}, False)
             return False
         print(f"  ✓ enqueued (request_id={rid})")
-        work_order = None
+        analysis_result = None
         for i in range(40):
             time.sleep(5)
             _, stt = http_json(
@@ -238,33 +252,92 @@ def phase2_crm() -> bool:
             )
             state = stt.get("status", {}).get("status", "unknown")
             if state == "completed":
-                work_order = stt["status"]["result"].get("work_order", {})
+                analysis_result = stt["status"].get("result", {})
                 break
             if state in ("failed", "error"):
-                print(f"  ✗ analysis failed: {json.dumps(stt)[:200]}")
+                print(f"  ✗ analysis failed: {json.dumps(stt)[:500]}")
                 record("crm_analyser", {"error": stt}, False)
                 return False
-        if work_order is None:
+        if analysis_result is None:
             print("  ✗ timed out waiting for analysis")
             record("crm_analyser", {"error": "timeout"}, False)
             return False
-        print(f"  ✓ work order — integrations: {work_order.get('integrations')}")
-        print(f"              agents: {work_order.get('agents')}")
-        print(f"              tools: {work_order.get('tools')}")
-        recommendation_fields = ("integrations", "integrations_needed", "agents", "tools")
-        invalid_fields = [
-            name for name in recommendation_fields
-            if name in work_order and not isinstance(work_order[name], list)
-        ] if isinstance(work_order, dict) else list(recommendation_fields)
-        recommendation_count = sum(
-            len(work_order.get(name, []))
-            for name in recommendation_fields
-            if isinstance(work_order, dict) and isinstance(work_order.get(name, []), list)
-        ) if not invalid_fields else 0
-        ok = isinstance(work_order, dict) and not invalid_fields and recommendation_count > 0
+
+        work_order = analysis_result.get("work_order", {})
+        integrations_needed = analysis_result.get("integrations_needed", [])
+        recommendations = integrations_needed if isinstance(integrations_needed, list) else []
+        print(f"  CRM analysis summary: {str(analysis_result.get('analysis_summary', ''))[:500]}")
+        print(f"  Rich integration recommendations ({len(recommendations)}): {json.dumps(recommendations, default=str)[:6000]}")
+        print(f"  Legacy work-order integrations: {work_order.get('integrations') if isinstance(work_order, dict) else 'invalid work_order'}")
+        print(f"  Agent recommendations: {work_order.get('agents') if isinstance(work_order, dict) else []}")
+        print(f"  Tool recommendations: {work_order.get('tools') if isinstance(work_order, dict) else []}")
+
+        required_fields = ("integration_key", "name", "category", "priority", "reason", "business_impact")
+        malformed_recommendations = []
+        for index, recommendation in enumerate(recommendations):
+            if not isinstance(recommendation, dict):
+                malformed_recommendations.append({"index": index, "reason": "not_an_object"})
+                continue
+            missing = [name for name in required_fields if not str(recommendation.get(name, "")).strip()]
+            if missing:
+                malformed_recommendations.append({"index": index, "missing_fields": missing})
+
+        categories = {
+            str(item.get("category", "")).strip().lower().replace(" ", "_")
+            for item in recommendations if isinstance(item, dict)
+        }
+        expected_gap_categories = {"shipping", "payments"}
+        covered_gap_categories = sorted(categories & expected_gap_categories)
+        work_order_integrations = work_order.get("integrations", []) if isinstance(work_order, dict) else None
+        work_order_agents = work_order.get("agents", []) if isinstance(work_order, dict) else None
+        work_order_tools = work_order.get("tools", []) if isinstance(work_order, dict) else None
+
+        invalid_work_order_fields = [
+            name for name, value in (
+                ("integrations", work_order_integrations),
+                ("agents", work_order_agents),
+                ("tools", work_order_tools),
+            )
+            if not isinstance(value, list)
+        ]
+        ok = (
+            isinstance(work_order, dict)
+            and not invalid_work_order_fields
+            and len(recommendations) > 0
+            and not malformed_recommendations
+            and bool(covered_gap_categories)
+            and len(work_order_integrations) > 0
+        )
+
+        crm_report = {
+            "request_id": rid,
+            "tickets_scanned": analysis_result.get("tickets_scanned"),
+            "analysis_summary": analysis_result.get("analysis_summary", ""),
+            "integrations_needed": recommendations,
+            "work_order": work_order,
+            "recommended_categories": sorted(categories),
+            "covered_expected_gap_categories": covered_gap_categories,
+            "malformed_recommendations": malformed_recommendations,
+            "catalog_count": len(analysis_result.get("catalogs", [])) if isinstance(analysis_result.get("catalogs"), list) else None,
+            "superglue_reachable": analysis_result.get("superglue_reachable"),
+            "passed": ok,
+        }
+        os.makedirs(OUT_DIR, exist_ok=True)
+        report_path = os.path.join(OUT_DIR, f"crm_analyser_live_{int(time.time())}.json")
+        with open(report_path, "w") as report_file:
+            json.dump(crm_report, report_file, indent=2, default=str)
+
         if not ok:
-            print(f"  ✗ invalid or empty work order (invalid_fields={invalid_fields}, recommendations={recommendation_count})")
-        record("crm_analyser", {"work_order": work_order, "recommendation_count": recommendation_count, "invalid_fields": invalid_fields}, ok)
+            print(
+                "  ✗ CRM output did not meet PARWA's integration-recommendation contract "
+                f"(recommendations={len(recommendations)}, malformed={malformed_recommendations}, "
+                f"expected_gap_categories={covered_gap_categories}, "
+                f"work_order_integrations={len(work_order_integrations) if isinstance(work_order_integrations, list) else 'invalid'}, "
+                f"invalid_work_order_fields={invalid_work_order_fields})"
+            )
+        else:
+            print(f"  ✓ CRM result contains structured integration recommendations for {covered_gap_categories}")
+        record("crm_analyser", crm_report, ok)
         return ok
     except Exception as e:
         print(f"  ✗ {e}")
@@ -316,12 +389,69 @@ def phase3_builder() -> bool:
         print(f"  ✓ build status: {status} (attempts={result.get('attempts')})")
         agent_id = (result.get("result") or {}).get("agent_id") or result.get("agent_id")
         ac = (result.get("result") or {}).get("agent_config") or result.get("agent_config") or {}
-        print(f"  ✓ agent_id: {agent_id}")
-        print(f"  ✓ agent_name: {ac.get('agent_name')} | role: {ac.get('agent_role')}")
-        caps = ac.get("capabilities")
-        print(f"  ✓ capabilities: {caps}")
-        ok = status == "complete" and bool(agent_id)
-        record("builder", {"agent_id": agent_id, "agent_name": ac.get("agent_name"), "capabilities": caps}, ok)
+        quality_score = (result.get("result") or {}).get("quality_score", result.get("quality_score"))
+        stage_iterations = (result.get("result") or {}).get("stage_iterations", result.get("stage_iterations"))
+        print(f"  agent_id: {agent_id}")
+        print(f"  agent_name: {ac.get('agent_name')} | role: {ac.get('agent_role')}")
+        print(f"  capabilities: {ac.get('capabilities')}")
+        print(f"  config fields returned: {sorted(ac.keys())}")
+        print(f"  quality_score: {quality_score} | stage_iterations: {stage_iterations}")
+
+        required_config_fields = (
+            "agent_name", "agent_role", "capabilities", "instructions",
+            "restrictions", "attachment_method", "is_customer_care",
+        )
+        missing_config_fields = [
+            name for name in required_config_fields
+            if name not in ac or ac.get(name) is None or ac.get(name) == ""
+        ]
+        capabilities = ac.get("capabilities")
+        capability_ok = isinstance(capabilities, list) and payload["capability"] in capabilities
+        customer_care_ok = ac.get("is_customer_care") is True
+        ok = (
+            status == "complete"
+            and bool(agent_id)
+            and bool(ac.get("agent_name"))
+            and bool(ac.get("agent_role"))
+            and capability_ok
+            and customer_care_ok
+            and not missing_config_fields
+        )
+
+        builder_report = {
+            "status": status,
+            "attempts": result.get("attempts"),
+            "agent_id": agent_id,
+            "agent_config": {
+                "agent_name": ac.get("agent_name"),
+                "agent_role": ac.get("agent_role"),
+                "capabilities": capabilities,
+                "has_instructions": bool(ac.get("instructions")),
+                "has_restrictions": bool(ac.get("restrictions")),
+                "attachment_method": ac.get("attachment_method"),
+                "is_customer_care": ac.get("is_customer_care"),
+                "returned_fields": sorted(ac.keys()),
+            },
+            "quality_score": quality_score,
+            "stage_iterations": stage_iterations,
+            "missing_required_config_fields": missing_config_fields,
+            "requested_capability_included": capability_ok,
+            "passed": ok,
+        }
+        os.makedirs(OUT_DIR, exist_ok=True)
+        report_path = os.path.join(OUT_DIR, f"builder_agent_live_{int(time.time())}.json")
+        with open(report_path, "w") as report_file:
+            json.dump(builder_report, report_file, indent=2, default=str)
+
+        if not ok:
+            print(
+                "  ✗ Builder response does not meet PARWA's agent contract "
+                f"(missing_fields={missing_config_fields}, capability_ok={capability_ok}, "
+                f"is_customer_care={customer_care_ok})"
+            )
+        else:
+            print("  ✓ Builder returned a complete customer-care agent configuration")
+        record("builder", builder_report, ok)
         return ok
     except Exception as e:
         print(f"  ✗ {e}")
