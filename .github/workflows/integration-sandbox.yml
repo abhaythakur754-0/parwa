@@ -1,4 +1,5 @@
 name: CRM Analyser + Superglue Verification
+# Triggered from GitHub Contents API so this push starts a fresh Actions run.
 
 on:
   push:
