@@ -118,6 +118,7 @@ def main() -> None:
 
     created_systems: list[tuple[str, str]] = []
     client = TestClient(app)
+    client.__enter__()  # Keep one ASGI event loop alive across the whole lifecycle test.
     try:
         # The catalogue must explicitly identify unavailable OAuth providers.
         catalog_response = client.get("/api/superglue/systems/catalog")
@@ -255,7 +256,20 @@ def main() -> None:
         # first and only then remove local connection records.
         for system_id in (bad_id, good_id):
             delete_response = client.delete(f"/api/superglue/systems/{system_id}")
-            require(delete_response.status_code == 200 and delete_response.json().get("success") is True,
+            try:
+                delete_payload = delete_response.json()
+            except ValueError:
+                delete_payload = {}
+            print(
+                "PARWA disconnect result: "
+                + str({
+                    "provider_id": system_id,
+                    "http_status": delete_response.status_code,
+                    "success": delete_payload.get("success"),
+                    "detail": str(delete_payload.get("detail", ""))[:180],
+                })
+            )
+            require(delete_response.status_code == 200 and delete_payload.get("success") is True,
                     f"PARWA disconnect failed for disposable provider {system_id}")
             missing_response = client.get(f"/api/superglue/systems/{system_id}")
             require(missing_response.status_code == 404, f"PARWA still exposed {system_id} after disconnect")
@@ -273,7 +287,7 @@ def main() -> None:
                 asyncio.run(superglue_client.delete_system(system_id, tenant_id=tenant_id))
             except Exception:
                 pass
-        client.close()
+        client.__exit__(None, None, None)
         app.dependency_overrides.clear()
 
         cleanup_db = SessionLocal()
