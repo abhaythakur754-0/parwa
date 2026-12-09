@@ -104,12 +104,15 @@ async def test_custom_provider_http_probe_runs_through_tenant_superglue_tool(mon
     class ProbeClient(_Client):
         async def post(self, url, **kwargs):
             calls.append(("POST", url, kwargs))
+            if url.endswith("/v1/tools"):
+                return _Response(201, {"success": True, "data": {}})
             return _Response(200, {
                 "status": "success",
+                "data": {"ok": True},
                 "stepResults": [{
                     "stepId": "verify_provider",
                     "success": True,
-                    "http": {"statusCode": 200, "headers": {}},
+                    "data": {"ok": True},
                 }],
             })
 
@@ -124,15 +127,17 @@ async def test_custom_provider_http_probe_runs_through_tenant_superglue_tool(mon
 
     assert result["success"] is True
     assert result["status_code"] == 200
-    method, url, request = calls[0]
-    assert method == "POST"
-    assert url.endswith("/v1/tools/run")
-    config = request["json"]["tool"]["steps"][0]["config"]
+    create_method, create_url, create_request = calls[0]
+    run_method, run_url, run_request = calls[1]
+    assert create_method == "POST"
+    assert create_url.endswith("/v1/tools")
+    assert run_method == "POST"
+    assert run_url.endswith("/run")
+    config = create_request["json"]["steps"][0]["config"]
     assert config["systemId"] == "tenant_tenant-1__custom-crm"
     assert config["headers"]["X-Customer-Key"] == "<<tenant_tenant-1__custom-crm_api_key>>"
-    assert config["captureHttpResponse"] is True
-    assert request["json"]["options"]["includeStepResultData"] is True
-    assert "do-not-send-plain" not in str(request["json"])
+    assert "do-not-send-plain" not in str(create_request["json"])
+    assert run_request["json"]["inputs"] == {}
 
 
 @pytest.mark.asyncio
@@ -161,7 +166,7 @@ async def test_custom_provider_query_auth_uses_tenant_credential_reference(monke
     )
 
     assert result["success"] is True
-    config = calls[0][2]["json"]["tool"]["steps"][0]["config"]
+    config = calls[0][2]["json"]["steps"][0]["config"]
     assert config["url"].startswith("https://api.example.test/v1/me?")
     assert "region=us" in config["url"]
     assert "token=<<tenant_tenant-1__custom-crm_api_key>>" in config["url"]
@@ -170,7 +175,7 @@ async def test_custom_provider_query_auth_uses_tenant_credential_reference(monke
 
 
 @pytest.mark.asyncio
-async def test_custom_provider_probe_fails_closed_without_http_status(monkeypatch):
+async def test_custom_provider_probe_fails_closed_without_result_data(monkeypatch):
     calls = []
 
     class ProbeClient(_Client):
@@ -195,7 +200,7 @@ async def test_custom_provider_probe_fails_closed_without_http_status(monkeypatc
     )
 
     assert result["success"] is False
-    assert "HTTP status" in result["error"]
+    assert "did not succeed" in result["message"]
 
 
 @pytest.mark.asyncio
