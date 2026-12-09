@@ -116,15 +116,14 @@ def test_request_json_sends_content_type_only_when_body_is_present(monkeypatch, 
     assert seen[-1].get_header("Content-type") == "application/json"
 
 
-
 def test_tenant_probe_runs_each_namespaced_tool_with_distinct_credentials(monkeypatch):
     calls = []
 
     def fake_request(base, token, session, method, path, body=None, allowed=(200,), **kwargs):
         calls.append((method, path))
-        if path.endswith("/tenant_a__probe/run"):
+        if path.endswith("/tenant_tenant-a__probe/run"):
             return {"status": "success", "data": {"authorization": "secret-a"}}
-        if path.endswith("/tenant_b__probe/run"):
+        if path.endswith("/tenant_tenant-b__probe/run"):
             return {"status": "success", "data": {"authorization": "secret-b"}}
         raise AssertionError(f"Unexpected request: {method} {path}")
 
