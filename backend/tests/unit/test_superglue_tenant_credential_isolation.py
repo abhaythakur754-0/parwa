@@ -65,6 +65,48 @@ def _configure(monkeypatch, calls, client):
     monkeypatch.setattr(superglue_client.httpx, "AsyncClient", lambda **kwargs: client)
 
 
+def test_superglue_requires_explicit_deployment_endpoint(monkeypatch):
+    monkeypatch.delenv("SUPERGLUE_API_URL", raising=False)
+    monkeypatch.delenv("SUPERGLUE_QUEUE_URL", raising=False)
+    monkeypatch.delenv("SUPERGLUE_STATUS_URL", raising=False)
+    monkeypatch.delenv("SUPERGLUE_CORE_URL", raising=False)
+    monkeypatch.delenv("SUPERGLUE_LLM_URL", raising=False)
+    monkeypatch.setenv("SUPERGLUE_AUTH_TOKEN", "runtime-token")
+    monkeypatch.delenv("SUPERGLUE_LLM_API_KEY", raising=False)
+
+    assert superglue_client._get_config() == ("", "runtime-token")
+    assert superglue_client.is_configured() is False
+    assert superglue_client._get_queue_url() == ""
+    assert superglue_client._get_status_url() == ""
+    assert superglue_client._get_core_url() == ""
+    assert superglue_client._get_llm_url() == ""
+
+
+def test_superglue_endpoints_derive_from_explicit_https_url_without_llm_key(monkeypatch):
+    monkeypatch.setenv("SUPERGLUE_API_URL", "https://sg.example.test/sgapi/")
+    monkeypatch.setenv("SUPERGLUE_AUTH_TOKEN", "runtime-token")
+    monkeypatch.delenv("SUPERGLUE_QUEUE_URL", raising=False)
+    monkeypatch.delenv("SUPERGLUE_STATUS_URL", raising=False)
+    monkeypatch.delenv("SUPERGLUE_CORE_URL", raising=False)
+    monkeypatch.delenv("SUPERGLUE_LLM_URL", raising=False)
+    monkeypatch.delenv("SUPERGLUE_LLM_API_KEY", raising=False)
+
+    assert superglue_client.is_configured() is True
+    assert superglue_client._get_queue_url() == "https://sg.example.test/sgq/jobs"
+    assert superglue_client._get_status_url() == "https://sg.example.test/sgq/jobs"
+    assert superglue_client._get_core_url() == "https://sg.example.test/sgapi/v1/tools"
+    assert superglue_client._get_llm_url() == "https://sg.example.test/sgai/v1/chat/completions"
+
+
+def test_superglue_rejects_remote_http_endpoint_but_allows_local_development(monkeypatch):
+    monkeypatch.setenv("SUPERGLUE_AUTH_TOKEN", "runtime-token")
+    monkeypatch.setenv("SUPERGLUE_API_URL", "http://sg.example.test/sgapi")
+    assert superglue_client.is_configured() is False
+
+    monkeypatch.setenv("SUPERGLUE_API_URL", "http://127.0.0.1:9000/sgapi")
+    assert superglue_client.is_configured() is True
+
+
 def _system_record(system_id="tenant_tenant-1__hubspot"):
     return {
         "id": system_id,
