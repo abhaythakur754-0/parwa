@@ -67,6 +67,7 @@ class _QueueDB:
 @pytest.fixture(autouse=True)
 def fake_superglue_credentials(monkeypatch):
     """Mock HTTP tests use synthetic credentials, never production secrets."""
+    monkeypatch.setenv("SUPERGLUE_API_URL", "https://superglue.test/sgapi")
     monkeypatch.setenv("SUPERGLUE_AUTH_TOKEN", "test-superglue-token")
     monkeypatch.setenv("SUPERGLUE_LLM_API_KEY", "test-superglue-llm-key")
     monkeypatch.setenv("DATA_ENCRYPTION_KEY", "12345678901234567890123456789012")
