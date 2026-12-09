@@ -34,6 +34,64 @@ jobs:
             exit 1
           fi
 
+      - name: Push Superglue credential into CRM Analyser runtime
+        env:
+          CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
+          CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          SUPERGLUE_API_URL: "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
+          SUPERGLUE_SESSION_ID: "parwa-runtime"
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          base = os.environ["CRM_ANALYSER_URL"].rstrip("/")
+          payload = {
+              "auth_token": os.environ["SUPERGLUE_AUTH_TOKEN"],
+              "api_url": os.environ["SUPERGLUE_API_URL"],
+              "session_id": os.environ["SUPERGLUE_SESSION_ID"],
+          }
+          request = urllib.request.Request(
+              base + "/api/crm-analyser/admin/superglue-config",
+              data=json.dumps(payload).encode("utf-8"),
+              method="POST",
+              headers={
+                  "X-API-Key": os.environ["CRM_ANALYSER_API_KEY"],
+                  "Content-Type": "application/json",
+              },
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=35) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as exc:
+              # Do not print response bodies: they may contain deployment details.
+              print(f"CRM Analyser runtime credential update failed: HTTP {exc.code}")
+              sys.exit(1)
+          except Exception as exc:
+              print(f"CRM Analyser runtime credential update failed: {type(exc).__name__}")
+              sys.exit(1)
+
+          diagnostic = result.get("superglue") or {}
+          config = result.get("config") or {}
+          count = diagnostic.get("catalog_count", 0)
+          reachable = diagnostic.get("reachable") is True
+          print(json.dumps({
+              "update_ok": result.get("ok") is True,
+              "auth_token_configured": config.get("auth_token_configured") is True,
+              "auth_token_source": config.get("auth_token_source"),
+              "superglue_reachable": reachable,
+              "catalog_count": count,
+              "detail": diagnostic.get("detail"),
+          }))
+          if result.get("ok") is not True or not reachable or not isinstance(count, int) or count <= 0:
+              print("Superglue runtime credential push did not produce a reachable non-empty catalog.")
+              sys.exit(1)
+          PY
+
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
