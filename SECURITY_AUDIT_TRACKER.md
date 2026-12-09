@@ -327,3 +327,29 @@ The one voice-channel value has a 60-character base64 envelope, matching the cur
 - The credential write-path code fixes now have local regression coverage; the broader application-security phase remains **NOT signed off** until CI succeeds for the exact commit, legacy credentials are migrated after backup/restore, and deployed-runtime checks are completed.
 - Stage 7 remains **PARTIAL** until the existing backup container is deployed on a confirmed Docker host, real S3 upload/read-back passes, and a restore succeeds in an isolated PostgreSQL 17 target.
 - Do not reopen the original seven completed checks or repeat the broad historical audit.
+
+
+## 2026-12-09 — live tenant-RLS catalog reconciliation
+
+### Additional live findings (read-only metadata queries)
+
+- Supabase is at PostgreSQL 17.6 and Alembic revision `054_jarvis_restricted_storage`. All **188/188** public tables have RLS enabled.
+- Of the **163** public tables carrying a `company_id` column, only **6** have all four permissive tenant policies (`SELECT`, `INSERT`, `UPDATE`, `DELETE`). The other **157** had no tenant policy at all. Two other RLS-enabled tables (`ghostwriter_drafts`, `qa_report_card`) have no policy; `qa_report_card` also carries `company_id`.
+- The six existing tenant-policy tables are `ai_agent_assignments`, `paddle_reconciliation_reports`, `paddle_webhook_events`, `superglue_call_queue`, `superglue_tenant_accounts`, and `ticket_tool_executions`. Their existing predicates use `company_id` and `app.current_tenant_id()`.
+- The two permissive policies for the separate `jarvis_storage_app` role are confined to the `tenant_id`-scoped Jarvis storage tables; they are not company tables and must not be overwritten by the company RLS repair.
+- The existing `app.current_tenant_id()` function is not SECURITY DEFINER, but its `search_path` is unset, and public roles currently lack `USAGE` on the `app` schema. `parwa_admin` does not exist in the live database. The `postgres` role has `BYPASSRLS`; the Render service has a `DATABASE_URL` setting, but the secret value and an active backend database session were not inspected, so the exact live application login role was not independently proven in this read-only check.
+- `space_worker_heartbeat` currently has zero rows. The dedicated `variant_agent` role is NOBYPASSRLS; the separate Space worker source uses the global ticket-claim query and does not establish a tenant context in `_run_pipeline_sync`. Do not assume that worker path is production-operational; its role-scoped queue-claim and tenant-context contract needs its own verification before it is started.
+
+### Forward-only source repair added locally — awaiting CI/deployment
+
+- Added Alembic revision `055_reconcile_company_id_rls.py`, which discovers every public base/partitioned table with `company_id`, adds any missing `PUBLIC` tenant policies, and refuses to proceed if a broader permissive policy for a non-bypass role could OR around the tenant predicate. It preserves the separate Jarvis `tenant_id` policies.
+- The migration pins `app.current_tenant_id()` to `search_path = pg_catalog`, explicitly keeps it SECURITY INVOKER, revokes `CREATE` on schema `app` from `PUBLIC`, and grants only schema `USAGE` needed for the RLS helper. It avoids re-running `ALTER TABLE ENABLE RLS` when RLS is already enabled.
+- Added unit regression tests for recognition of existing tenant policies and detection of a broader permissive policy even when a tenant policy also exists. Local result: **6/6 RLS helper tests passed**, and **67/67 focused credential, backup/recovery and RLS tests passed** in the combined run. Migration Python compilation and CI YAML/inline Python compilation passed. A live PostgreSQL migration has not yet been run.
+- Extended the CI PostgreSQL migration job to model Supabase's `service_role` as `BYPASSRLS`, create a disposable NOBYPASSRLS probe role, assert the helper is invoker-only with a pinned search path, verify RLS and all four tenant policies on every company table, and prove cross-tenant reads/updates/inserts are denied. The new CI job has not run yet.
+
+### Still not signed off
+
+1. **Main application runtime database role:** the `postgres` role bypasses RLS. Replacing it directly with a NOBYPASSRLS connection would be unsafe without splitting migration/admin access from runtime access and routing all explicit tenant-bypass/system jobs correctly. No Render secret was changed and no role was switched.
+2. **Space worker role:** its global queue claim and tenant context must be designed and tested separately; no new broad `variant_agent` policy is being granted.
+3. **C-14 and Stage 7:** 25 legacy non-Fernet credential records remain unmigrated. Real backup, private off-site read-back, and isolated PostgreSQL 17 restore remain prerequisites. Hosting provider remains intentionally undecided.
+4. **Deployment verification:** revision `055` is not considered complete until the exact commit passes the PostgreSQL CI job, Render deploys the same SHA, and the live Supabase catalog confirms all 163 company tables have tenant policy coverage.

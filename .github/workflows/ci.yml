@@ -163,13 +163,41 @@ jobs:
           from sqlalchemy import create_engine, text
           engine = create_engine(os.environ["DATABASE_URL"])
           with engine.begin() as connection:
-              for role in ("service_role", "anon", "authenticated"):
+              role_options = {
+                  # Match Supabase: service_role bypasses RLS; anon and
+                  # authenticated do not.
+                  "service_role": "NOLOGIN BYPASSRLS",
+                  "anon": "NOLOGIN NOBYPASSRLS",
+                  "authenticated": "NOLOGIN NOBYPASSRLS",
+              }
+              for role, options in role_options.items():
                   exists = connection.execute(
                       text("SELECT 1 FROM pg_roles WHERE rolname = :role"),
                       {"role": role},
                   ).first()
                   if not exists:
-                      connection.exec_driver_sql(f"CREATE ROLE {role} NOLOGIN")
+                      connection.exec_driver_sql(f"CREATE ROLE {role} {options}")
+                  elif role == "service_role":
+                      connection.exec_driver_sql("ALTER ROLE service_role BYPASSRLS")
+              probe_exists = connection.execute(
+                  text("SELECT 1 FROM pg_roles WHERE rolname = 'parwa_rls_probe'")
+              ).first()
+              service_role_bypass = connection.execute(text(
+                  "SELECT rolbypassrls FROM pg_roles WHERE rolname = 'service_role'"
+              )).scalar_one()
+              assert service_role_bypass is True, "CI service_role must mirror Supabase BYPASSRLS"
+              if not probe_exists:
+                  connection.exec_driver_sql(
+                      "CREATE ROLE parwa_rls_probe NOLOGIN NOSUPERUSER NOBYPASSRLS"
+                  )
+              connection.exec_driver_sql(
+                  "CREATE TABLE public.parwa_rls_migration_probe ("
+                  "id TEXT PRIMARY KEY, company_id VARCHAR(36) NOT NULL, payload TEXT)"
+              )
+              connection.exec_driver_sql(
+                  "GRANT SELECT, INSERT, UPDATE, DELETE "
+                  "ON public.parwa_rls_migration_probe TO parwa_rls_probe"
+              )
           PY
           alembic -c database/alembic.ini upgrade head
           python - <<'PY'
@@ -246,7 +274,45 @@ jobs:
                       "WHERE schemaname = current_schema()"
                   )).all()
               }
+              company_id_tables = {
+                  row[0] for row in connection.execute(text(
+                      "SELECT DISTINCT c.relname FROM pg_class c "
+                      "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                      "JOIN pg_attribute a ON a.attrelid = c.oid "
+                      "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') "
+                      "AND a.attname = 'company_id' AND a.attnum > 0 AND NOT a.attisdropped"
+                  )).all()
+              }
+              rls_company_id_tables = {
+                  row[0] for row in connection.execute(text(
+                      "SELECT DISTINCT c.relname FROM pg_class c "
+                      "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                      "JOIN pg_attribute a ON a.attrelid = c.oid "
+                      "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') "
+                      "AND c.relrowsecurity AND a.attname = 'company_id' "
+                      "AND a.attnum > 0 AND NOT a.attisdropped"
+                  )).all()
+              }
+              tenant_policy_rows = connection.execute(text(
+                  "SELECT tablename, cmd, permissive, qual, with_check "
+                  "FROM pg_policies WHERE schemaname = 'public' AND 'public' = ANY(roles)"
+              )).mappings().all()
+              helper_config = connection.execute(text(
+                  "SELECT proconfig FROM pg_proc "
+                  "WHERE oid = 'app.current_tenant_id()'::regprocedure"
+              )).scalar_one()
+              helper_is_security_definer = connection.execute(text(
+                  "SELECT prosecdef FROM pg_proc "
+                  "WHERE oid = 'app.current_tenant_id()'::regprocedure"
+              )).scalar_one()
+              probe_schema_usage = connection.execute(text(
+                  "SELECT has_schema_privilege('parwa_rls_probe', 'app', 'USAGE')"
+              )).scalar_one()
+              probe_schema_create = connection.execute(text(
+                  "SELECT has_schema_privilege('parwa_rls_probe', 'app', 'CREATE')"
+              )).scalar_one()
           assert rls_enabled is True
+          assert rls_company_id_tables == company_id_tables, sorted(company_id_tables - rls_company_id_tables)
           assert tenant_accounts_rls is True
           assert tenant_accounts_policies == 4
           assert tool_execution_rls is True
@@ -275,7 +341,82 @@ jobs:
           }
           missing_policies = required_policies - existing_policies
           assert not missing_policies, sorted(missing_policies)
-          print("PostgreSQL schema, long Alembic IDs, tenant service accounts, encrypted call queue, atomic tool idempotency, and RLS policies are verified")
+          def is_tenant_expression(expression):
+              normalized = (expression or "").lower().replace('"', "")
+              return "company_id" in normalized and "app.current_tenant_id" in normalized
+
+          missing_company_policies = []
+          for table in sorted(company_id_tables):
+              policies = [row for row in tenant_policy_rows if row["tablename"] == table]
+              for command in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                  matched = False
+                  for policy in policies:
+                      if policy["permissive"] != "PERMISSIVE":
+                          continue
+                      if policy["cmd"] not in ("ALL", command):
+                          continue
+                      using = policy["qual"]
+                      check = policy["with_check"] or using
+                      if command == "INSERT":
+                          matched = is_tenant_expression(check)
+                      elif command == "UPDATE":
+                          matched = is_tenant_expression(using) and is_tenant_expression(check)
+                      else:
+                          matched = is_tenant_expression(using)
+                      if matched:
+                          break
+                  if not matched:
+                      missing_company_policies.append((table, command))
+          assert not missing_company_policies, sorted(missing_company_policies)
+          assert probe_schema_usage is True
+          assert probe_schema_create is False
+          assert helper_is_security_definer is False
+          assert helper_config and any(
+              str(value).replace(" ", "").lower() == "search_path=pg_catalog"
+              for value in helper_config
+          ), helper_config
+
+          # Prove the reconciled policy rejects cross-tenant reads and writes
+          # for a real NOBYPASSRLS role, not merely that policy rows exist.
+          with engine.begin() as connection:
+              connection.execute(text(
+                  "INSERT INTO public.parwa_rls_migration_probe (id, company_id, payload) "
+                  "VALUES ('tenant-a-row', 'tenant-a', 'a'), ('tenant-b-row', 'tenant-b', 'b')"
+              ))
+          from sqlalchemy.exc import DBAPIError
+          with engine.connect() as connection:
+              transaction = connection.begin()
+              try:
+                  connection.exec_driver_sql("SET LOCAL ROLE parwa_rls_probe")
+                  visible = connection.execute(text(
+                      "SELECT id FROM public.parwa_rls_migration_probe ORDER BY id"
+                  )).scalars().all()
+                  assert visible == [], visible
+                  connection.execute(text(
+                      "SELECT set_config('app.current_tenant_id', :tenant_id, true)"
+                  ), {"tenant_id": "tenant-a"})
+                  visible = connection.execute(text(
+                      "SELECT id FROM public.parwa_rls_migration_probe ORDER BY id"
+                  )).scalars().all()
+                  assert visible == ["tenant-a-row"], visible
+                  changed = connection.execute(text(
+                      "UPDATE public.parwa_rls_migration_probe SET payload = 'changed' "
+                      "WHERE company_id = 'tenant-b'"
+                  )).rowcount
+                  assert changed == 0, changed
+                  try:
+                      with connection.begin_nested():
+                          connection.execute(text(
+                              "INSERT INTO public.parwa_rls_migration_probe "
+                              "(id, company_id, payload) VALUES ('cross-tenant-write', 'tenant-b', 'x')"
+                          ))
+                  except DBAPIError as exc:
+                      assert "row-level security" in str(exc).lower(), str(exc)
+                  else:
+                      raise AssertionError("NOBYPASSRLS role inserted a row for another tenant")
+              finally:
+                  transaction.rollback()
+          print("PostgreSQL migrations and all company_id RLS policies verified; cross-tenant read/write probes denied")
           PY
 
       - name: Build Rust parwa_core (MANDATORY — fail CI if it doesn't compile)
