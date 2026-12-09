@@ -103,6 +103,14 @@ def test_tool_factory_and_self_extension_use_the_configured_superglue_stack(monk
     assert extension.LLM_KEY == ""
 
 
+def test_live_integration_workflow_uses_explicit_superglue_secret():
+    workflow = (_REPO_ROOT / ".github/workflows/integration-sandbox.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}" in workflow
+    assert "preview-chat-98e04084" not in workflow
+
+
 def test_tool_factory_refuses_missing_or_insecure_endpoint_before_sending_token(monkeypatch):
     import tool_factory
 
