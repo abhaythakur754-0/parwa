@@ -146,7 +146,10 @@ def test_tenant_probe_rejects_cross_namespace_credential_resolution(monkeypatch)
         "request_json",
         lambda *_args, **_kwargs: {
             "status": "success",
-            "data": {"authorization": "tenant-b-secret"},
+            "data": {
+                "authorization": "tenant-a-secret",
+                "leaked_other_tenant_credential": "tenant-b-secret",
+            },
         },
     )
 
