@@ -1,13 +1,20 @@
 name: PARWA Integration Production Readiness
-# Manual only: contacts live CRM Analyser and Superglue services; no Builder Agent.
-# Synthetic Superglue smoke objects are deleted after the read-only execution test.
-# A marked push validates the complete OSS tenant-namespace readiness contract; ordinary code pushes remain gated.
+# Runs live integration checks when integration code changes on branch two,
+# or on manual dispatch. Builder Agent and customer data are never used.
+# Synthetic Superglue systems/tools are removed after read-only probes.
 on:
   push:
     branches:
       - two
     paths:
       - ".github/workflows/integration-sandbox.yml"
+      - "backend/app/api/superglue_systems.py"
+      - "backend/app/core/superglue_client.py"
+      - "backend/app/core/schema_metadata.py"
+      - "backend/app/core/integration_catalog.py"
+      - "backend/app/core/superglue_tool_generator.py"
+      - "scripts/superglue_*.py"
+      - "scripts/production_e2e_test.py"
   workflow_dispatch:
 
 permissions:
@@ -15,7 +22,7 @@ permissions:
 
 jobs:
   integration-sandbox:
-    if: github.ref == 'refs/heads/two' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[run-live-integration]'))
+    if: github.ref == 'refs/heads/two'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -104,7 +111,7 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
-      - name: Verify Superglue system, credential and tool lifecycle
+      - name: Verify Superglue systems, tools and authentication methods
         env:
           SUPERGLUE_API_URL: "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
@@ -134,6 +141,54 @@ jobs:
           python scripts/production_e2e_test.py --phase 2 || failed=1
           exit "$failed"
 
+      - name: Publish integration readiness summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          output = Path("scripts/out")
+          reports = [
+              ("Superglue system/tool/auth lifecycle", output / "superglue_integration_smoke.json"),
+              ("Superglue tenant namespace isolation", output / "superglue_tenant_isolation_smoke.json"),
+          ]
+          rows = []
+          for label, path in reports:
+              if not path.exists():
+                  rows.append((label, "NOT RUN"))
+                  continue
+              try:
+                  data = json.loads(path.read_text(encoding="utf-8"))
+                  rows.append((label, "PASS" if data.get("success") is True else "FAIL"))
+              except (OSError, json.JSONDecodeError):
+                  rows.append((label, "INVALID REPORT"))
+          crm_reports = sorted(output.glob("crm_analyser_live_*.json"))
+          if crm_reports:
+              for path in crm_reports:
+                  try:
+                      data = json.loads(path.read_text(encoding="utf-8"))
+                      phase = data.get("analysis") or data.get("result") or {}
+                      passed = data.get("success") is True or data.get("passed") is True
+                      if not passed and isinstance(phase, dict):
+                          passed = phase.get("success") is True or phase.get("passed") is True
+                      rows.append(("CRM Analyser live contract", "PASS" if passed else "CHECK REPORT"))
+                  except (OSError, json.JSONDecodeError):
+                      rows.append(("CRM Analyser live contract", "INVALID REPORT"))
+          else:
+              rows.append(("CRM Analyser live contract", "NOT RUN"))
+
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as stream:
+              stream.write("# PARWA integration readiness checks\n\n")
+              stream.write("| Check | Result |\n|---|---|\n")
+              for label, state in rows:
+                  stream.write(f"| {label} | **{state}** |\n")
+              stream.write("\nSynthetic test data only. Builder Agent was not used. ")
+              stream.write("The run validates only the capabilities exercised by the listed checks.\n")
+          print(json.dumps([{"check": label, "result": state} for label, state in rows], indent=2))
+          PY
+
       - name: Upload integration reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -141,4 +196,4 @@ jobs:
           name: parwa-live-service-checks-${{ github.run_id }}
           path: scripts/out/*.json
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 90
