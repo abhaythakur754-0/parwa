@@ -382,21 +382,53 @@ This section supersedes the earlier same-day note that revision 055 was still aw
 The **company-table tenant RLS coverage repair is complete and live-verified**, and the exact source commit passed the full CI pipeline. The **entire production security sign-off is still open** for the six operational items above. This is a bounded handoff, not a reason to repeat the original seven checks or restart the historical 93-finding audit.
 
 
-## 2026-12-09 — transaction-pinned tenant context hook (source change pending CI/deploy)
+## 2026-12-09 — transaction-pinned tenant context hook (CI + deployment verified)
 
 - The existing `db_rls.py` hook already propagated the verified tenant context to PostgreSQL, but it rewrote the GUC before every statement and skipped setting it when tenant bypass/no context was active. That made transaction identity changes possible and did not explicitly clear a stale session-level GUC.
 - Hardened the existing hook to set `app.current_tenant_id` once per root transaction, including an explicit empty value when no tenant is present or application-level bypass is enabled. The setting is transaction-local and resets on commit/rollback.
 - A transaction can transition from empty/bootstrap context to one resolved tenant. Once a non-empty tenant is bound, changing or clearing it before the transaction ends raises instead of silently switching scope.
 - Explicitly restricted hook registration to PostgreSQL engines; SQLite and other dialects do not run PostgreSQL-specific `set_config()`.
 - Added 9 focused RLS hook tests, fixed hard-coded `/home/z/my-project/parwa` references in the existing tenant-KB isolation tests, and added both suites to the required CI Security Regression Suite.
-- Local focused result: **23/23 passed** across RLS hook tests, RLS migration-helper tests, tenant-KB isolation tests, credential encryption/migration tests, and backup/restore regression tests. Python compilation and CI YAML validation also passed.
-- **Important boundary:** this hook change does not switch Render away from the live `postgres` role (`BYPASSRLS`) and does not close the runtime-role or system/admin-session architecture work. It is groundwork for a later restricted runtime role, not a claim that production request queries are currently being enforced by RLS. This source change is not yet CI/deployment verified at the time of this note.
+- Local focused combined result after this commit: **84/84 passed** across RLS hook tests, RLS migration-helper tests, tenant-KB isolation tests, credential encryption/migration tests, and backup/restore regression tests. The exact commit passed CI run [#2411](https://github.com/abhaythakur754-0/parwa/actions/runs/48327249052), and Render deployment `dep-dccmhsuk1f9s73an0nsg` became live on the exact same SHA.
+- **Important boundary:** this hook change does not switch Render away from the live `postgres` role (`BYPASSRLS`) and does not close the runtime-role or system/admin-session architecture work. It is groundwork for a later restricted runtime role, not a claim that production request queries are currently being enforced by RLS. The code itself is CI/deployment verified; the restricted-role production switch remains open.
 
 
-## 2026-12-09 — close remaining ad-hoc PostgreSQL engine hook paths (source change pending CI/deploy)
+## 2026-12-09 — close ad-hoc SQLAlchemy PostgreSQL engine hook paths (CI + deployment verified)
 
 - Found three additional runtime code areas that construct SQLAlchemy engines outside `database.base.engine`: `app/shared/knowledge_base/vector_search.py` (six short-lived engines), `shared/knowledge_base/vector_search.py` (custom connection-string engine path), and `app/tasks/analytics_tasks.py` (ROI calculation task).
 - Registered the same transaction-pinned, fail-closed PostgreSQL RLS hook on each of those ad-hoc engines. Non-PostgreSQL dialects do not register it. This means those connections now bind the ContextVar/thread-local tenant setting for each transaction rather than relying only on SQL `company_id` filters.
 - Added two unit checks covering PostgreSQL-only registration and SQLite non-registration; included the new test in the required Security Regression Suite.
-- Local focused suite after these changes: **86/86 passed**. Three modified modules and new tests pass Python compilation.
-- **Boundary:** no credentials, database roles, tenant data, or production configuration changed. The main backend is still on the existing BYPASSRLS database login; this closes code paths needed for a future restricted runtime role, not production database-level enforcement today. CI and Render deployment for this source change are still pending.
+- Local focused combined suite after these changes: **86/86 passed**. The exact commit passed full GitHub Actions run [#2420](https://github.com/abhaythakur754-0/parwa/actions/runs/48329494560), including PostgreSQL/SQLite migrations, Flake8, the required security suite, deterministic agent pipeline, Superglue contracts, live API/E2E, production Redis smoke tests, frontend tests and browser smoke tests. Render deployment `dep-dccmn0942hec73epum0g` is live on the exact same SHA. Exact-SHA source packaging artifact was downloaded and integrity-checked.
+- **Boundary:** no credentials, database roles, tenant data, or production configuration changed. The main backend is still on the existing BYPASSRLS database login; this closes code paths needed for a future restricted runtime role, not production database-level enforcement today.
+
+
+## 2026-12-09 — RLS connection inventory and final remaining sign-off boundaries
+
+### Latest code and deployment verification
+
+- **Current code SHA:** `7739b1aa65743aff05c8278a3442ac5e3abd62d5` on `main`, no branch created.
+- **GitHub Actions #2420:** [run 48329494560](https://github.com/abhaythakur754-0/parwa/actions/runs/48329494560) completed successfully on the exact SHA. Backend, frontend and source-archive packaging jobs all succeeded.
+- **Render:** deployment `dep-dccmn0942hec73epum0g` is `live` on the same exact SHA. Build, migration/startup and runtime logs completed without a new startup failure.
+- **Source archive:** exact-SHA artifact `parwa-source-7739b1aa65743aff05c8278a3442ac5e3abd62d5` was downloaded; SHA-256 `abf70953c5a6359da55e3de487ee87c282430a63f9e428d0abfdf22dc0016a85`; ZIP integrity verified.
+- The latest code change registers the transaction-pinned RLS hook on the three ad-hoc SQLAlchemy runtime paths (six short-lived vector-search engine creations, the alternate vector store, and ROI analytics). The two PostgreSQL-only/SQLite-negative tests are now in the required security suite.
+
+### Additional read-only checks
+
+- The Supabase critical-severity security advisor query returned **zero critical issues**. Warnings remain: `function_search_path_mutable` and `extension_in_public` (the `vector` extension is in `public`).
+- A catalog query found **223 public functions without an explicit function-level search_path** and **zero SECURITY DEFINER functions** among that set; the functions counted by that catalog query are SECURITY INVOKER. The advisor warning count differs from the catalog count. No blanket function rewrite or extension relocation was performed because changing function resolution or moving `vector` without dependency checks could break production. The `anon`, `authenticated`, and `service_role` database roles cannot CREATE objects in `public`, `app`, `extensions`, or `auth`.
+- Live Supabase connection inventory showed active Supavisor sessions for `postgres` (four) and the separate `jarvis_storage_login` (two). The `postgres` role has `BYPASSRLS`. Server-side `pg_stat_ssl` observations for Supavisor backend sessions do **not** prove or disprove TLS on the Render-client-to-pooler leg, so effective application TLS still needs independent verification.
+- One additional non-SQLAlchemy database path remains in the role-separation map: `app/core/parwa_pipeline/graph_v2.py` creates a long-lived raw `psycopg` connection for LangGraph `PostgresSaver` with autocommit. Checkpoint tables are global and do not carry `company_id`; normal pipeline runs key the checkpoint by `ticket_id`. The ticket resume endpoint validates tenant ownership before acting, but the raw checkpointer has no transaction hook and would need an explicit tenant/role/table-access design before a restricted runtime login can replace `postgres`.
+- Debug-only direct `psycopg2` endpoints in `app/api/debug.py` use separate `TEST_SUPABASE_*` settings and a dedicated `SUPABASE_DEBUG_API_KEY` gate; values were not read. These paths need explicit production-disable/allowlist verification during the final deployment hardening.
+- External HTTP `/health` was not independently confirmed from the current execution environment (DNS resolution failed there). Render reports the service live and its startup complete; this is not represented as an external probe pass.
+- Render logs still indicate Sentry is skipped because no `SENTRY_DSN` is configured.
+
+### Final boundary
+
+The code-level RLS coverage repair, transaction-pinned tenant-context hook, ad-hoc SQLAlchemy hook registration, and exact-SHA CI/deployment checks are complete. The whole PARWA production security sign-off is **still not complete** until:
+1. the main runtime database role and privileged migration/system sessions are separated, including the raw LangGraph checkpoint connection;
+2. the Space worker has a proven tenant-aware claim and processing contract;
+3. 25 existing legacy credential rows are Fernet-migrated only after a real backup and isolated restore;
+4. Stage 7 completes a real PostgreSQL 17 backup, private off-site object upload/read-back, and isolated restore;
+5. effective Render-to-Supabase TLS, forwarded-proxy settings, debug endpoint disablement, monitoring and an external health probe are independently verified.
+
+No production DB role, Render environment secret, credential value, customer row, backup host, or infrastructure resource was changed as part of this work. Do not call the overall production security audit complete before these remaining gates are closed.
