@@ -143,6 +143,20 @@ def _run_shared_tool(base: str, account: dict, session: str, tool_id: str,
         raise RuntimeError("Cross-customer credential leak: tool result contained the other service account's secret")
 
 
+def _delete_or_archive_tool(base: str, admin_key: str, session: str, tool_id: str) -> None:
+    path = "/v1/tools/" + quote(tool_id, safe="")
+    try:
+        request_json(base, admin_key, session, "DELETE", path, allowed=(200, 204, 404))
+        return
+    except ProbeError as exc:
+        if exc.status != 400:
+            raise
+    request_json(base, admin_key, session, "PUT", path, {"archived": True}, allowed=(200,))
+    active_tools = request_json(base, admin_key, session, "GET", "/v1/tools", allowed=(200,))
+    if any(row.get("id") == tool_id for row in _list_items(active_tools, "tools")):
+        raise RuntimeError("Archived tool remains in Superglue's active tool list")
+
+
 def _cleanup(base: str, admin_key: str, session: str, state: dict) -> list[str]:
     failures = []
     for account in reversed(state["accounts"]):
@@ -196,11 +210,7 @@ def _cleanup(base: str, admin_key: str, session: str, state: dict) -> list[str]:
                 failures.append(f"service-account cleanup failed: {type(exc).__name__}")
     if state.get("tool_id"):
         try:
-            request_json(
-                base, admin_key, session, "DELETE",
-                "/v1/tools/" + quote(state["tool_id"], safe=""),
-                allowed=(200, 204, 404),
-            )
+            _delete_or_archive_tool(base, admin_key, session, state["tool_id"])
         except Exception as exc:
             failures.append(f"tool cleanup failed: {type(exc).__name__}")
     if state.get("system_id"):

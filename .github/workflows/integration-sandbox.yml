@@ -112,6 +112,7 @@ jobs:
         run: python scripts/superglue_integration_smoke.py
 
       - name: Verify Superglue per-customer service accounts and connection isolation
+        if: always()
         env:
           SUPERGLUE_API_URL: "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}

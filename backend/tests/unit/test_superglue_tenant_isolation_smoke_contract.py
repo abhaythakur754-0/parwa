@@ -49,3 +49,45 @@ def test_superglue_connection_list_accepts_documented_collection_envelope():
 def test_superglue_connection_status_requires_connection_id():
     with pytest.raises(RuntimeError, match="connection ID"):
         smoke._connection_details({"data": {"credentialKeys": []}})
+
+
+def test_tool_cleanup_falls_back_to_archiving_and_verifies_active_catalog(monkeypatch):
+    calls = []
+
+    def fake_request(base, token, session, method, path, body=None, allowed=(200,)):
+        calls.append((method, path, body))
+        if method == "DELETE":
+            raise RuntimeError("DELETE failed: unexpected HTTP 400")
+        if method == "PUT":
+            assert body == {"archived": True}
+            return 200, {"success": True}
+        if method == "GET":
+            return 200, {"data": []}
+        raise AssertionError(f"Unexpected request: {method} {path}")
+
+    monkeypatch.setattr(smoke, "request_json", fake_request)
+    result = smoke._delete_or_archive_tool(
+        "https://sg.test/sgapi", "admin-key", "parwa-test",
+        "/v1/tools/temporary", "temporary",
+    )
+
+    assert result == "archived"
+    assert [call[0] for call in calls] == ["DELETE", "PUT", "GET"]
+
+
+def test_tool_cleanup_rejects_archive_when_tool_is_still_active(monkeypatch):
+    def fake_request(base, token, session, method, path, body=None, allowed=(200,)):
+        if method == "DELETE":
+            raise RuntimeError("DELETE failed: unexpected HTTP 400")
+        if method == "PUT":
+            return 200, {"success": True}
+        if method == "GET":
+            return 200, {"data": [{"id": "temporary"}]}
+        raise AssertionError(f"Unexpected request: {method} {path}")
+
+    monkeypatch.setattr(smoke, "request_json", fake_request)
+    with pytest.raises(RuntimeError, match="still lists the tool as active"):
+        smoke._delete_or_archive_tool(
+            "https://sg.test/sgapi", "admin-key", "parwa-test",
+            "/v1/tools/temporary", "temporary",
+        )

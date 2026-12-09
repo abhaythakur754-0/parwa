@@ -34,6 +34,30 @@ def request_json(base, token, session, method, path, body=None, allowed=(200,)):
         raise RuntimeError(f"{method} {path}: response was not JSON") from exc
 
 
+def _delete_or_archive_tool(base, token, session, tool_path, tool_id):
+    try:
+        request_json(base, token, session, "DELETE", tool_path, allowed=(200, 204, 404))
+        return "deleted"
+    except RuntimeError as delete_error:
+        if "HTTP 400" not in str(delete_error):
+            raise
+        # Some Superglue OSS gateways reject DELETE for saved tools even though
+        # PUT supports archiving. Use the supported archive operation as a safe
+        # fallback, then verify it disappears from the active tool catalogue.
+        request_json(
+            base, token, session, "PUT", tool_path, {"archived": True}, allowed=(200,)
+        )
+        _, listed = request_json(base, token, session, "GET", "/v1/tools", allowed=(200,))
+        rows = listed.get("data", listed) if isinstance(listed, dict) else listed
+        if isinstance(rows, dict):
+            rows = rows.get("items", rows.get("tools", []))
+        if isinstance(rows, list) and any(
+            isinstance(item, dict) and item.get("id") == tool_id for item in rows
+        ):
+            raise RuntimeError("Superglue accepted archive update but still lists the tool as active")
+        return "archived"
+
+
 def main():
     base = os.environ.get("SUPERGLUE_API_URL", "").strip().rstrip("/")
     token = os.environ.get("SUPERGLUE_AUTH_TOKEN", "").strip()
@@ -52,7 +76,8 @@ def main():
         "builder_agent_used": False, "customer_data_used": False,
         "system_create": "not_run", "system_read": "not_run", "system_list": "not_run",
         "tool_create": "not_run", "tool_list": "not_run", "tool_run": "not_run",
-        "credential_reference_resolution": "not_run", "tool_cleanup": "not_run", "system_cleanup": "not_run",
+        "credential_reference_resolution": "not_run", "tool_cleanup": "not_run",
+        "tool_cleanup_method": "not_run", "system_cleanup": "not_run",
     }
     failure = None
     try:
@@ -113,7 +138,9 @@ def main():
         failure = str(exc)
     finally:
         try:
-            request_json(base, token, session, "DELETE", tool_path, allowed=(200, 204, 404))
+            result["tool_cleanup_method"] = _delete_or_archive_tool(
+                base, token, session, tool_path, tool_id,
+            )
             result["tool_cleanup"] = "passed"
         except Exception as exc:
             result["tool_cleanup"] = "failed"
