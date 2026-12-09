@@ -98,6 +98,146 @@ async def test_tool_listing_only_returns_authenticated_tenant_tools(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_custom_provider_http_probe_runs_through_tenant_superglue_tool(monkeypatch):
+    calls = []
+
+    class ProbeClient(_Client):
+        async def post(self, url, **kwargs):
+            calls.append(("POST", url, kwargs))
+            return _Response(200, {
+                "status": "success",
+                "stepResults": [{
+                    "stepId": "verify_provider",
+                    "success": True,
+                    "http": {"statusCode": 200, "headers": {}},
+                }],
+            })
+
+    _configure(monkeypatch, calls, ProbeClient(calls))
+    result = await superglue_client.verify_custom_provider_via_superglue(
+        system_id="custom-crm",
+        tenant_id="tenant-1",
+        test_url="https://api.example.test/v1/me",
+        auth_type="api_key_header",
+        credentials={"api_key": "do-not-send-plain", "header_name": "X-Customer-Key"},
+    )
+
+    assert result["success"] is True
+    assert result["status_code"] == 200
+    method, url, request = calls[0]
+    assert method == "POST"
+    assert url.endswith("/v1/tools/run")
+    config = request["json"]["tool"]["steps"][0]["config"]
+    assert config["systemId"] == "tenant_tenant-1__custom-crm"
+    assert config["headers"]["X-Customer-Key"] == "<<tenant_tenant-1__custom-crm_api_key>>"
+    assert config["captureHttpResponse"] is True
+    assert request["json"]["options"]["includeStepResultData"] is True
+    assert "do-not-send-plain" not in str(request["json"])
+
+
+@pytest.mark.asyncio
+async def test_custom_provider_query_auth_uses_tenant_credential_reference(monkeypatch):
+    calls = []
+
+    class ProbeClient(_Client):
+        async def post(self, url, **kwargs):
+            calls.append(("POST", url, kwargs))
+            return _Response(200, {
+                "status": "success",
+                "stepResults": [{
+                    "stepId": "verify_provider",
+                    "success": True,
+                    "http": {"statusCode": 200, "headers": {}},
+                }],
+            })
+
+    _configure(monkeypatch, calls, ProbeClient(calls))
+    result = await superglue_client.verify_custom_provider_via_superglue(
+        system_id="custom-crm",
+        tenant_id="tenant-1",
+        test_url="https://api.example.test/v1/me?region=us&token=old",
+        auth_type="api_key_query",
+        credentials={"api_key": "do-not-send-plain", "param_name": "token"},
+    )
+
+    assert result["success"] is True
+    config = calls[0][2]["json"]["tool"]["steps"][0]["config"]
+    assert config["url"].startswith("https://api.example.test/v1/me?")
+    assert "region=us" in config["url"]
+    assert "token=<<tenant_tenant-1__custom-crm_api_key>>" in config["url"]
+    assert "old" not in config["url"]
+    assert "do-not-send-plain" not in str(calls[0][2]["json"])
+
+
+@pytest.mark.asyncio
+async def test_custom_provider_probe_fails_closed_without_http_status(monkeypatch):
+    calls = []
+
+    class ProbeClient(_Client):
+        async def post(self, url, **kwargs):
+            calls.append(("POST", url, kwargs))
+            return _Response(200, {
+                "status": "success",
+                "stepResults": [{
+                    "stepId": "verify_provider",
+                    "success": True,
+                    "data": {"ok": True},
+                }],
+            })
+
+    _configure(monkeypatch, calls, ProbeClient(calls))
+    result = await superglue_client.verify_custom_provider_via_superglue(
+        system_id="custom-crm",
+        tenant_id="tenant-1",
+        test_url="https://api.example.test/v1/me",
+        auth_type="bearer",
+        credentials={"api_key": "secret"},
+    )
+
+    assert result["success"] is False
+    assert "HTTP status" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_basic_auth_credential_is_derived_inside_superglue_system(monkeypatch):
+    import base64
+
+    calls = []
+    record = _system_record("tenant_tenant-1__custom-basic")
+    client = _Client(
+        calls,
+        get_responses=[_Response(404, {})],
+        post_response=_Response(201, {"success": True, "data": record}),
+    )
+    _configure(monkeypatch, calls, client)
+
+    result = await superglue_client.create_system(
+        system_id="custom-basic",
+        name="Custom Basic",
+        url="https://api.example.test",
+        tenant_id="tenant-1",
+        credentials={"username": "parwa-user", "password": "synthetic-password"},
+        metadata={"auth_type": "basic_auth", "custom_provider": True},
+    )
+
+    assert result["success"] is True
+    remote_credentials = calls[1][2]["json"]["credentials"]
+    expected = "Basic " + base64.b64encode(b"parwa-user:synthetic-password").decode("ascii")
+    assert remote_credentials["basic_auth"] == expected
+    assert result["data"]["credentials"] == {}
+    assert expected not in str(result)
+
+
+def test_custom_provider_verification_route_uses_superglue_not_direct_http():
+    from pathlib import Path
+
+    backend_root = Path(__file__).resolve().parents[2]
+    source = (backend_root / "app/api/superglue_systems.py").read_text(encoding="utf-8")
+    assert "verify_custom_provider_via_superglue" in source
+    assert "verify_custom_provider_credentials" not in source
+
+
+@pytest.mark.asyncio
 async def test_customer_credentials_create_tenant_namespaced_oss_system(monkeypatch):
     calls = []
     record = _system_record()
