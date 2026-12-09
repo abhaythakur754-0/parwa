@@ -1505,12 +1505,9 @@ async def verify_custom_provider_via_superglue(
                     status_code = None
 
                 step_success = step.get("success") if step else None
-                run_data = payload.get("data")
-                has_result_data = isinstance(run_data, dict) or isinstance(step.get("data"), (dict, str, list))
                 success = (
                     run_status in {"success", "completed"}
-                    and step_success is not False
-                    and has_result_data
+                    and step_success is True
                     and (status_code is None or status_code == 200)
                 )
                 result.update({
