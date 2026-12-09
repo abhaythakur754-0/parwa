@@ -1517,7 +1517,8 @@ async def verify_custom_provider_via_superglue(
                 success = (
                     run_status in {"success", "completed"}
                     and step_success is True
-                    and (status_code is None or status_code == 200)
+                    and status_code is not None
+                    and 200 <= status_code < 300
                 )
                 result.update({
                     "success": success,
