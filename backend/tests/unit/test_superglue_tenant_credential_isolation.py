@@ -175,17 +175,17 @@ async def test_custom_provider_query_auth_uses_tenant_credential_reference(monke
 
 
 @pytest.mark.asyncio
-async def test_custom_provider_probe_fails_closed_without_result_data(monkeypatch):
+async def test_custom_provider_probe_fails_when_superglue_run_fails(monkeypatch):
     calls = []
 
     class ProbeClient(_Client):
         async def post(self, url, **kwargs):
             calls.append(("POST", url, kwargs))
             return _Response(200, {
-                "status": "success",
+                "status": "failed",
                 "stepResults": [{
                     "stepId": "verify_provider",
-                    "success": True,
+                    "success": False,
                     }],
             })
 
@@ -230,6 +230,35 @@ async def test_basic_auth_credential_is_derived_inside_superglue_system(monkeypa
     assert remote_credentials["basic_auth"] == expected
     assert result["data"]["credentials"] == {}
     assert expected not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_custom_provider_success_without_response_body_still_verifies(monkeypatch):
+    calls = []
+
+    class ProbeClient(_Client):
+        async def post(self, url, **kwargs):
+            calls.append(("POST", url, kwargs))
+            if url.endswith("/v1/tools"):
+                return _Response(201, {"success": True})
+            return _Response(200, {
+                "status": "success",
+                "stepResults": [{
+                    "stepId": "verify_provider",
+                    "success": True,
+                }],
+            })
+
+    _configure(monkeypatch, calls, ProbeClient(calls))
+    result = await superglue_client.verify_custom_provider_via_superglue(
+        system_id="custom-empty",
+        tenant_id="tenant-1",
+        test_url="https://api.example.test/health",
+        auth_type="bearer",
+        credentials={"api_key": "secret"},
+    )
+
+    assert result["success"] is True
 
 
 def test_custom_provider_verification_route_uses_superglue_not_direct_http():
