@@ -443,9 +443,9 @@ export const knowledgeApi = {
    * Faster alternative to upload() for FAQs, policies, and quick notes.
    */
   createText: async (title: string, content: string, category?: string) => {
-    const response = await apiClient.post('/api/kb/create-text', {
+    const response = await apiClient.post('/api/kb/import-text', {
       title,
-      content,
+      text: content,
       category: category || 'general',
     });
     return response.data;
