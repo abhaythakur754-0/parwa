@@ -1239,11 +1239,20 @@ async def create_system(
         cfg_url, _ = _get_config()
         system_metadata = dict(metadata or {})
         system_metadata.update({"parwa_tenant_id": str(tenant_id), "parwa_system_id": system_id})
+        remote_credentials = dict(credentials or {})
+        if str(system_metadata.get("auth_type", "")).lower() == "basic_auth":
+            username = str(remote_credentials.get("username") or "")
+            password = str(remote_credentials.get("password") or "")
+            if username and password:
+                import base64
+                encoded = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+                remote_credentials["basic_auth"] = f"Basic {encoded}"
+
         body = {
             "id": remote_id,
             "name": name,
             "url": credential_url or url,
-            "credentials": credentials or {},
+            "credentials": remote_credentials,
             "specificInstructions": specific_instructions or "",
             "icon": icon or "",
             "metadata": system_metadata,
@@ -1334,6 +1343,154 @@ async def list_tenant_systems(tenant_id: str) -> List[Dict[str, Any]]:
     except Exception as exc:
         logger.warning("superglue_list_tenant_systems_error: %s", str(exc)[:160])
         return []
+
+
+async def verify_custom_provider_via_superglue(
+    system_id: str,
+    tenant_id: str,
+    test_url: str,
+    auth_type: str,
+    credentials: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Verify a customer-defined provider by executing its probe through Superglue.
+
+    Secrets are referenced from the tenant-namespaced Superglue System record.
+    PARWA never sends the provider request directly from this verification path.
+    """
+    if not is_configured():
+        return {"success": False, "error": "Superglue is not configured"}
+    if not tenant_id:
+        return {"success": False, "error": "Tenant context is required"}
+
+    try:
+        from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
+        import re
+
+        remote_id = namespaced_system_id(system_id, tenant_id)
+        credential_values = credentials if isinstance(credentials, dict) else {}
+        normalized_auth = str(auth_type or "").strip().lower()
+        secret_key = next(
+            (
+                key for key in ("access_token", "api_key", "token", "api_token")
+                if isinstance(credential_values.get(key), str) and credential_values.get(key)
+            ),
+            None,
+        )
+        headers: Dict[str, str] = {"Accept": "application/json"}
+        target_url = str(test_url or "").strip()
+
+        if normalized_auth in {"bearer", "api_key"}:
+            if not secret_key:
+                return {"success": False, "error": "A provider API key or token is required"}
+            headers["Authorization"] = f"Bearer <<{remote_id}_{secret_key}>>"
+        elif normalized_auth == "api_key_header":
+            if not secret_key:
+                return {"success": False, "error": "A provider API key is required"}
+            header_name = str(credential_values.get("header_name") or "X-API-Key").strip()
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", header_name):
+                return {"success": False, "error": "The custom authentication header name is invalid"}
+            headers[header_name] = f"<<{remote_id}_{secret_key}>>"
+        elif normalized_auth == "api_key_query":
+            if not secret_key:
+                return {"success": False, "error": "A provider API key is required"}
+            parameter = str(credential_values.get("param_name") or "api_key").strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", parameter):
+                return {"success": False, "error": "The API key query parameter is invalid"}
+            parsed = urlsplit(target_url)
+            remaining = [
+                (key, value)
+                for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                if key != parameter
+            ]
+            query = urlencode(remaining)
+            reference = f"<<{remote_id}_{secret_key}>>"
+            query = f"{query}&" if query else ""
+            query += f"{quote(parameter, safe='')}={reference}"
+            target_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
+        elif normalized_auth == "basic_auth":
+            if not credential_values.get("username") or not credential_values.get("password"):
+                return {"success": False, "error": "Basic authentication requires a username and password"}
+            headers["Authorization"] = f"<<{remote_id}_basic_auth>>"
+        else:
+            return {"success": False, "error": "This custom authentication method is not supported by the Superglue verifier"}
+
+        parsed_target = urlsplit(target_url)
+        if (
+            parsed_target.scheme.lower() != "https"
+            or not parsed_target.hostname
+            or parsed_target.username
+            or parsed_target.password
+            or parsed_target.fragment
+        ):
+            return {"success": False, "error": "The provider test URL must be a public HTTPS URL"}
+
+        base_url, _ = _get_config()
+        tool_id = f"tenant_{tenant_id}__parwa-connectivity-check-{uuid.uuid4().hex}"
+        tool = {
+            "id": tool_id,
+            "name": "PARWA provider credential check",
+            "instruction": "Perform one read-only GET request to verify provider authentication. Do not change remote data.",
+            "inputSchema": {"type": "object", "properties": {}, "required": []},
+            "steps": [{
+                "id": "verify_provider",
+                "instruction": "Call the provider's configured read-only authentication endpoint.",
+                "config": {
+                    "type": "request",
+                    "systemId": remote_id,
+                    "method": "GET",
+                    "url": target_url,
+                    "headers": headers,
+                    "captureHttpResponse": True,
+                },
+            }],
+        }
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            response = await client.post(
+                f"{base_url}/v1/tools/run",
+                headers=_system_headers(),
+                json={
+                    "tool": tool,
+                    "payload": {},
+                    "options": {"timeout": 30, "includeStepResultData": True},
+                },
+            )
+        if response.status_code != 200:
+            return {"success": False, "status_code": None,
+                    "error": f"Superglue provider verification returned HTTP {response.status_code}"}
+
+        payload = response.json()
+        run_status = str(payload.get("status") or "").lower()
+        step_results = payload.get("stepResults")
+        if not isinstance(step_results, list):
+            step_results = []
+        step = next(
+            (item for item in step_results
+             if isinstance(item, dict) and item.get("stepId") == "verify_provider"),
+            {},
+        )
+        http_metadata = step.get("http") if isinstance(step.get("http"), dict) else {}
+        status_code = http_metadata.get("statusCode")
+        try:
+            status_code = int(status_code) if status_code is not None else None
+        except (TypeError, ValueError):
+            status_code = None
+
+        if status_code is None:
+            return {"success": False, "status_code": None,
+                    "error": "Superglue did not return the provider HTTP status; refusing to mark this connection verified"}
+        success = (run_status in {"success", "completed"}
+                   and step.get("success") is True and status_code == 200)
+        return {
+            "success": success,
+            "status_code": status_code,
+            "message": ("Provider authentication verified through Superglue"
+                        if success else f"Provider authentication check returned HTTP {status_code}"),
+        }
+    except ValueError as exc:
+        return {"success": False, "error": str(exc)[:180]}
+    except Exception as exc:
+        logger.warning("superglue_provider_verification_failed error_type=%s", type(exc).__name__)
+        return {"success": False, "error": "Superglue could not complete the provider verification request"}
 
 
 # ── Superglue Catalog Discovery (for Custom integrations/databases) ─────
