@@ -100,9 +100,9 @@ describe('IntegrationStep Superglue connection recovery', () => {
 
     const apiKey = await within(card).findByPlaceholderText('Enter replacement key');
     const reconnectButton = within(card).getByRole('button', { name: 'Reconnect & Verify' });
-    expect(reconnectButton).toBeEnabled();
-
+    expect(reconnectButton).toBeDisabled();
     fireEvent.change(apiKey, { target: { value: 'rotated-sendgrid-key' } });
+    expect(reconnectButton).toBeEnabled();
     fireEvent.click(reconnectButton);
 
     await waitFor(() => {
@@ -129,7 +129,10 @@ describe('IntegrationStep Superglue connection recovery', () => {
     const card = await screen.findByTestId('integration-card-sendgrid');
     fireEvent.click(within(card).getByRole('button', { name: /SendGrid/ }));
 
-    const updateButton = await within(card).findByRole('button', { name: 'Update & Verify' });
+    const apiKey = await within(card).findByPlaceholderText('Enter replacement key');
+    const updateButton = within(card).getByRole('button', { name: 'Update & Verify' });
+    expect(updateButton).toBeDisabled();
+    fireEvent.change(apiKey, { target: { value: 'rotated-sendgrid-key' } });
     expect(updateButton).toBeEnabled();
   });
 });
