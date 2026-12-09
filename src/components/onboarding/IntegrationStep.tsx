@@ -365,7 +365,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
         payload.db_type = system.db_type || 'postgresql';
         payload.db_host = values.db_host?.trim() || '';
         const defaultPort = system.db_type === 'mongodb' ? 27017 : system.db_type === 'sqlserver' ? 1433 : 5432;
-        payload.db_port = Number(values.db_port) || defaultPort;
+        payload.db_port = values.db_port?.trim() ? Number(values.db_port) : defaultPort;
         payload.db_name = values.db_name?.trim() || '';
         payload.db_username = values.db_username?.trim() || '';
         payload.db_password = values.db_password || '';

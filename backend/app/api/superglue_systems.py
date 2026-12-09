@@ -204,6 +204,12 @@ def _database_system_url(
     if not safe_host or any(char in safe_host for char in ("/", "\\", "?", "#", "@")):
         raise ValueError("Database host must be a hostname or IP address, not a URL")
     safe_database = quote(str(database or ""), safe="")
+    try:
+        port_number = int(port)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Database port must be between 1 and 65535") from exc
+    if not 1 <= port_number <= 65535:
+        raise ValueError("Database port must be between 1 and 65535")
     username = f"<<{system_id}_username>>"
     password = f"<<{system_id}_password>>"
     if normalized in {"postgres", "postgresql"}:
@@ -214,7 +220,7 @@ def _database_system_url(
         scheme, suffix = "mongodb", "?authSource=admin"
     else:
         raise ValueError(f"Unsupported Superglue database protocol: {normalized or 'unknown'}")
-    return f"{scheme}://{username}:{password}@{safe_host}:{int(port)}/{safe_database}{suffix}"
+    return f"{scheme}://{username}:{password}@{safe_host}:{port_number}/{safe_database}{suffix}"
 
 
 # ── Pydantic models ───────────────────────────────────────────────────
@@ -417,7 +423,7 @@ async def create_system(
                 detail="Database connections require host, database name and username.",
             )
         default_ports = {"postgresql": 5432, "mongodb": 27017, "sqlserver": 1433}
-        db_port = req.db_port or default_ports[db_type]
+        db_port = default_ports[db_type] if req.db_port is None else req.db_port
         if not 1 <= db_port <= 65535:
             raise HTTPException(status_code=400, detail="Database port must be between 1 and 65535.")
         db_credentials = dict(req.credentials or {})
