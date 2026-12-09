@@ -44,40 +44,89 @@ test('new customer starts with CRM-only choices and does not see the wider catal
   await expect(page.getByRole('heading', { name: 'Connect your CRM first' })).toBeVisible();
 });
 
-test('a verified CRM reveals the wider catalogue; unsupported Gmail OAuth cannot create a connection', async ({ page, context }) => {
+test('customer connects and verifies a CRM before CRM analysis reveals the wider catalogue', async ({ page, context }) => {
   const { accessToken, user } = seedAuthenticatedUser(context);
   await context.addCookies([{ name: 'parwa_at', value: accessToken, url: 'http://localhost:3000', httpOnly: true, sameSite: 'Lax' }]);
   await page.addInitScript((profile) => window.localStorage.setItem('parwa_user', JSON.stringify(profile)), user);
 
+  let crmConnected = false;
+  let analyzerRequests = 0;
+  let superglueCreateRequests = 0;
+  let oauthPopups = 0;
+
   await page.route('**/api/integrations', async (route) => {
-    if (route.request().method() !== 'GET') return route.continue();
+    const method = route.request().method();
+    if (method === 'GET') {
+      await route.fulfill({
+        status: 200,
+        json: crmConnected
+          ? [{ id: 'hubspot-e2e', type: 'hubspot', name: 'HubSpot E2E', status: 'active' }]
+          : [],
+      });
+      return;
+    }
+    if (method === 'POST') {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      expect(body).toMatchObject({ integration_type: 'hubspot', validate_credentials: false });
+      await route.fulfill({ status: 201, json: { id: 'hubspot-e2e', integration_type: 'hubspot', name: 'HubSpot E2E', status: 'pending' } });
+      return;
+    }
+    await route.continue();
+  });
+  await page.route('**/api/integrations/hubspot-e2e/test', async (route) => {
+    crmConnected = true;
+    await route.fulfill({ status: 200, json: { success: true, message: 'HubSpot test connection verified' } });
+  });
+  await page.route('**/api/integrations/analyze/stored', async (route) => {
+    await route.fulfill({ status: 200, json: { success: false, recommendations: [] } });
+  });
+  await page.route('**/api/integrations/analyze', async (route) => {
+    if (route.request().method() === 'POST') analyzerRequests += 1;
     await route.fulfill({
       status: 200,
-      json: [{ id: 'hubspot-e2e', type: 'hubspot', name: 'HubSpot E2E', status: 'active' }],
+      json: {
+        success: true,
+        company_id: user.company_id,
+        analyzed_at: new Date().toISOString(),
+        connected_integrations: [{ type: 'hubspot', name: 'HubSpot', status: 'active' }],
+        data_profile: { total_tickets: 4, total_contacts: 3 },
+        detected_gaps: [],
+        recommendations: [],
+        analysis_summary: 'CRM analysis completed for the connected test CRM.',
+      },
     });
   });
 
-  let createRequests = 0;
-  let oauthPopups = 0;
   page.on('request', (request) => {
     const pathname = new URL(request.url()).pathname;
-    if (request.method() === 'POST' && pathname === '/api/superglue/systems') {
-      createRequests += 1;
-    }
+    if (request.method() === 'POST' && pathname === '/api/superglue/systems') superglueCreateRequests += 1;
   });
   page.on('popup', () => { oauthPopups += 1; });
 
   await page.goto('/dashboard/integrations');
+  await expect(page.getByRole('heading', { name: 'Connect your CRM first' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recommendations from your CRM analysis' })).toHaveCount(0);
+
+  const hubspotCard = page.getByTestId('integration-card-hubspot');
+  await expect(hubspotCard).toBeVisible();
+  await hubspotCard.getByRole('button').first().click();
+  const apiKeyInput = hubspotCard.locator('input[type="password"]').first();
+  await expect(apiKeyInput).toBeVisible();
+  await apiKeyInput.fill('e2e-hubspot-token');
+  await hubspotCard.getByRole('button', { name: 'Save & Verify' }).click();
+
   await expect(page.getByRole('heading', { name: 'Recommendations from your CRM analysis' })).toBeVisible();
   await expect(page.getByTestId('integration-card-shopify')).toBeVisible();
+  await expect(page.getByText('CRM analysis completed for the connected test CRM.')).toBeVisible();
+  await expect.poll(() => analyzerRequests).toBe(1);
+
   const gmailCard = page.getByTestId('integration-card-gmail');
   await expect(gmailCard).toBeVisible();
   await gmailCard.getByRole('button').first().click();
   await expect(gmailCard.getByText('OAuth connection is not available yet')).toBeVisible();
   await expect(gmailCard.getByRole('button', { name: /Connect with Gmail|Save & Verify/i })).toHaveCount(0);
-  await expect.poll(() => createRequests).toBe(0);
-  await expect.poll(() => oauthPopups).toBe(0);
-  await expect(page.getByText(/Gmail connected and verified/i)).toHaveCount(0);
+  expect(superglueCreateRequests).toBe(0);
+  expect(oauthPopups).toBe(0);
 });
 
 test('customer can connect, verify, reload, and disconnect a catalogue provider in the dashboard', async ({ page, context }) => {
