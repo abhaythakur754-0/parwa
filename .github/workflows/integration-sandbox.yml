@@ -17,6 +17,9 @@ on:
       - "scripts/tool_factory.py"
       - "scripts/self_extension_loop.py"
       - "scripts/production_e2e_test.py"
+      - "src/app/dashboard/integrations/page.tsx"
+      - "src/components/onboarding/IntegrationStep.tsx"
+      - "tests/e2e/integrations-dashboard.spec.ts"
   workflow_dispatch:
 
 permissions:
