@@ -418,10 +418,9 @@ export const knowledgeApi = {
   /**
    * Upload document.
    */
-  upload: async (file: File, onProgress?: (progress: number) => void, category = 'general') => {
+  upload: async (file: File, onProgress?: (progress: number) => void) => {
     const formData = new FormData();
     formData.append('file', file);
-    formData.append('category', category);
 
     const response = await apiClient.post('/api/kb/upload', formData, {
       headers: {
@@ -443,9 +442,9 @@ export const knowledgeApi = {
    * Faster alternative to upload() for FAQs, policies, and quick notes.
    */
   createText: async (title: string, content: string, category?: string) => {
-    const response = await apiClient.post('/api/kb/import-text', {
+    const response = await apiClient.post('/api/kb/create-text', {
       title,
-      text: content,
+      content,
       category: category || 'general',
     });
     return response.data;
