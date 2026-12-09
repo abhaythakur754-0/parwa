@@ -1661,7 +1661,27 @@ async def delete_tenant_credentials(system_id: str, tenant_id: str) -> Dict[str,
             )
         if response.status_code in (200, 204, 404):
             return {"success": True}
-        return {"success": False, "error": f"Could not delete tenant system (HTTP {response.status_code})"}
+        # Keep the upstream reason useful for diagnosis without exposing credentials.
+        safe_detail = ""
+        try:
+            payload = response.json()
+            if isinstance(payload, dict):
+                detail = payload.get("detail") or payload.get("message") or payload.get("error")
+                if isinstance(detail, dict):
+                    detail = detail.get("message") or detail.get("error") or detail.get("code")
+                if isinstance(detail, str):
+                    import re
+                    safe_detail = re.sub(
+                        r"(?i)(authorization|api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*[^,\s}]+",
+                        r"\1=[REDACTED]",
+                        detail,
+                    )
+                    safe_detail = re.sub(r"(?i)Bearer\s+[^,\s}]+", "Bearer [REDACTED]", safe_detail)
+                    safe_detail = safe_detail[:180]
+        except Exception:
+            safe_detail = ""
+        suffix = f": {safe_detail}" if safe_detail else ""
+        return {"success": False, "error": f"Could not delete tenant system (HTTP {response.status_code}){suffix}"}
     except Exception as exc:
         logger.warning("superglue_system_delete_error: %s", str(exc)[:160])
         return {"success": False, "error": "Could not delete tenant system"}
