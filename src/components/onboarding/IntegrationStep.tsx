@@ -316,6 +316,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
   };
 
   const handleSuperglueCatalogConnect = async (system: SuperglueCatalogSystem) => {
+    const existingConnection = Boolean(getExistingStatus(system.id));
     if (
       system.connection_supported === false
       || system.auth_type === 'oauth'
@@ -384,7 +385,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
       const testData = await testRes.json().catch(() => ({}));
       if (!testRes.ok || testData.works !== true) throw new Error(testData.message || 'The provider connection could not be verified');
       setVerifyResults((previous) => ({ ...previous, [system.id]: { verified: true, message: testData.message || 'Verified' } }));
-      toast.success(`${system.name} connected and verified`);
+      toast.success(existingConnection ? `${system.name} updated and verified` : `${system.name} connected and verified`);
       await refreshIntegrations();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Provider connection failed');
@@ -879,9 +880,10 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                         </p>
                       )}
                       {verifyResult && <p className={verifyResult.verified ? 'text-xs text-emerald-400' : 'text-xs text-red-400'}>{verifyResult.message}</p>}
+                      {existing && <p className="text-[11px] text-zinc-500">Enter fresh credentials to update this saved connection and verify it again.</p>}
                       <div className="flex flex-wrap gap-2">
-                        <button type="button" onClick={() => handleSuperglueCatalogConnect(system)} disabled={system.connection_supported === false || system.auth_type === 'oauth' || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql') || Boolean(savingKey === system.id) || Boolean(existing) || Boolean(fields.some((field) => field.required && !values[field.key]?.trim()))} className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-500/20 text-violet-300 text-xs font-medium border border-violet-500/30 disabled:opacity-50">
-                          {savingKey === system.id ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Connecting...</> : (system.connection_supported === false || system.auth_type === 'oauth' || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql')) ? "Not available" : <><ShieldCheck className="w-3.5 h-3.5" /> Connect & Verify</>}
+                        <button type="button" onClick={() => handleSuperglueCatalogConnect(system)} disabled={system.connection_supported === false || system.auth_type === 'oauth' || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql') || Boolean(savingKey === system.id) || Boolean(fields.some((field) => field.required && !values[field.key]?.trim()))} className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-500/20 text-violet-300 text-xs font-medium border border-violet-500/30 disabled:opacity-50">
+                          {savingKey === system.id ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving...</> : (system.connection_supported === false || system.auth_type === 'oauth' || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql')) ? "Not available" : <><ShieldCheck className="w-3.5 h-3.5" /> {existing ? (['active', 'verified', 'connected'].includes(existing.status) ? 'Update & Verify' : 'Reconnect & Verify') : 'Connect & Verify'}</>}
                         </button>
                         {existing && <button type="button" onClick={() => handleDisconnectIntegration(existing)} disabled={disconnectingId === existing.id} className="px-4 py-2 rounded-lg border border-red-500/20 text-red-300 text-xs disabled:opacity-50">{disconnectingId === existing.id ? 'Disconnecting...' : 'Disconnect'}</button>}
                       </div>
