@@ -182,6 +182,14 @@ def main() -> None:
         test_response = client.post(f"/api/superglue/systems/{good_id}/test")
         require(test_response.status_code == 200, f"Provider verification endpoint failed: HTTP {test_response.status_code}")
         test_result = test_response.json()
+        print(
+            "Live provider test result: "
+            + str({
+                "works": test_result.get("works"),
+                "status_code": test_result.get("status_code"),
+                "message": test_result.get("message"),
+            })
+        )
         require(test_result.get("works") is True, "Live provider credential test did not succeed: " + str(test_result.get("message", "")))
         require(good_secret not in test_response.text, "Provider test response leaked a provider secret")
 
