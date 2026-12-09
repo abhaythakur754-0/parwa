@@ -221,6 +221,75 @@ def _ensure_small_kb_coverage(result: List[Dict[str, Any]], tenant_id: str) -> L
     return result
 
 
+
+def _annotate_tenant_kb_results(
+    results: List[Dict[str, Any]], tenant_id: str,
+) -> List[Dict[str, Any]]:
+    """Attach tenant-owned document labels to retrieved KB chunks.
+
+    Policy and SOP labels are deliberately included in the retrieved content
+    so the reasoning node can distinguish company rules from general facts.
+    All metadata lookups remain tenant-scoped.
+    """
+    if not results or not tenant_id:
+        return results
+
+    document_ids = {
+        str(item.get("source", "")).split("tenant_kb:", 1)[1]
+        for item in results
+        if str(item.get("source", "")).startswith("tenant_kb:")
+    }
+    if not document_ids:
+        return results
+
+    try:
+        from database.base import SessionLocal
+        from database.models.onboarding import KnowledgeDocument
+
+        db = SessionLocal()
+        try:
+            documents = db.query(KnowledgeDocument).filter(
+                KnowledgeDocument.company_id == tenant_id,
+                KnowledgeDocument.id.in_(document_ids),
+                KnowledgeDocument.status == "completed",
+            ).all()
+            metadata_by_id = {
+                str(document.id): {
+                    "category": str(document.category or "general").strip().lower(),
+                    "filename": document.filename or "Company document",
+                }
+                for document in documents
+            }
+        finally:
+            db.close()
+    except Exception as exc:
+        logger.warning(
+            "Node 3: Tenant KB metadata lookup failed: %s",
+            str(exc)[:150],
+        )
+        return results
+
+    enriched = []
+    for item in results:
+        result = dict(item)
+        source = str(result.get("source", ""))
+        document_id = source.split("tenant_kb:", 1)[1] if source.startswith("tenant_kb:") else ""
+        metadata = metadata_by_id.get(document_id)
+        if metadata:
+            category = metadata["category"]
+            filename = metadata["filename"]
+            result["document_category"] = category
+            result["document_name"] = filename
+            if category in {"policy", "sop"}:
+                prefix = f"[COMPANY {category.upper()}: {filename}]"
+                content = str(result.get("content", "") or "")
+                if not content.startswith(prefix):
+                    result["content"] = f"{prefix}\\n{content}"
+        enriched.append(result)
+
+    return enriched
+
+
 def _retrieve_knowledge(ticket_type: str, query: str = "", tenant_id: str = "") -> List[Dict[str, Any]]:
     """Retrieve knowledge documents for THIS tenant only.
 
@@ -365,7 +434,7 @@ def _retrieve_knowledge(ticket_type: str, query: str = "", tenant_id: str = "") 
                                 len(vector_rows), len(bm25_rows),
                                 result[0]["score"] if result else 0.0,
                             )
-                            return _ensure_small_kb_coverage(result, tenant_id)
+                            return _annotate_tenant_kb_results(_ensure_small_kb_coverage(result, tenant_id), tenant_id)
 
                         # ── If hybrid search found 0 chunks but vector_rows exist ──
                         # Return top vector results directly (skip RRF fusion)
@@ -382,7 +451,7 @@ def _retrieve_knowledge(ticket_type: str, query: str = "", tenant_id: str = "") 
                                 "Node 3: Vector-only fallback returned %d chunks (similarity top=%.4f)",
                                 len(result), result[0]["score"] if result else 0.0,
                             )
-                            return _ensure_small_kb_coverage(result, tenant_id)
+                            return _annotate_tenant_kb_results(_ensure_small_kb_coverage(result, tenant_id), tenant_id)
 
                         logger.info("Node 3: Hybrid search returned 0 chunks — falling back to fetch-all")
                     else:
@@ -485,7 +554,7 @@ def _retrieve_knowledge(ticket_type: str, query: str = "", tenant_id: str = "") 
                     "Node 3: OSS tier returned %d chunks for company_id=%s (bm25=%d)",
                     len(result), tenant_id, len(bm25_rows),
                 )
-                return _ensure_small_kb_coverage(result, tenant_id)
+                return _annotate_tenant_kb_results(_ensure_small_kb_coverage(result, tenant_id), tenant_id)
         except Exception as oss_exc:
             logger.warning("Node 3: OSS tier failed: %s — falling to next tier", str(oss_exc)[:200])
 
@@ -540,7 +609,7 @@ def _retrieve_knowledge(ticket_type: str, query: str = "", tenant_id: str = "") 
                             "Node 3: Retrieved %d tenant KB chunks (ranked+cap, query=%s) for company_id=%s",
                             len(result), bool(query), tenant_id,
                         )
-                        return result
+                        return _annotate_tenant_kb_results(result, tenant_id)
                     else:
                         logger.info("Node 3: Tenant has docs but no chunks — falling back to default KB")
                 else:
