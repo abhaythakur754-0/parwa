@@ -210,31 +210,34 @@ def _mask_credentials(credentials: Dict[str, Any]) -> Dict[str, Any]:
     return masked
 
 
-def _encrypt_credentials(credentials: Dict[str, Any]) -> str:
-    """Encrypt credentials for DB storage.
+def _encrypt_credentials(credentials: Dict[str, Any], *, encryptor=None) -> str:
+    """Encrypt credentials with Fernet; encryption failures must never store plaintext.
 
-    Currently stores as JSON (credentials_encrypted column is TEXT).
-    Production should use Fernet encryption via shared.utils.token_encryption.
+    The optional callable is an internal test seam. Production callers use the
+    shared Fernet implementation and persist nothing if encryption is unavailable.
     """
-    try:
+    if encryptor is None:
         from shared.utils.token_encryption import encrypt_token
 
-        return encrypt_token(json.dumps(credentials))
-    except (ImportError, Exception):
-        # Fallback: base64 encode (not secure, but functional)
-        import base64
+        encryptor = encrypt_token
 
-        return base64.b64encode(json.dumps(credentials).encode()).decode()
+    encrypted = encryptor(json.dumps(credentials))
+    if not encrypted:
+        raise RuntimeError("Integration credential encryption returned an empty value")
+    return encrypted
 
 
-def _decrypt_credentials(encrypted: Optional[str]) -> Dict[str, Any]:
+def _decrypt_credentials(encrypted: Optional[str], *, decryptor=None) -> Dict[str, Any]:
     """Decrypt Fernet-protected credentials; never accept reversible Base64."""
     if not encrypted:
         return {}
 
-    from shared.utils.token_encryption import decrypt_token
+    if decryptor is None:
+        from shared.utils.token_encryption import decrypt_token
 
-    decrypted = decrypt_token(encrypted)
+        decryptor = decrypt_token
+
+    decrypted = decryptor(encrypted)
     if not decrypted:
         return {}
     try:
