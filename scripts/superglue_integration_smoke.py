@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Live Superglue integration contract probe using only synthetic test data."""
 from __future__ import annotations
+import base64
 import json
 import os
 import uuid
@@ -59,6 +60,62 @@ def request_json(base, token, session, method, path, body=None, allowed=(200,), 
         raise RuntimeError(f"{method} {path}: response was not JSON") from exc
 
 
+def _run_inline_probe(base, token, session, system_id, url, headers):
+    """Run one disposable, read-only request tool through Superglue."""
+    tool = {
+        "id": f"{system_id}-inline-{uuid.uuid4().hex[:8]}",
+        "name": "PARWA inline credential probe",
+        "instruction": "Perform one read-only GET request and return its response.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+        "steps": [{
+            "id": "credential_probe",
+            "instruction": "Send the configured request without modifying remote data.",
+            "config": {
+                "type": "request",
+                "systemId": system_id,
+                "method": "GET",
+                "url": url,
+                "headers": headers,
+                "captureHttpResponse": True,
+            },
+        }],
+    }
+    _, run = request_json(
+        base,
+        token,
+        session,
+        "POST",
+        "/v1/tools/run",
+        {
+            "tool": tool,
+            "payload": {},
+            "options": {"timeout": 30, "includeStepResultData": True},
+        },
+        (200,),
+        include_error_detail=True,
+    )
+    if str(run.get("status", "")).lower() not in {"success", "completed"}:
+        raise RuntimeError("Inline Superglue credential probe did not succeed")
+    step_results = run.get("stepResults")
+    if not isinstance(step_results, list):
+        raise RuntimeError("Inline Superglue credential probe returned no step results")
+    step = next(
+        (item for item in step_results if isinstance(item, dict) and item.get("stepId") == "credential_probe"),
+        None,
+    )
+    if not step or step.get("success") is not True:
+        raise RuntimeError("Inline Superglue credential probe step failed")
+    http_metadata = step.get("http") if isinstance(step.get("http"), dict) else {}
+    if http_metadata.get("statusCode") != 200:
+        raise RuntimeError("Inline Superglue credential probe did not return HTTP 200")
+    data = step.get("data")
+    if not isinstance(data, dict):
+        data = run.get("data")
+    if not isinstance(data, dict):
+        raise RuntimeError("Inline Superglue credential probe returned no response data")
+    return data
+
+
 def _delete_or_archive_tool(base, token, session, tool_path, tool_id):
     try:
         request_json(base, token, session, "DELETE", tool_path, allowed=(200, 204, 404), include_error_detail=True)
@@ -97,18 +154,34 @@ def main():
     system_path = "/v1/systems/" + quote(system_id, safe="")
     tool_path = "/v1/tools/" + quote(tool_id, safe="")
     probe_secret = "parwa-synthetic-probe-" + uuid.uuid4().hex
+    header_secret = "parwa-header-probe-" + uuid.uuid4().hex
+    query_secret = "parwa-query-probe-" + uuid.uuid4().hex
+    basic_username = "parwa-readiness"
+    basic_password = "parwa-basic-probe-" + uuid.uuid4().hex[:12]
+    basic_auth = "Basic " + base64.b64encode(
+        f"{basic_username}:{basic_password}".encode()
+    ).decode("ascii")
     result = {
         "builder_agent_used": False, "customer_data_used": False,
         "system_create": "not_run", "system_read": "not_run", "system_list": "not_run",
         "tool_create": "not_run", "tool_list": "not_run", "tool_run": "not_run",
-        "credential_reference_resolution": "not_run", "tool_cleanup": "not_run",
+        "credential_reference_resolution": "not_run",
+        "custom_header_credential_resolution": "not_run",
+        "query_parameter_credential_resolution": "not_run",
+        "basic_auth_credential_resolution": "not_run",
+        "tool_cleanup": "not_run",
         "tool_cleanup_method": "not_run", "system_cleanup": "not_run",
     }
     failure = None
     try:
         system = {
             "id": system_id, "name": "PARWA disposable readiness probe",
-            "url": "https://httpbin.org", "credentials": {"api_key": probe_secret},
+            "url": "https://httpbin.org", "credentials": {
+                "api_key": probe_secret,
+                "header_secret": header_secret,
+                "query_secret": query_secret,
+                "basic_auth": basic_auth,
+            },
             "specificInstructions": "Disposable readiness probe; read-only GET only.",
             "icon": "", "metadata": {"parwa_tenant_id": tenant, "parwa_readiness_probe": True},
             "environment": "prod", "multiTenancyMode": "disabled", "templateName": "",
@@ -159,6 +232,48 @@ def main():
         )
         if result["credential_reference_resolution"] != "passed":
             raise RuntimeError("Superglue did not resolve the synthetic system credential at runtime")
+
+        header_data = _run_inline_probe(
+            base, token, session, system_id, "https://httpbin.org/headers",
+            {"X-Parwa-Probe": f"<<{system_id}_header_secret>>"},
+        )
+        echoed_headers = header_data.get("headers") or {}
+        result["custom_header_credential_resolution"] = (
+            "passed"
+            if any(
+                str(key).lower() == "x-parwa-probe" and value == header_secret
+                for key, value in echoed_headers.items()
+            )
+            else "failed"
+        )
+        if result["custom_header_credential_resolution"] != "passed":
+            raise RuntimeError("Superglue did not resolve a custom-header credential reference")
+
+        query_data = _run_inline_probe(
+            base, token, session, system_id,
+            f"https://httpbin.org/get?parwa_probe=<<{system_id}_query_secret>>",
+            {},
+        )
+        result["query_parameter_credential_resolution"] = (
+            "passed"
+            if (query_data.get("args") or {}).get("parwa_probe") == query_secret
+            else "failed"
+        )
+        if result["query_parameter_credential_resolution"] != "passed":
+            raise RuntimeError("Superglue did not resolve a query-parameter credential reference")
+
+        basic_data = _run_inline_probe(
+            base, token, session, system_id,
+            f"https://httpbin.org/basic-auth/{basic_username}/{basic_password}",
+            {"Authorization": f"<<{system_id}_basic_auth>>"},
+        )
+        result["basic_auth_credential_resolution"] = (
+            "passed"
+            if basic_data.get("authenticated") is True and basic_data.get("user") == basic_username
+            else "failed"
+        )
+        if result["basic_auth_credential_resolution"] != "passed":
+            raise RuntimeError("Superglue did not resolve the synthetic Basic-auth credential reference")
     except Exception as exc:
         failure = str(exc)
     finally:
