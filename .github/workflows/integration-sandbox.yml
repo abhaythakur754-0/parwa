@@ -13,6 +13,10 @@ on:
       - "backend/app/core/schema_metadata.py"
       - "backend/app/core/integration_catalog.py"
       - "backend/app/core/superglue_tool_generator.py"
+      - "backend/app/core/integration_disconnect_handler.py"
+      - "backend/app/core/integration_rate_limiter.py"
+      - "backend/app/core/parwa_core_bridge.py"
+      - "backend/app/tests/test_integration_disconnect_cleanup.py"
       - "scripts/superglue_*.py"
       - "scripts/tool_factory.py"
       - "scripts/self_extension_loop.py"
@@ -22,6 +26,10 @@ on:
       - "tests/e2e/integrations-dashboard.spec.ts"
       - "backend/scripts/parwa_superglue_api_e2e.py"
   workflow_dispatch:
+
+concurrency:
+  group: parwa-live-integration-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

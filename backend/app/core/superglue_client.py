@@ -1473,7 +1473,8 @@ async def verify_custom_provider_via_superglue(
                 run_response = await client.post(
                     f"{tool_path}/run",
                     headers=_system_headers(),
-                    json={"inputs": {}, "options": {"timeout": 30}},
+                    # Superglue interprets timeout in milliseconds; 30 caused an immediate 30ms timeout.
+                    json={"inputs": {}, "options": {"timeout": 30000}},
                 )
                 if run_response.status_code not in (200, 202):
                     result["error"] = f"Superglue provider check could not run (HTTP {run_response.status_code})"

@@ -668,6 +668,9 @@ class _CircuitBreakerBridge:
                 logger.warning(
                     "circuit_breaker_rust_get_state_failed name=%s", name,
                 )
+        fallback = self._python_breakers.get(name)
+        if fallback:
+            return str(fallback.get("state", "closed"))
         return "closed"  # Safe default
 
     def get_all_states(self) -> Dict[str, Dict[str, Any]]:
@@ -682,10 +685,10 @@ class _CircuitBreakerBridge:
                     return result
             except Exception:
                 logger.warning("circuit_breaker_rust_get_all_states_failed")
-        return {}
+        return {name: dict(state) for name, state in self._python_breakers.items()}
 
     def force_open(self, name: str) -> bool:
-        """Manually open a circuit."""
+        """Manually open a circuit using Rust or the Python fallback."""
         if self._rust is not None:
             try:
                 self._rust.force_open(name)
@@ -694,10 +697,19 @@ class _CircuitBreakerBridge:
                 logger.warning(
                     "circuit_breaker_rust_force_open_failed name=%s", name,
                 )
-        return False
+
+        if name not in self._python_breakers:
+            self.register(name)
+        breaker = self._python_breakers.get(name)
+        if breaker is None:
+            return False
+        breaker["state"] = "open"
+        breaker["opened_at"] = time.monotonic()
+        breaker["success_count"] = 0
+        return True
 
     def force_close(self, name: str) -> bool:
-        """Manually close a circuit."""
+        """Manually close a circuit using Rust or the Python fallback."""
         if self._rust is not None:
             try:
                 self._rust.force_close(name)
@@ -706,7 +718,17 @@ class _CircuitBreakerBridge:
                 logger.warning(
                     "circuit_breaker_rust_force_close_failed name=%s", name,
                 )
-        return False
+
+        if name not in self._python_breakers:
+            self.register(name)
+        breaker = self._python_breakers.get(name)
+        if breaker is None:
+            return False
+        breaker["state"] = "closed"
+        breaker["failure_count"] = 0
+        breaker["success_count"] = 0
+        breaker["opened_at"] = None
+        return True
 
     def get_metrics(self) -> Dict[str, Any]:
         """Get Prometheus-compatible metrics for all circuit breakers."""

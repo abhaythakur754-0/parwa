@@ -61,6 +61,15 @@ class IntegrationRateLimiter:
                 calls.popleft()
             calls.append(now)
 
+    def clear_integration(self, integration_name: str, company_id: str) -> None:
+        """Clear this tenant's local usage and shared rate-limit window."""
+        tenant, name = self._validate_key(integration_name, company_id)
+        try:
+            self._bridge.reset("integration", f"{tenant}:{name}")
+        finally:
+            with self._lock:
+                self._usage.pop((tenant, name), None)
+
     def get_all_status(self, company_id: str) -> dict[str, dict[str, int | bool]]:
         """Return recent usage for only the requested tenant."""
         tenant = str(company_id or "").strip()

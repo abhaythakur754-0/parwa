@@ -335,10 +335,12 @@ class IntegrationDisconnectHandler:
             except RuntimeError:
                 # No event loop running — run synchronously
                 asyncio.run(cache_svc.invalidate_on_disconnect(integration_name))
-        except ImportError:
-            logger.debug("integration_cache_service_not_available")
+        except ImportError as exc:
+            logger.error("integration_cache_service_not_available")
+            raise RuntimeError("Integration cache service is unavailable") from exc
         except Exception as exc:
             logger.warning("cache_invalidation_failed: %s", str(exc)[:200])
+            raise
 
     def _clear_rate_limits(
         self, company_id: str, integration_name: str,
@@ -348,33 +350,40 @@ class IntegrationDisconnectHandler:
             from app.core.integration_rate_limiter import get_integration_rate_limiter
             limiter = get_integration_rate_limiter()
             limiter.clear_integration(integration_name, company_id)
-        except ImportError:
-            logger.debug("integration_rate_limiter_not_available")
+        except ImportError as exc:
+            logger.error("integration_rate_limiter_not_available")
+            raise RuntimeError("Integration rate limiter is unavailable") from exc
         except Exception as exc:
             logger.warning("rate_limit_clear_failed: %s", str(exc)[:200])
+            raise
 
     def _open_circuit_breaker(self, integration_name: str) -> None:
         """Force-open the circuit breaker for an integration."""
         try:
             from app.core.parwa_core_bridge import get_parwa_circuit_breaker as get_circuit_breaker_manager
             cb_manager = get_circuit_breaker_manager()
-            # Ensure a circuit breaker exists, then force-open it
-            if integration_name not in cb_manager._breakers:
+            # Use the bridge's public API; do not depend on private manager state.
+            if integration_name not in cb_manager.get_all_states():
                 cb_manager.register(integration_name, None)
-            cb_manager.force_open(integration_name)
-        except ImportError:
-            logger.debug("circuit_breaker_manager_not_available")
+            if not cb_manager.force_open(integration_name):
+                raise RuntimeError("Circuit breaker did not enter the open state")
+        except ImportError as exc:
+            logger.error("circuit_breaker_manager_not_available")
+            raise RuntimeError("Circuit breaker manager is unavailable") from exc
         except Exception as exc:
             logger.warning("circuit_breaker_open_failed: %s", str(exc)[:200])
+            raise
 
     def _close_circuit_breaker(self, integration_name: str) -> None:
         """Force-close the circuit breaker for an integration."""
         try:
             from app.core.parwa_core_bridge import get_parwa_circuit_breaker as get_circuit_breaker_manager
             cb_manager = get_circuit_breaker_manager()
-            cb_manager.force_close(integration_name)
+            if not cb_manager.force_close(integration_name):
+                raise RuntimeError("Circuit breaker did not enter the closed state")
         except Exception as exc:
             logger.warning("circuit_breaker_close_failed: %s", str(exc)[:200])
+            raise
 
     def _notify_ai_pipeline(
         self, company_id: str, integration_name: str,
