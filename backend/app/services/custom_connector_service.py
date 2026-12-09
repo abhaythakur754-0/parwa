@@ -23,6 +23,7 @@ from sqlalchemy import and_
 from app.exceptions import ValidationError
 from app.logger import get_logger
 from database.models.integration import Integration, RESTConnector
+from shared.utils.token_encryption import decrypt_token, encrypt_token
 
 logger = get_logger("custom_connector_service")
 
@@ -34,6 +35,43 @@ MAX_ACTIONS_PER_CONNECTOR = 50
 
 # Valid HTTP methods for custom actions
 VALID_ACTION_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
+
+
+def load_connector_auth_config(connector: RESTConnector, db: Session) -> Dict[str, Any]:
+    """Load a connector's Fernet-protected auth config.
+
+    Legacy rows stored a JSON object directly in auth_config_encrypted.
+    They remain readable for migration, and are re-encrypted on first access.
+    Corrupt Fernet values and non-object payloads fail closed.
+    """
+    raw_value = connector.auth_config_encrypted
+    if not raw_value:
+        return {}
+
+    plaintext = decrypt_token(raw_value)
+    if plaintext is not None:
+        try:
+            config = json.loads(plaintext)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Stored connector credentials are invalid") from exc
+    else:
+        if raw_value.startswith("gAAAAA"):
+            raise ValueError("Stored connector credentials cannot be decrypted")
+        try:
+            config = json.loads(raw_value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Stored connector credentials cannot be decrypted") from exc
+        if not isinstance(config, dict):
+            raise ValueError("Stored connector credentials must be a JSON object")
+        encrypted = encrypt_token(json.dumps(config))
+        if not encrypted:
+            raise RuntimeError("Connector credential encryption returned an empty value")
+        connector.auth_config_encrypted = encrypted
+        db.flush()
+
+    if not isinstance(config, dict):
+        raise ValueError("Stored connector credentials must be a JSON object")
+    return config
 
 
 class CustomConnectorService:
@@ -129,13 +167,19 @@ class CustomConnectorService:
 
         status = "active" if test_result.get("success") else "error"
 
+        # Encrypt once and reuse the ciphertext for both records so neither
+        # table ever receives a plaintext copy of the connector credentials.
+        encrypted_auth_config = encrypt_token(json.dumps(auth_config))
+        if not encrypted_auth_config:
+            raise RuntimeError("Connector credential encryption returned an empty value")
+
         # Create Integration record (parent)
         integration = Integration(
             company_id=company_id,
             integration_type=f"custom_{source}",
             name=name,
             status=status,
-            credentials_encrypted=json.dumps(auth_config),
+            credentials_encrypted=encrypted_auth_config,
             settings=json.dumps({
                 "base_url": base_url,
                 "auth_type": auth_type,
@@ -156,7 +200,7 @@ class CustomConnectorService:
             integration_id=integration.id,
             base_url=base_url.rstrip("/"),
             auth_type=auth_type,
-            auth_config_encrypted=json.dumps(auth_config),
+            auth_config_encrypted=encrypted_auth_config,
             headers=json.dumps(self._build_default_headers(auth_type)),
             is_active=True,
             created_at=datetime.now(timezone.utc),
@@ -276,8 +320,11 @@ class CustomConnectorService:
                 )
             connector.auth_type = updates["auth_type"]
         if "auth_config" in updates:
-            connector.auth_config_encrypted = json.dumps(updates["auth_config"])
-            integration.credentials_encrypted = json.dumps(updates["auth_config"])
+            encrypted_auth_config = encrypt_token(json.dumps(updates["auth_config"]))
+            if not encrypted_auth_config:
+                raise RuntimeError("Connector credential encryption returned an empty value")
+            connector.auth_config_encrypted = encrypted_auth_config
+            integration.credentials_encrypted = encrypted_auth_config
         if "actions" in updates:
             if len(updates["actions"]) > MAX_ACTIONS_PER_CONNECTOR:
                 updates["actions"] = updates["actions"][:MAX_ACTIONS_PER_CONNECTOR]
@@ -354,7 +401,7 @@ class CustomConnectorService:
                 details={"connector_id": connector_id},
             )
 
-        auth_config = json.loads(connector.auth_config_encrypted) if connector.auth_config_encrypted else {}
+        auth_config = load_connector_auth_config(connector, self.db)
         settings = json.loads(integration.settings) if integration.settings else {}
         test_url = settings.get("test_endpoint") or f"{connector.base_url}/health"
 
@@ -462,7 +509,7 @@ class CustomConnectorService:
         actions: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """Convert Integration + RESTConnector to response dict."""
-        auth_config = json.loads(connector.auth_config_encrypted) if connector.auth_config_encrypted else {}
+        auth_config = load_connector_auth_config(connector, self.db)
         settings = json.loads(integration.settings) if integration.settings else {}
 
         return {

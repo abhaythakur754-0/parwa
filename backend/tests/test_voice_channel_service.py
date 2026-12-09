@@ -243,6 +243,13 @@ class TestTransferCall:
 # ── Config CRUD ──────────────────────────────────────────────
 
 
+class TestVoiceCredentialEncryption:
+    def test_encrypt_fails_closed_when_fernet_returns_empty(self, service, monkeypatch):
+        monkeypatch.setattr("app.services.voice_channel_service.encrypt_token", lambda _value: None)
+        with pytest.raises(RuntimeError, match="encryption returned an empty value"):
+            service._encrypt_credential("test-token")
+
+
 class TestVoiceConfigCRUD:
     def test_create_already_exists(self, service, db_session, mock_config):
         db_session.query.return_value.filter.return_value.first.return_value = mock_config

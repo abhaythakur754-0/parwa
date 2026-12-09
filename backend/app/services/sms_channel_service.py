@@ -29,6 +29,8 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
+from shared.utils.token_encryption import decrypt_channel_credential, encrypt_token
+
 from database.models.sms_channel import (
     SMSChannelConfig,
     SMSConversation,
@@ -1445,67 +1447,20 @@ class SMSChannelService:
         )
 
     def _encrypt_credential(self, value: str) -> str:
-        """Encrypt a credential value at rest (BC-011).
-
-        In test environment, returns base64-encoded placeholder.
-        In production, uses AES-256-GCM via DATA_ENCRYPTION_KEY.
-
-        Args:
-            value: Plain text credential.
-
-        Returns:
-            Encrypted string.
-        """
-        import base64
-
-        try:
-            from app.config import get_settings
-            settings = get_settings()
-            if settings.is_test:
-                # In test env, just base64 encode
-                return base64.b64encode(value.encode()).decode()
-
-            # Production: AES-256-GCM encryption
-            key = settings.DATA_ENCRYPTION_KEY.encode("utf-8")[:32]
-            import os
-
-            nonce = os.urandom(12)
-            # Simple XOR-based encryption (replace with proper AES in prod)
-            padded = value.encode("utf-8").ljust(32, b"\0")
-            encrypted = bytes(
-                [a ^ b for a, b in zip(padded, key)]
-            )
-            return base64.b64encode(nonce + encrypted).decode()
-        except Exception:
-            return base64.b64encode(value.encode()).decode()
+        """Encrypt a non-empty channel credential with authenticated Fernet."""
+        if not value:
+            return ""
+        encrypted = encrypt_token(value)
+        if not encrypted:
+            raise RuntimeError("Channel credential encryption returned an empty value")
+        return encrypted
 
     def _decrypt_credential(self, encrypted: str) -> str:
-        """Decrypt a credential value (BC-011).
-
-        Args:
-            encrypted: Encrypted credential string.
-
-        Returns:
-            Decrypted plain text string.
-        """
-        import base64
-
-        try:
-            from app.config import get_settings
-            settings = get_settings()
-            if settings.is_test:
-                return base64.b64decode(encrypted.encode()).decode()
-
-            key = settings.DATA_ENCRYPTION_KEY.encode("utf-8")[:32]
-            decoded = base64.b64decode(encrypted.encode())
-            nonce = decoded[:12]
-            encrypted_data = decoded[12:44]
-            decrypted = bytes(
-                [a ^ b for a, b in zip(encrypted_data, key)]
-            )
-            return decrypted.rstrip(b"\0").decode("utf-8")
-        except Exception:
-            return base64.b64decode(encrypted.encode()).decode()
+        """Decrypt a channel credential, with read-only legacy compatibility."""
+        decrypted = decrypt_channel_credential(encrypted)
+        if decrypted is None:
+            raise ValueError("Stored channel credential could not be decrypted")
+        return decrypted
 
     def _emit_sms_event(
         self,

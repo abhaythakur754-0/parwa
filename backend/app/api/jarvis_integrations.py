@@ -228,24 +228,20 @@ def _encrypt_credentials(credentials: Dict[str, Any]) -> str:
 
 
 def _decrypt_credentials(encrypted: Optional[str]) -> Dict[str, Any]:
-    """Decrypt credentials from DB storage."""
+    """Decrypt Fernet-protected credentials; never accept reversible Base64."""
     if not encrypted:
         return {}
 
+    from shared.utils.token_encryption import decrypt_token
+
+    decrypted = decrypt_token(encrypted)
+    if not decrypted:
+        return {}
     try:
-        from shared.utils.token_encryption import decrypt_token
-
-        decrypted = decrypt_token(encrypted)
-        return json.loads(decrypted)
-    except (ImportError, Exception):
-        # Fallback: base64 decode
-        try:
-            import base64
-
-            decoded = base64.b64decode(encrypted.encode()).decode()
-            return json.loads(decoded)
-        except Exception:
-            return {}
+        credentials = json.loads(decrypted)
+    except (TypeError, ValueError):
+        return {}
+    return credentials if isinstance(credentials, dict) else {}
 
 
 def _integration_category(integration_type: str) -> str:

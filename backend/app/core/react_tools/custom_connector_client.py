@@ -128,6 +128,7 @@ def _list_connectors(company_id: str) -> list:
             )
 
             result = []
+            migrated_legacy_config = False
             for conn in connectors_orm:
                 integration = (
                     db.query(Integration)
@@ -139,7 +140,13 @@ def _list_connectors(company_id: str) -> list:
 
                 settings = json.loads(integration.settings) if integration.settings else {}
                 actions = settings.get("actions", [])
-                auth_config = json.loads(conn.auth_config_encrypted) if conn.auth_config_encrypted else {}
+                from app.services.custom_connector_service import load_connector_auth_config
+
+                previous_auth_config = conn.auth_config_encrypted
+                auth_config = load_connector_auth_config(conn, db)
+                migrated_legacy_config = migrated_legacy_config or (
+                    conn.auth_config_encrypted != previous_auth_config
+                )
 
                 result.append({
                     "connector_id": conn.id,
@@ -149,6 +156,8 @@ def _list_connectors(company_id: str) -> list:
                     "auth_config": auth_config,
                     "actions": actions,
                 })
+            if migrated_legacy_config:
+                db.commit()
             return result
         finally:
             db.close()

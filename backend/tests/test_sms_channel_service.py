@@ -579,3 +579,8 @@ class TestCredentialEncryption:
         result = sms_service._encrypt_credential("test-token")
         assert isinstance(result, str)
         assert len(result) > 0
+
+    def test_encrypt_fails_closed_when_fernet_returns_empty(self, sms_service, monkeypatch):
+        monkeypatch.setattr("app.services.sms_channel_service.encrypt_token", lambda _value: None)
+        with pytest.raises(RuntimeError, match="encryption returned an empty value"):
+            sms_service._encrypt_credential("test-token")

@@ -583,8 +583,23 @@ _FAKE_SHARED_UTILS_SECURITY.constant_time_compare = MagicMock(return_value=True)
 _FAKE_SHARED_UTILS_SECURITY.validate_password_strength = MagicMock(return_value=True)
 _FAKE_SHARED_UTILS_VALIDATORS = types.ModuleType("shared.utils.validators")
 _FAKE_SHARED_UTILS_TOKEN_ENCRYPTION = types.ModuleType("shared.utils.token_encryption")
-_FAKE_SHARED_UTILS_TOKEN_ENCRYPTION.encrypt_token = MagicMock(return_value="encrypted-mock")
-_FAKE_SHARED_UTILS_TOKEN_ENCRYPTION.decrypt_token = MagicMock(return_value="decrypted-mock")
+def _fake_token_encrypt(value):
+    return f"encrypted-mock:{value}" if value else None
+
+
+def _fake_token_decrypt(value):
+    if not value:
+        return None
+    if value.startswith("encrypted-mock:"):
+        return value[len("encrypted-mock:"):]
+    return "decrypted-mock"
+
+
+_FAKE_SHARED_UTILS_TOKEN_ENCRYPTION.encrypt_token = MagicMock(side_effect=_fake_token_encrypt)
+_FAKE_SHARED_UTILS_TOKEN_ENCRYPTION.decrypt_token = MagicMock(side_effect=_fake_token_decrypt)
+_FAKE_SHARED_UTILS_TOKEN_ENCRYPTION.decrypt_channel_credential = MagicMock(
+    side_effect=lambda value: "" if not value else _fake_token_decrypt(value)
+)
 
 sys.modules.setdefault("shared.utils", _FAKE_SHARED_UTILS)
 sys.modules.setdefault("shared.utils.datetime", _FAKE_SHARED_UTILS_DATETIME)
