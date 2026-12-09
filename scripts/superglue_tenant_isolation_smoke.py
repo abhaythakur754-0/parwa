@@ -67,18 +67,25 @@ def _list_items(payload: dict, collection: str) -> list[dict]:
     return [item for item in value if isinstance(item, dict)]
 
 
-def _create_service_account(base: str, admin_key: str, session: str, name: str) -> dict:
+def _create_service_account(base: str, admin_key: str, session: str, name: str,
+                            state: dict) -> dict:
     response = request_json(
         base, admin_key, session, "POST", "/v1/service-accounts",
         {"name": name}, allowed=(200, 201),
     )
     data = _data(response)
-    account = data.get("serviceAccount") if isinstance(data.get("serviceAccount"), dict) else {}
-    service_account_id = account.get("id") or data.get("id")
+    account_data = data.get("serviceAccount") if isinstance(data.get("serviceAccount"), dict) else {}
+    service_account_id = account_data.get("id") or data.get("id")
     api_key = data.get("apiKey") or data.get("api_key")
+    account = {"id": str(service_account_id)} if service_account_id else {}
+    if account:
+        # Track the ID before validating the one-time key so cleanup can still
+        # remove an account if Superglue returns a malformed partial response.
+        state["accounts"].append(account)
     if not service_account_id or not api_key:
         raise RuntimeError("Superglue service-account creation did not return an ID and one-time API key")
-    return {"id": str(service_account_id), "api_key": str(api_key)}
+    account["api_key"] = str(api_key)
+    return account
 
 
 def _connection_details(payload: dict) -> dict:
@@ -142,6 +149,7 @@ def _cleanup(base: str, admin_key: str, session: str, state: dict) -> list[str]:
         # Discover the connection from the service account if the create response
         # did not expose an ID, then try the customer key before the admin key.
         connection_id = account.get("connection_id")
+        connection_lookup_ok = bool(connection_id)
         if not connection_id and account.get("api_key") and state.get("system_id"):
             try:
                 listing = request_json(
@@ -150,9 +158,15 @@ def _cleanup(base: str, admin_key: str, session: str, state: dict) -> list[str]:
                     allowed=(200,),
                 )
                 rows = _list_items(listing, "connections")
-                connection_id = next((row.get("id") for row in rows if row.get("id")), None)
+                connection_id = next(
+                    (row.get("id") for row in rows if row.get("id")), None
+                )
+                connection_lookup_ok = True
             except Exception:
-                connection_id = None
+                connection_lookup_ok = False
+        if not connection_lookup_ok:
+            failures.append("connection lookup failed; service account retained for safe manual cleanup")
+            continue
         if connection_id:
             path = "/v1/connections/" + quote(str(connection_id), safe="")
             deleted = False
@@ -260,11 +274,11 @@ def run() -> dict:
 
         for label in ("A", "B"):
             account = _create_service_account(
-                base, admin_key, session, f"PARWA readiness {suffix} customer {label}",
+                base, admin_key, session,
+                f"PARWA readiness {suffix} customer {label}", state,
             )
             account["label"] = label
             account["synthetic_secret"] = "parwa-" + label.lower() + "-" + uuid.uuid4().hex
-            state["accounts"].append(account)
         result["service_account_feature"] = "passed"
 
         for account in state["accounts"]:
