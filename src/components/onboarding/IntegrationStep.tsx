@@ -32,6 +32,8 @@ interface IntegrationStepProps {
   focusName?: string;
   focusCategory?: string;
   focusGuidance?: string;
+  crmOnly?: boolean;
+  onConnectionsChanged?: (connections: ConnectedIntegration[]) => void;
 }
 
 interface ConnectedIntegration {
@@ -42,6 +44,7 @@ interface ConnectedIntegration {
   status: string;
   last_test_result?: string | null;
   is_superglue_managed?: boolean;
+  is_crm?: boolean;
 }
 
 interface SuperglueCatalogSystem {
@@ -57,6 +60,12 @@ interface SuperglueCatalogSystem {
   unsupported_reason?: string | null;
 }
 
+const CRM_SYSTEM_KEYS = new Set(['hubspot', 'salesforce', 'pipedrive', 'zendesk', 'freshdesk', 'zoho']);
+
+function isKnownCrmSystem(systemId: string): boolean {
+  return CRM_SYSTEM_KEYS.has(systemId.toLowerCase());
+}
+
 function mergeConnectionRecords(nativeResponse: unknown, superglueResponse: unknown): ConnectedIntegration[] {
   const nativeData = Array.isArray(nativeResponse)
     ? nativeResponse as ConnectedIntegration[]
@@ -65,10 +74,13 @@ function mergeConnectionRecords(nativeResponse: unknown, superglueResponse: unkn
       : [];
   const superglueData = superglueResponse && typeof superglueResponse === 'object'
     && Array.isArray((superglueResponse as { systems?: unknown }).systems)
-      ? (superglueResponse as { systems: Array<{ id?: string; name?: string; metadata?: { local_status?: string; auth_type?: string } }> }).systems
+      ? (superglueResponse as { systems: Array<{ id?: string; name?: string; metadata?: { local_status?: string; auth_type?: string; is_crm?: boolean; category?: string } }> }).systems
       : [];
 
-  const merged = [...nativeData];
+  const merged = nativeData.map((item) => {
+    const systemId = item.type || item.integration_type || '';
+    return { ...item, is_crm: Boolean(item.is_crm || isKnownCrmSystem(systemId)) };
+  });
   for (const system of superglueData) {
     if (!system.id) continue;
     const managed = Boolean(system.metadata?.auth_type);
@@ -77,6 +89,10 @@ function mergeConnectionRecords(nativeResponse: unknown, superglueResponse: unkn
       merged[existingIndex] = {
         ...merged[existingIndex],
         is_superglue_managed: Boolean(merged[existingIndex].is_superglue_managed || managed),
+        is_crm: Boolean(
+          merged[existingIndex].is_crm || system.metadata?.is_crm || isKnownCrmSystem(system.id)
+          || ['crm', 'helpdesk'].includes(String(system.metadata?.category || '').toLowerCase())
+        ),
       };
       continue;
     }
@@ -86,6 +102,10 @@ function mergeConnectionRecords(nativeResponse: unknown, superglueResponse: unkn
       name: system.name || system.id,
       status: system.metadata?.local_status || 'connected',
       is_superglue_managed: managed,
+      is_crm: Boolean(
+        system.metadata?.is_crm || isKnownCrmSystem(system.id)
+        || ['crm', 'helpdesk'].includes(String(system.metadata?.category || '').toLowerCase())
+      ),
     });
   }
   return merged;
@@ -109,7 +129,10 @@ const CATEGORY_ICONS: Record<IntegrationCategory, string> = {
 
 // ── Component ────────────────────────────────────────────────────────
 
-export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuidance }: IntegrationStepProps) {
+export function IntegrationStep({
+  focusKey, focusName, focusCategory, focusGuidance,
+  crmOnly = false, onConnectionsChanged,
+}: IntegrationStepProps) {
   const [existingIntegrations, setExistingIntegrations] = useState<ConnectedIntegration[]>([]);
   const [superglueCatalog, setSuperglueCatalog] = useState<SuperglueCatalogSystem[]>([]);
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
@@ -134,15 +157,17 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
           integrationsRes.ok ? integrationsRes.json() : Promise.resolve([]),
           systemsRes.ok ? systemsRes.json() : Promise.resolve({ systems: [] }),
         ]);
-        setExistingIntegrations(mergeConnectionRecords(integrationsData, systemsData));
+        const mergedConnections = mergeConnectionRecords(integrationsData, systemsData);
+        setExistingIntegrations(mergedConnections);
+        onConnectionsChanged?.(mergedConnections);
         if (catalogRes.ok) {
           const data = await catalogRes.json();
           setSuperglueCatalog(Array.isArray(data?.systems) ? data.systems : []);
         }
       })
-      .catch(() => {})
+      .catch(() => { onConnectionsChanged?.([]); })
       .finally(() => setIsLoading(false));
-  }, []);
+  }, [onConnectionsChanged]);
 
   // Pre-fill search when a recommendation card points the user here
   useEffect(() => {
@@ -169,7 +194,10 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
 
   // Filter integrations by category + search
   const filteredIntegrations = useMemo(() => {
-    let list = INTEGRATION_CATALOG.filter(i => i.available !== false);
+    let list = INTEGRATION_CATALOG.filter((integration) =>
+      integration.available !== false
+      && (!crmOnly || (integration.category === 'crm' && integration.authSchema.type !== 'oauth2'))
+    );
     if (selectedCategory !== 'all') {
       list = list.filter(i => i.category === selectedCategory);
     }
@@ -182,7 +210,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
       );
     }
     return list;
-  }, [selectedCategory, searchQuery]);
+  }, [selectedCategory, searchQuery, crmOnly]);
 
   // Group by category
   const grouped = useMemo(() => {
@@ -224,7 +252,9 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
       integrationsResponse.ok ? integrationsResponse.json() : Promise.resolve([]),
       systemsResponse.ok ? systemsResponse.json() : Promise.resolve({ systems: [] }),
     ]);
-    setExistingIntegrations(mergeConnectionRecords(integrationsData, systemsData));
+    const mergedConnections = mergeConnectionRecords(integrationsData, systemsData);
+    setExistingIntegrations(mergedConnections);
+    onConnectionsChanged?.(mergedConnections);
   };
 
   const handleSuperglueOAuthConnect = async (integration: { key: string; name: string }, system: SuperglueCatalogSystem) => {
@@ -563,6 +593,14 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
 
   return (
     <div>
+      {crmOnly && (
+        <div className="mb-5 rounded-xl border border-orange-500/20 bg-orange-500/[0.05] p-4">
+          <h2 className="text-sm font-semibold text-white">Connect your CRM first</h2>
+          <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+            Choose the CRM or customer-support system your business already uses. Once PARWA verifies the connection, it will analyse your setup and show the integrations your team may need.
+          </p>
+        </div>
+      )}
       {/* Search */}
       <div className="relative mb-4">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500" />
@@ -596,7 +634,9 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
         >
           All
         </button>
-        {Object.entries(CATEGORY_META).map(([cat, meta]) => (
+        {Object.entries(CATEGORY_META)
+          .filter(([cat]) => !crmOnly || cat === 'crm' || cat === 'helpdesk')
+          .map(([cat, meta]) => (
           <button
             key={cat}
             onClick={() => setSelectedCategory(cat as IntegrationCategory)}
@@ -802,7 +842,11 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
         const query = searchQuery.trim().toLowerCase();
         const matchesQuery = !query || system.name.toLowerCase().includes(query) || category.includes(query);
         return system.id !== 'custom' && !nativeKeys.has(system.id) && !nativeKeys.has(normalizedId)
-          && matchesCategory && matchesQuery;
+          && matchesCategory && matchesQuery && (!crmOnly || (
+            ['crm', 'helpdesk'].includes(categoryKey)
+            && system.connection_supported !== false
+            && system.auth_type !== 'oauth'
+          ));
       }).length > 0 && (
         <div className="space-y-3 mb-6">
           <h3 className="text-xs text-zinc-600 uppercase tracking-wider font-medium">Additional integrations</h3>
@@ -824,7 +868,11 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
               const query = searchQuery.trim().toLowerCase();
               const matchesQuery = !query || system.name.toLowerCase().includes(query) || category.includes(query);
               return system.id !== 'custom' && !nativeKeys.has(system.id) && !nativeKeys.has(normalizedId)
-                && matchesCategory && matchesQuery;
+                && matchesCategory && matchesQuery && (!crmOnly || (
+            ['crm', 'helpdesk'].includes(categoryKey)
+            && system.connection_supported !== false
+            && system.auth_type !== 'oauth'
+          ));
             }).map((system) => {
               const key = `superglue:${system.id}`;
               const isExpanded = expandedIntegration === key;
@@ -900,13 +948,13 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
       {/* Providers added by the customer through Superglue */}
       {existingIntegrations.filter((item) => {
         const key = item.type || item.integration_type || '';
-        return key.startsWith('custom-');
+        return key.startsWith('custom-') && (!crmOnly || item.is_crm === true);
       }).length > 0 && (
         <div className="space-y-2 mb-6">
           <h3 className="text-xs text-zinc-600 uppercase tracking-wider font-medium">Other connected providers</h3>
           {existingIntegrations.filter((item) => {
             const key = item.type || item.integration_type || '';
-            return key.startsWith('custom-');
+            return key.startsWith('custom-') && (!crmOnly || item.is_crm === true);
           }).map((item) => {
             const systemId = item.type || item.integration_type || item.id;
             const verified = ['active', 'verified'].includes(item.status);
@@ -934,6 +982,8 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
         </div>
       )}
 
+      {!crmOnly && (
+      <>
       {/* Add Custom Integration button */}
       <div className="mb-6">
         <button
@@ -964,6 +1014,8 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
             }}
           />
         </div>
+      )}
+      </>
       )}
     </div>
   );
