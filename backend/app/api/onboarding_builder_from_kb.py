@@ -249,14 +249,13 @@ async def _gather_kb_context(company_id: str) -> str:
     """
     try:
         from database.base import SessionLocal
-        from database.models.onboarding import KnowledgeDocument, DocumentChunk
+        from database.models.core import KnowledgeDocument, DocumentChunk
         db = SessionLocal()
         try:
             # Get all KB docs for this tenant
             docs = db.query(KnowledgeDocument).filter(
                 KnowledgeDocument.company_id == company_id,
-                KnowledgeDocument.status == "completed",
-            ).order_by(KnowledgeDocument.created_at.desc()).all()
+            ).all()
 
             if not docs:
                 return ""
@@ -266,11 +265,9 @@ async def _gather_kb_context(company_id: str) -> str:
             for doc in docs:
                 chunks = db.query(DocumentChunk).filter(
                     DocumentChunk.document_id == doc.id,
-                    DocumentChunk.company_id == company_id,
-                ).order_by(DocumentChunk.chunk_index.asc()).limit(20).all()
-                category = str(getattr(doc, "category", None) or "general").upper()
+                ).limit(20).all()  # cap at 20 chunks per doc to fit in LLM context
                 for chunk in chunks:
-                    chunks_text.append(f"[{category}: {doc.filename}]\n{chunk.content}")
+                    chunks_text.append(f"[{doc.title}]\n{chunk.content}")
 
             # Combine into single context (cap at 8000 chars to fit LLM)
             full_context = "\n\n---\n\n".join(chunks_text)
@@ -286,12 +283,11 @@ async def _gather_integrations(company_id: str) -> List[Dict[str, Any]]:
     """Get all integrations the tenant has connected."""
     try:
         from database.base import SessionLocal
-        from database.models.integration import Integration
+        from database.models.core import Integration
         db = SessionLocal()
         try:
             rows = db.query(Integration).filter(
                 Integration.company_id == company_id,
-                Integration.status.in_(("active", "verified", "connected")),
             ).all()
             return [
                 {
