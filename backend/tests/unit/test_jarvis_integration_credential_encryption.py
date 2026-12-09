@@ -18,6 +18,25 @@ def _load_real_token_encryption():
     return module
 
 
+def _patch_jarvis_token_import(monkeypatch, *, encryptor=None, decryptor=None):
+    """Make the helper's function-local import deterministic under test."""
+    import builtins
+    from types import SimpleNamespace
+
+    original_import = builtins.__import__
+    token_module = SimpleNamespace(
+        encrypt_token=encryptor,
+        decrypt_token=decryptor,
+    )
+
+    def controlled_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "shared.utils.token_encryption":
+            return token_module
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", controlled_import)
+
+
 def _load_function(name):
     source = Path(__file__).resolve().parents[2] / "app" / "api" / "jarvis_integrations.py"
     tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
@@ -32,8 +51,7 @@ def test_jarvis_integration_credentials_use_fernet(monkeypatch):
     token_encryption = _load_real_token_encryption()
     fernet = Fernet(Fernet.generate_key())
     monkeypatch.setattr(token_encryption, "get_fernet", lambda: fernet)
-    shared = sys.modules["shared.utils.token_encryption"]
-    monkeypatch.setattr(shared, "encrypt_token", token_encryption.encrypt_token)
+    _patch_jarvis_token_import(monkeypatch, encryptor=token_encryption.encrypt_token)
     credentials = {"api_key": "jarvis-integration-secret"}
     ciphertext = _load_function("_encrypt_credentials")(credentials)
     assert ciphertext.startswith("gAAAAA")
@@ -42,17 +60,15 @@ def test_jarvis_integration_credentials_use_fernet(monkeypatch):
 
 
 def test_jarvis_integration_encryption_failure_does_not_fall_back(monkeypatch):
-    shared = sys.modules["shared.utils.token_encryption"]
     def fail_encryption(_value):
         raise RuntimeError("encryption unavailable")
-    monkeypatch.setattr(shared, "encrypt_token", fail_encryption)
+    _patch_jarvis_token_import(monkeypatch, encryptor=fail_encryption)
     with pytest.raises(RuntimeError, match="encryption unavailable"):
         _load_function("_encrypt_credentials")({"api_key": "must-not-be-stored"})
 
 
 def test_jarvis_integration_encryption_rejects_empty_ciphertext(monkeypatch):
-    shared = sys.modules["shared.utils.token_encryption"]
-    monkeypatch.setattr(shared, "encrypt_token", lambda _value: None)
+    _patch_jarvis_token_import(monkeypatch, encryptor=lambda _value: None)
     with pytest.raises(RuntimeError, match="empty value"):
         _load_function("_encrypt_credentials")({"api_key": "must-not-be-stored"})
 
@@ -61,8 +77,7 @@ def test_jarvis_credential_reads_accept_fernet_json(monkeypatch):
     token_encryption = _load_real_token_encryption()
     fernet = Fernet(Fernet.generate_key())
     monkeypatch.setattr(token_encryption, "get_fernet", lambda: fernet)
-    shared = sys.modules["shared.utils.token_encryption"]
-    monkeypatch.setattr(shared, "decrypt_token", token_encryption.decrypt_token)
+    _patch_jarvis_token_import(monkeypatch, decryptor=token_encryption.decrypt_token)
     credentials = {"api_key": "jarvis-read-secret"}
     ciphertext = token_encryption.encrypt_token(json.dumps(credentials))
     assert _load_function("_decrypt_credentials")(ciphertext) == credentials
@@ -70,13 +85,11 @@ def test_jarvis_credential_reads_accept_fernet_json(monkeypatch):
 
 def test_jarvis_credential_reads_reject_legacy_base64(monkeypatch):
     import base64
-    shared = sys.modules["shared.utils.token_encryption"]
-    monkeypatch.setattr(shared, "decrypt_token", lambda _value: None)
+    _patch_jarvis_token_import(monkeypatch, decryptor=lambda _value: None)
     encoded = base64.b64encode(json.dumps({"api_key": "plaintext-secret"}).encode()).decode()
     assert _load_function("_decrypt_credentials")(encoded) == {}
 
 
 def test_jarvis_credential_reads_reject_non_object_payload(monkeypatch):
-    shared = sys.modules["shared.utils.token_encryption"]
-    monkeypatch.setattr(shared, "decrypt_token", lambda _value: '["not", "an", "object"]')
+    _patch_jarvis_token_import(monkeypatch, decryptor=lambda _value: '["not", "an", "object"]')
     assert _load_function("_decrypt_credentials")("gAAAAA-valid-looking") == {}
