@@ -2,6 +2,11 @@ name: PARWA Integration Production Readiness
 # Manual only: contacts live CRM Analyser and Superglue services; no Builder Agent.
 # Synthetic Superglue smoke objects are deleted after the read-only execution test.
 on:
+  push:
+    branches:
+      - two
+    paths:
+      - ".github/workflows/integration-sandbox.yml"
   workflow_dispatch:
 
 permissions:
@@ -9,7 +14,7 @@ permissions:
 
 jobs:
   integration-sandbox:
-    if: github.ref == 'refs/heads/two'
+    if: github.ref == 'refs/heads/two' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[run-live-integration]'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -114,6 +119,7 @@ jobs:
         run: python scripts/superglue_tenant_isolation_smoke.py
 
       - name: Run isolated live service checks
+        if: always()
         env:
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
