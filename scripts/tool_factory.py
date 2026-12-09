@@ -25,7 +25,7 @@ DESIGN DECISIONS (production):
   5. Namespacing: --tenant T -> tool id `tenant_{T}__{slug}` — exactly
      what superglue_client.namespaced_tool_id() computes at runtime.
 
-Env (all optional — defaults mirror backend/app/core/superglue_client.py):
+Env (deployment must explicitly configure the Superglue service):
   SUPERGLUE_API_URL, SUPERGLUE_AUTH_TOKEN
 
 CLI:
@@ -50,15 +50,12 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 # ── Config (credentials are environment-only) ───────────────────────────────
-DEFAULT_SUPERGLUE_URL = (
-    "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgapi"
-)
+DEFAULT_SUPERGLUE_URL = ""
 
-SUPERGLUE_URL = os.environ.get(
-    "SUPERGLUE_API_URL", DEFAULT_SUPERGLUE_URL
-).rstrip("/")
+SUPERGLUE_URL = os.environ.get("SUPERGLUE_API_URL", "").strip().rstrip("/")
 SUPERGLUE_TOKEN = os.environ.get("SUPERGLUE_AUTH_TOKEN", "").strip()
 
 HTTP_TIMEOUT = 45.0
@@ -77,6 +74,17 @@ def api_request(method: str, path: str, body: dict = None, timeout: float = HTTP
     """One Superglue API call with retries. Returns {'status': int, 'json': ...}."""
     if not SUPERGLUE_TOKEN:
         raise RuntimeError("SUPERGLUE_AUTH_TOKEN is required; Superglue calls are disabled.")
+    parsed = urlsplit(SUPERGLUE_URL)
+    local_http = parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (
+        not parsed.netloc
+        or (parsed.scheme != "https" and not local_http)
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError("SUPERGLUE_API_URL must be configured with a secure HTTPS endpoint.")
     url = f"{SUPERGLUE_URL}{path}"
     data = json.dumps(body).encode() if body is not None else None
     last_err = None
