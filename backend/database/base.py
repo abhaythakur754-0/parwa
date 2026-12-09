@@ -136,8 +136,10 @@ logger.info(
     },
 )
 
-# Register Row-Level Security tenant context hook (PostgreSQL only)
-if not _db_url.startswith("sqlite"):
+# Register Row-Level Security tenant context hook (PostgreSQL only).
+# Do not infer dialect support from URL prefixes: the hook uses PostgreSQL's
+# transaction-local set_config() function and must never run on another DB.
+if engine.dialect.name == "postgresql":
     from app.core.db_rls import register_rls_hooks
     register_rls_hooks(engine)
 

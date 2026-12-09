@@ -12,6 +12,18 @@ import pytest
 import importlib.util
 import sys
 import types
+from pathlib import Path
+
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+NODE3_PATH = (
+    BACKEND_ROOT / "app" / "core" / "parwa_pipeline" / "nodes"
+    / "node_3_knowledge_fetch.py"
+)
+NODE4_PATH = (
+    BACKEND_ROOT / "app" / "core" / "parwa_pipeline" / "nodes"
+    / "node_4_reasoning_engine.py"
+)
 
 
 def _load_node3():
@@ -21,7 +33,7 @@ def _load_node3():
             sys.modules[name] = types.ModuleType(name)
     spec = importlib.util.spec_from_file_location(
         "node_3_test",
-        "/home/z/my-project/parwa/backend/app/core/parwa_pipeline/nodes/node_3_knowledge_fetch.py",
+        str(NODE3_PATH),
     )
     mod = importlib.util.module_from_spec(spec)
     try:
@@ -36,7 +48,7 @@ class TestTenantKBIsolation:
 
     def test_retrieve_knowledge_accepts_tenant_id(self):
         """_retrieve_knowledge should accept a tenant_id parameter."""
-        with open("/home/z/my-project/parwa/backend/app/core/parwa_pipeline/nodes/node_3_knowledge_fetch.py") as f:
+        with open(NODE3_PATH) as f:
             source = f.read()
         assert "def _retrieve_knowledge(ticket_type: str, query: str = \"\", tenant_id: str = \"\")" in source, (
             "_retrieve_knowledge must accept tenant_id for per-tenant KB isolation"
@@ -44,7 +56,7 @@ class TestTenantKBIsolation:
 
     def test_tenant_kb_query_uses_company_id_filter(self):
         """The tenant KB query must filter by company_id (BC-001)."""
-        with open("/home/z/my-project/parwa/backend/app/core/parwa_pipeline/nodes/node_3_knowledge_fetch.py") as f:
+        with open(NODE3_PATH) as f:
             source = f.read()
         assert "KnowledgeDocument.company_id == tenant_id" in source, (
             "Tenant KB query must filter by company_id — this is BC-001 tenant isolation"
@@ -55,7 +67,7 @@ class TestTenantKBIsolation:
 
     def test_falls_back_to_default_kb_when_no_tenant_docs(self):
         """When tenant has no KB docs, should fall back to shared default KB."""
-        with open("/home/z/my-project/parwa/backend/app/core/parwa_pipeline/nodes/node_3_knowledge_fetch.py") as f:
+        with open(NODE3_PATH) as f:
             source = f.read()
         assert "KNOWLEDGE_BASE.get(ticket_type" in source, (
             "Must fall back to KNOWLEDGE_BASE dict when no tenant KB docs exist"
@@ -66,7 +78,7 @@ class TestTenantKBIsolation:
 
     def test_tenant_kb_returned_before_default(self):
         """Tenant KB should be checked FIRST, default KB is fallback only."""
-        with open("/home/z/my-project/parwa/backend/app/core/parwa_pipeline/nodes/node_3_knowledge_fetch.py") as f:
+        with open(NODE3_PATH) as f:
             source = f.read()
         tenant_kb_pos = source.find("KnowledgeDocument.company_id")
         default_kb_pos = source.find("KNOWLEDGE_BASE.get(ticket_type")
@@ -78,7 +90,7 @@ class TestTenantKBIsolation:
 
     def test_tenant_kb_query_closes_db_session(self):
         """The DB session must be closed after the query (no leaks)."""
-        with open("/home/z/my-project/parwa/backend/app/core/parwa_pipeline/nodes/node_3_knowledge_fetch.py") as f:
+        with open(NODE3_PATH) as f:
             source = f.read()
         assert "db.close()" in source, (
             "DB session must be closed after tenant KB query — no connection leaks"
@@ -86,7 +98,7 @@ class TestTenantKBIsolation:
 
     def test_call_site_passes_tenant_id(self):
         """The call site in node_3_knowledge_fetch must pass tenant_id."""
-        with open("/home/z/my-project/parwa/backend/app/core/parwa_pipeline/nodes/node_3_knowledge_fetch.py") as f:
+        with open(NODE3_PATH) as f:
             source = f.read()
         assert "tenant_id=tenant_id" in source, (
             "The _retrieve_knowledge call must pass tenant_id from the pipeline state"
@@ -94,7 +106,7 @@ class TestTenantKBIsolation:
 
     def test_ai_wiki_is_scoped_by_tenant(self):
         """AI Wiki reads should already be scoped by tenant_id."""
-        with open("/home/z/my-project/parwa/backend/app/core/parwa_pipeline/nodes/node_3_knowledge_fetch.py") as f:
+        with open(NODE3_PATH) as f:
             source = f.read()
         assert "tenant_id=tenant_id" in source, (
             "AI Wiki search/read must be scoped by tenant_id"
@@ -105,7 +117,7 @@ class TestTenantKBIsolation:
 
     def test_node4_includes_company_name_in_context(self):
         """Node 4 should include the company name in the LLM context."""
-        with open("/home/z/my-project/parwa/backend/app/core/parwa_pipeline/nodes/node_4_reasoning_engine.py") as f:
+        with open(NODE4_PATH) as f:
             source = f.read()
         assert 'company_name = customer_ctx.get("company"' in source, (
             "Node 4 must extract company name from customer context for per-tenant prompts"

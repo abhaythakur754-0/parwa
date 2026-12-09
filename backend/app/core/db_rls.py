@@ -1,27 +1,19 @@
 """
-CROSS-17: Set PostgreSQL RLS tenant context on connection checkout.
+CROSS-17: Bind PostgreSQL row-level-security context to each transaction.
 
-This module hooks into SQLAlchemy's connection pool to execute
-SET LOCAL app.current_tenant_id = '<company_id>' on every connection
-before it's used by application code.
+The SQLAlchemy connection hook copies the verified tenant identity from
+``app.core.tenant_context`` into PostgreSQL's transaction-local
+``app.current_tenant_id`` setting. It runs once, on the first statement in a
+transaction, and pins that transaction to one tenant identity.
 
-The RLS policies in migration 022_enable_rls use app.current_tenant_id()
-to restrict data access to the current tenant.
+A missing tenant or an explicit application-level ``tenant_bypass`` produces
+an empty database tenant setting. The bypass flag is NOT a database security
+bypass: a NOBYPASSRLS login will see no tenant rows in that state. Global
+administrative work must use a separately authorized privileged connection.
 
-Integration:
-    The module reads the tenant context from ``app.core.tenant_context``
-    (ContextVar + threading.local) which is set by the TenantMiddleware
-    for every authenticated request.
-
-    When tenant bypass is active (admin / system queries), the hook
-    is a no-op — the ``parwa_admin`` PostgreSQL role already has
-    BYPASSRLS granted.
-
-Usage:
-    from app.core.db_rls import register_rls_hooks
-
-    engine = create_engine(DATABASE_URL, ...)
-    register_rls_hooks(engine)
+The transaction-local setting is reset automatically on commit/rollback.
+Changing tenant identity during an open transaction is rejected to prevent a
+single Session/connection from being reused across tenants.
 """
 
 import logging
@@ -29,7 +21,7 @@ import threading
 from contextlib import contextmanager
 from typing import Generator, Optional
 
-from sqlalchemy import event, text
+from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
 logger = logging.getLogger("parwa.rls")
@@ -97,8 +89,8 @@ def is_tenant_bypassed() -> bool:
 def tenant_scope(company_id: str) -> Generator[None, None, None]:
     """Context manager for tenant-scoped database operations.
 
-    Sets the tenant context so that the SQLAlchemy RLS hook injects
-    ``SET LOCAL app.current_tenant_id`` on every statement.
+    Sets the tenant context so that the SQLAlchemy RLS hook binds
+    ``app.current_tenant_id`` once for each transaction.
 
     Example::
 
@@ -117,48 +109,101 @@ def tenant_scope(company_id: str) -> Generator[None, None, None]:
 # SQLAlchemy event hook
 # ═══════════════════════════════════════════════════════════════════
 
-def register_rls_hooks(engine: Engine) -> None:
-    """Register SQLAlchemy event hooks for RLS tenant context.
+_RLS_TRANSACTION_STATE_KEY = "_parwa_rls_transaction_tenant"
 
-    Call **once** when creating the database engine::
 
-        engine = create_engine(DATABASE_URL)
-        register_rls_hooks(engine)
+def _current_database_tenant_id() -> str:
+    """Return the tenant identity to pin for the next DB transaction.
 
-    After registration, every SQL statement executed through *engine*
-    will be prefixed with::
-
-        SET LOCAL app.current_tenant_id = '<company_id>';
-
-    ``SET LOCAL`` is transaction-scoped, so the value is automatically
-    cleared when the transaction commits/rolls back.
-
-    When tenant bypass is active, the hook is a no-op (the DB user
-    ``parwa_admin`` has BYPASSRLS).
+    No context and explicit tenant bypass both map to an empty value. This is
+    deliberately fail-closed for NOBYPASSRLS connections; Python-level bypass
+    must never be interpreted as a PostgreSQL privilege escalation.
     """
+    if is_tenant_bypassed():
+        return ""
 
-    @event.listens_for(engine, "before_cursor_execute")
-    def _set_tenant_on_cursor(
-        conn,
-        cursor,
-        statement: str,
-        parameters,
-        context,
-        executemany: bool,
-    ) -> None:
-        # Skip if tenant bypass is active (admin queries)
-        if is_tenant_bypassed():
+    company_id = get_tenant_context()
+    if not isinstance(company_id, str):
+        return ""
+
+    normalized = company_id.strip()
+    return normalized if normalized else ""
+
+
+def _set_tenant_on_cursor(
+    conn,
+    cursor,
+    statement: str,
+    parameters,
+    context,
+    executemany: bool,
+) -> None:
+    """Set RLS context once per transaction and reject identity changes."""
+    transaction = conn.get_transaction()
+    if transaction is None:
+        # SQLAlchemy normally autobegins before this event fires. Refuse to
+        # execute a statement without a transaction-local RLS context rather
+        # than silently issuing an unscoped query if that contract changes.
+        raise RuntimeError(
+            "PostgreSQL statement started without an active transaction; "
+            "refusing to execute without an RLS tenant context"
+        )
+
+    tenant_id = _current_database_tenant_id()
+    previous = conn.info.get(_RLS_TRANSACTION_STATE_KEY)
+
+    if previous is not None and previous[0] is transaction:
+        previous_tenant_id = previous[1]
+        if previous_tenant_id == tenant_id:
             return
-
-        company_id = get_tenant_context()
-        if company_id:
-            # Use parameterised SET to avoid SQL-injection surface
+        if previous_tenant_id:
+            raise RuntimeError(
+                "Tenant context changed during an active PostgreSQL transaction; "
+                "close the transaction before switching tenants"
+            )
+        # A transaction may perform an unauthenticated/bootstrap lookup before
+        # the tenant is resolved. Empty -> tenant is safe: the earlier RLS
+        # queries were fail-closed. A non-empty tenant is never switched or
+        # cleared until the root transaction ends.
+        if tenant_id:
             cursor.execute(
                 "SELECT set_config('app.current_tenant_id', %s, true)",
-                (company_id,),
+                (tenant_id,),
             )
+            conn.info[_RLS_TRANSACTION_STATE_KEY] = (transaction, tenant_id)
+        return
 
+    # Always set the value, including an empty value for unauthenticated or
+    # privileged application-level work. SET LOCAL prevents connection-pool
+    # reuse from carrying tenant context into the next transaction.
+    cursor.execute(
+        "SELECT set_config('app.current_tenant_id', %s, true)",
+        (tenant_id,),
+    )
+    conn.info[_RLS_TRANSACTION_STATE_KEY] = (transaction, tenant_id)
+
+
+def register_rls_hooks(engine: Engine) -> None:
+    """Register one transaction-pinned RLS hook on a SQLAlchemy engine.
+
+    The hook runs on the first SQL statement of each root transaction. It
+    uses the DBAPI cursor directly to avoid recursively invoking SQLAlchemy's
+    ``before_cursor_execute`` event while setting the transaction-local GUC.
+    Subsequent statements in the same transaction reuse the pinned tenant
+    identity; a tenant change raises instead of silently switching scope.
+    """
+    if engine.dialect.name != "postgresql":
+        logger.debug(
+            "rls_hooks_not_registered_for_non_postgresql_engine",
+            extra={"dialect": engine.dialect.name},
+        )
+        return
+
+    if event.contains(engine, "before_cursor_execute", _set_tenant_on_cursor):
+        return
+
+    event.listen(engine, "before_cursor_execute", _set_tenant_on_cursor)
     logger.info(
         "rls_hooks_registered",
-        extra={"table_count": 122},
+        extra={"binding": "transaction_local", "tenant_context": "pinned"},
     )

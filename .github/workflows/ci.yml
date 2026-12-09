@@ -551,6 +551,8 @@ jobs:
             tests/unit/test_voice_call_recording_security.py \
             tests/unit/test_mfa_session_storage_security.py \
             tests/unit/test_stage3_high_impact_security.py \
+            tests/unit/test_db_rls_hooks.py \
+            tests/test_tenant_kb_isolation.py \
             -v --tb=short
           # Backup and restore controls are part of the required security gate.
           python -m pytest ../tests/infra/test_stage7_backup_recovery.py ../tests/infra/test_backup_restore_e2e.py -v --tb=short --noconftest

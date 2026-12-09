@@ -380,3 +380,14 @@ This section supersedes the earlier same-day note that revision 055 was still aw
 ### Sign-off
 
 The **company-table tenant RLS coverage repair is complete and live-verified**, and the exact source commit passed the full CI pipeline. The **entire production security sign-off is still open** for the six operational items above. This is a bounded handoff, not a reason to repeat the original seven checks or restart the historical 93-finding audit.
+
+
+## 2026-12-09 — transaction-pinned tenant context hook (source change pending CI/deploy)
+
+- The existing `db_rls.py` hook already propagated the verified tenant context to PostgreSQL, but it rewrote the GUC before every statement and skipped setting it when tenant bypass/no context was active. That made transaction identity changes possible and did not explicitly clear a stale session-level GUC.
+- Hardened the existing hook to set `app.current_tenant_id` once per root transaction, including an explicit empty value when no tenant is present or application-level bypass is enabled. The setting is transaction-local and resets on commit/rollback.
+- A transaction can transition from empty/bootstrap context to one resolved tenant. Once a non-empty tenant is bound, changing or clearing it before the transaction ends raises instead of silently switching scope.
+- Explicitly restricted hook registration to PostgreSQL engines; SQLite and other dialects do not run PostgreSQL-specific `set_config()`.
+- Added 9 focused RLS hook tests, fixed hard-coded `/home/z/my-project/parwa` references in the existing tenant-KB isolation tests, and added both suites to the required CI Security Regression Suite.
+- Local focused result: **23/23 passed** across RLS hook tests, RLS migration-helper tests, tenant-KB isolation tests, credential encryption/migration tests, and backup/restore regression tests. Python compilation and CI YAML validation also passed.
+- **Important boundary:** this hook change does not switch Render away from the live `postgres` role (`BYPASSRLS`) and does not close the runtime-role or system/admin-session architecture work. It is groundwork for a later restricted runtime role, not a claim that production request queries are currently being enforced by RLS. This source change is not yet CI/deployment verified at the time of this note.
