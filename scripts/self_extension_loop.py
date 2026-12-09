@@ -40,6 +40,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tool_factory import (  # noqa: E402
@@ -59,12 +60,25 @@ try:  # optional DB registry — best-effort, never blocks the loop
 except Exception:  # noqa: BLE001
     register_tool = None
 
-# Superglue's own LLM lane (OpenAI-compatible) — $0 generation cost for Parwa
-DEFAULT_LLM_URL = "https://preview-chat-98e04084-5e3a-4783-865f-1b226d21cc01.space-z.ai/sgai/v1/chat/completions"
+# Optional Superglue-hosted LLM lane. Never fall back to a preview service.
+DEFAULT_LLM_URL = ""
 LLM_MODEL = "open-mistral-7b"
 
-LLM_URL = os.environ.get("SUPERGLUE_LLM_URL", DEFAULT_LLM_URL)
+LLM_URL = os.environ.get("SUPERGLUE_LLM_URL", "").strip()
 LLM_KEY = os.environ.get("SUPERGLUE_LLM_API_KEY", "").strip()
+
+
+def _llm_endpoint_is_secure() -> bool:
+    parsed = urlsplit(LLM_URL)
+    local_http = parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    return bool(
+        parsed.netloc
+        and (parsed.scheme == "https" or local_http)
+        and not parsed.username
+        and not parsed.password
+        and not parsed.query
+        and not parsed.fragment
+    )
 
 
 def _register_in_db(journal: dict | None, tenant: str, tool_id: str, spec: dict,
@@ -461,7 +475,7 @@ CAPABILITY_HINTS = {
 
 def llm_generate_spec(capability: str, context: str, slug_hint: str) -> dict | None:
     """Ask Superglue's LLM lane to design a tool spec. Returns parsed JSON or None."""
-    if not LLM_KEY:
+    if not LLM_KEY or not _llm_endpoint_is_secure():
         return None
     user = (
         f"Design a Superglue tool for this capability:\n{capability}\n\n"
@@ -565,7 +579,7 @@ def _extract_transform_failure(run_json: dict):
 
 def llm_repair_transform(spec: dict, step_id: str, error: str) -> str | None:
     """Ask the LLM to fix broken transform code. Returns corrected JS or None."""
-    if not LLM_KEY:
+    if not LLM_KEY or not _llm_endpoint_is_secure():
         return None
     code = None
     if step_id == "outputTransform":
