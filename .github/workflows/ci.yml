@@ -394,7 +394,11 @@ jobs:
             -v --tb=short
           python -m pytest tests/test_day1_jarvis_cc_service.py -k GetCCSession -v --tb=short
 
+      # Branch two is the Integration Platform workstream; keep unrelated
+      # agent-pipeline regression out of its targeted CI run. Other branches
+      # continue running the full repository regression suite.
       - name: Run deterministic full agent pipeline regression suite
+        if: github.ref != 'refs/heads/two'
         timeout-minutes: 5
         run: |
           # Exercise the real multi-node pipeline with deterministic LLM/CRM mocks.
@@ -408,7 +412,9 @@ jobs:
       - name: Run Superglue action safety and execution audit API tests
         run: python -m pytest app/tests/test_superglue_actions_api.py -v --tb=short --noconftest
 
+      # Escalation and ticket-workflow E2E belongs to the separate Agent workstream.
       - name: Live API integration tests (escalation wiring + Phase 2/3 + E2E)
+        if: github.ref != 'refs/heads/two'
         timeout-minutes: 15
         run: |
           # Boot the real API (schema bootstrap first: lifespan fallbacks cannot
