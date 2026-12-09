@@ -50,11 +50,13 @@ def _safe_error_detail(raw: str) -> str:
 def request_json(base: str, token: str, session: str, method: str, path: str,
                  body=None, allowed=(200,), include_error_detail=False) -> dict:
     payload = None if body is None else json.dumps(body).encode("utf-8")
-    request = Request(base.rstrip("/") + path, data=payload, method=method, headers={
+    headers = {
         "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
         "x-session-id": session,
-    })
+    }
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    request = Request(base.rstrip("/") + path, data=payload, method=method, headers=headers)
     try:
         with urlopen(request, timeout=45) as response:
             status, raw = response.status, response.read().decode("utf-8")

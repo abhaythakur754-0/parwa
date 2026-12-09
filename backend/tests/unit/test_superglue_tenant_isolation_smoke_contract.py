@@ -13,6 +13,49 @@ smoke = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(smoke)
 
 
+
+LEGACY_SCRIPT_PATH = Path(__file__).resolve().parents[3] / "scripts" / "superglue_integration_smoke.py"
+LEGACY_SPEC = importlib.util.spec_from_file_location("superglue_integration_smoke", LEGACY_SCRIPT_PATH)
+assert LEGACY_SPEC is not None and LEGACY_SPEC.loader is not None
+legacy_smoke = importlib.util.module_from_spec(LEGACY_SPEC)
+LEGACY_SPEC.loader.exec_module(legacy_smoke)
+
+
+@pytest.mark.parametrize("module", [smoke, legacy_smoke])
+def test_request_json_sends_content_type_only_when_body_is_present(monkeypatch, module):
+    seen = []
+
+    class _Response:
+        status = 204
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def read(self):
+            return b""
+
+    def fake_urlopen(request, timeout):
+        seen.append(request)
+        return _Response()
+
+    monkeypatch.setattr(module, "urlopen", fake_urlopen)
+
+    module.request_json(
+        "https://sg.test/sgapi", "synthetic-admin-key", "parwa-test",
+        "DELETE", "/v1/resources/temp", allowed=(204,),
+    )
+    assert seen[-1].get_header("Content-type") is None
+
+    module.request_json(
+        "https://sg.test/sgapi", "synthetic-admin-key", "parwa-test",
+        "POST", "/v1/resources", body={"name": "synthetic"}, allowed=(204,),
+    )
+    assert seen[-1].get_header("Content-type") == "application/json"
+
+
 def test_superglue_connection_payload_extracts_connection_id():
     payload = {
         "success": True,
