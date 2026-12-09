@@ -27,11 +27,13 @@ test('customer can connect, verify, reload, and disconnect SendGrid against the 
 
   await page.goto('/dashboard/integrations');
   const sendgridCard = page.getByTestId('integration-card-sendgrid');
-  await expect(sendgridCard.getByRole('button', { name: 'Connect' })).toBeVisible();
+  await expect(sendgridCard).toBeVisible();
 
-  await sendgridCard.getByRole('button', { name: 'Connect' }).click();
-  await expect(page.getByText('Connect SendGrid')).toBeVisible();
-  await page.getByPlaceholder('sk_••••••••••••').fill(apiKey as string);
+  // The current dashboard renders Superglue catalogue credentials inline.
+  await sendgridCard.getByRole('button').first().click();
+  const apiKeyInput = sendgridCard.locator('input[type="password"]').first();
+  await expect(apiKeyInput).toBeVisible();
+  await apiKeyInput.fill(apiKey as string);
 
   const createResponsePromise = page.waitForResponse((response) =>
     new URL(response.url()).pathname === '/api/superglue/systems'
@@ -42,7 +44,7 @@ test('customer can connect, verify, reload, and disconnect SendGrid against the 
     && response.request().method() === 'POST',
   );
 
-  await page.getByRole('button', { name: 'Connect & Verify' }).click();
+  await sendgridCard.getByRole('button', { name: 'Connect & Verify' }).click();
 
   const createResponse = await createResponsePromise;
   expect(createResponse.status()).toBe(201);
@@ -52,25 +54,26 @@ test('customer can connect, verify, reload, and disconnect SendGrid against the 
   const providerTestResult = await providerTestResponse.json();
   expect(providerTestResult.works, 'SendGrid must accept the read-only account check').toBe(true);
 
-  const connectedButton = sendgridCard.getByRole('button', { name: 'Connected — Click to disconnect' });
-  await expect(connectedButton).toBeVisible({ timeout: 30000 });
+  await expect(sendgridCard.getByRole('button', { name: 'Update & Verify' })).toBeVisible({ timeout: 30000 });
+  await expect(sendgridCard.getByRole('button', { name: 'Disconnect' })).toBeVisible();
 
-  // Verify the persisted connection is still visible after a full page reload.
+  // Verify the persisted connection is still available after a full page reload.
   await page.reload();
-  await expect(
-    page.getByTestId('integration-card-sendgrid').getByRole('button', { name: 'Connected — Click to disconnect' }),
-  ).toBeVisible({ timeout: 30000 });
+  const reloadedCard = page.getByTestId('integration-card-sendgrid');
+  await expect(reloadedCard).toBeVisible({ timeout: 30000 });
+  await reloadedCard.getByRole('button').first().click();
+  await expect(reloadedCard.getByRole('button', { name: 'Update & Verify' })).toBeVisible({ timeout: 30000 });
+  await expect(reloadedCard.getByRole('button', { name: 'Disconnect' })).toBeVisible();
 
   const deleteResponsePromise = page.waitForResponse((response) =>
     new URL(response.url()).pathname === '/api/superglue/systems/sendgrid'
     && response.request().method() === 'DELETE',
   );
-  await page.getByTestId('integration-card-sendgrid')
-    .getByRole('button', { name: 'Connected — Click to disconnect' }).click();
+  await reloadedCard.getByRole('button', { name: 'Disconnect' }).click();
 
   const deleteResponse = await deleteResponsePromise;
   expect(deleteResponse.status()).toBe(200);
   await expect(
-    page.getByTestId('integration-card-sendgrid').getByRole('button', { name: 'Connect' }),
+    reloadedCard.getByRole('button', { name: 'Connect & Verify' }),
   ).toBeVisible({ timeout: 30000 });
 });
