@@ -1352,7 +1352,7 @@ async def verify_custom_provider_via_superglue(
     auth_type: str,
     credentials: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Verify a customer-defined provider by executing its probe through Superglue.
+    """Verify a customer-defined provider using a temporary saved Superglue tool.
 
     Secrets are referenced from the tenant-namespaced Superglue System record.
     PARWA never sends the provider request directly from this verification path.
@@ -1365,6 +1365,7 @@ async def verify_custom_provider_via_superglue(
     try:
         from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
         import re
+        import asyncio
 
         remote_id = namespaced_system_id(system_id, tenant_id)
         credential_values = credentials if isinstance(credentials, dict) else {}
@@ -1425,7 +1426,8 @@ async def verify_custom_provider_via_superglue(
             return {"success": False, "error": "The provider test URL must be a public HTTPS URL"}
 
         base_url, _ = _get_config()
-        tool_id = f"tenant_{tenant_id}__parwa-connectivity-check-{uuid.uuid4().hex}"
+        tool_id = namespaced_system_id(f"parwa-provider-check-{uuid.uuid4().hex}", tenant_id)
+        tool_path = f"{base_url}/v1/tools/{quote(tool_id, safe='')}"
         tool = {
             "id": tool_id,
             "name": "PARWA provider credential check",
@@ -1440,52 +1442,105 @@ async def verify_custom_provider_via_superglue(
                     "method": "GET",
                     "url": target_url,
                     "headers": headers,
-                    "captureHttpResponse": True,
                 },
             }],
         }
+
+        result: Dict[str, Any] = {"success": False, "status_code": None}
+        tool_created = False
+        cleanup_failed = False
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
-            response = await client.post(
-                f"{base_url}/v1/tools/run",
-                headers=_system_headers(),
-                json={
-                    "tool": tool,
-                    "payload": {},
-                    "options": {"timeout": 30, "includeStepResultData": True},
-                },
-            )
-        if response.status_code != 200:
-            return {"success": False, "status_code": None,
-                    "error": f"Superglue provider verification returned HTTP {response.status_code}"}
+            try:
+                create_response = await client.post(
+                    f"{base_url}/v1/tools",
+                    headers=_system_headers(),
+                    json=tool,
+                )
+                if create_response.status_code not in (200, 201):
+                    result["error"] = f"Superglue could not create the temporary provider check (HTTP {create_response.status_code})"
+                    return result
+                tool_created = True
 
-        payload = response.json()
-        run_status = str(payload.get("status") or "").lower()
-        step_results = payload.get("stepResults")
-        if not isinstance(step_results, list):
-            step_results = []
-        step = next(
-            (item for item in step_results
-             if isinstance(item, dict) and item.get("stepId") == "verify_provider"),
-            {},
-        )
-        http_metadata = step.get("http") if isinstance(step.get("http"), dict) else {}
-        status_code = http_metadata.get("statusCode")
-        try:
-            status_code = int(status_code) if status_code is not None else None
-        except (TypeError, ValueError):
-            status_code = None
+                run_response = await client.post(
+                    f"{tool_path}/run",
+                    headers=_system_headers(),
+                    json={"inputs": {}, "options": {"timeout": 30}},
+                )
+                if run_response.status_code not in (200, 202):
+                    result["error"] = f"Superglue provider check could not run (HTTP {run_response.status_code})"
+                    return result
+                payload = run_response.json()
+                run_status = str(payload.get("status") or "").lower()
+                run_id = payload.get("runId") or payload.get("run_id")
+                for _ in range(30):
+                    if run_status not in {"running", "queued", "pending"}:
+                        break
+                    if not run_id:
+                        break
+                    await asyncio.sleep(2)
+                    poll_response = await client.get(
+                        f"{base_url}/v1/runs/{quote(str(run_id), safe='')}",
+                        headers=_system_headers(),
+                    )
+                    if poll_response.status_code != 200:
+                        break
+                    payload = poll_response.json()
+                    run_status = str(payload.get("status") or "").lower()
 
-        if status_code is None:
-            return {"success": False, "status_code": None,
-                    "error": "Superglue did not return the provider HTTP status; refusing to mark this connection verified"}
-        success = (run_status in {"success", "completed"}
-                   and step.get("success") is True and status_code == 200)
-        return {
-            "success": success,
-            "status_code": status_code,
-            "message": ("Provider authentication verified through Superglue"
-                        if success else f"Provider authentication check returned HTTP {status_code}"),
-        }
+                step_results = payload.get("stepResults")
+                if not isinstance(step_results, list):
+                    step_results = []
+                step = next(
+                    (
+                        item for item in step_results
+                        if isinstance(item, dict) and item.get("stepId") == "verify_provider"
+                    ),
+                    {},
+                )
+                http_metadata = step.get("http") if isinstance(step.get("http"), dict) else {}
+                status_code = http_metadata.get("statusCode")
+                try:
+                    status_code = int(status_code) if status_code is not None else None
+                except (TypeError, ValueError):
+                    status_code = None
+
+                step_success = step.get("success") if step else None
+                run_data = payload.get("data")
+                has_result_data = isinstance(run_data, dict) or isinstance(step.get("data"), (dict, str, list))
+                success = (
+                    run_status in {"success", "completed"}
+                    and step_success is not False
+                    and has_result_data
+                    and (status_code is None or status_code == 200)
+                )
+                result.update({
+                    "success": success,
+                    "status_code": status_code,
+                    "message": (
+                        "Provider authentication verified through Superglue"
+                        if success else f"Superglue provider check did not succeed (status={run_status or 'unknown'})"
+                    ),
+                })
+            except Exception as exc:
+                logger.warning("superglue_provider_verification_failed error_type=%s", type(exc).__name__)
+                result["error"] = "Superglue could not complete the provider verification request"
+            finally:
+                if tool_created:
+                    try:
+                        delete_response = await client.delete(
+                            tool_path,
+                            headers=_system_headers(),
+                        )
+                        if delete_response.status_code not in (200, 204, 404):
+                            cleanup_failed = True
+                    except Exception:
+                        cleanup_failed = True
+
+        if cleanup_failed:
+            logger.warning("superglue_provider_check_cleanup_failed")
+            result["success"] = False
+            result["error"] = "Superglue could not remove the temporary provider verification tool"
+        return result
     except ValueError as exc:
         return {"success": False, "error": str(exc)[:180]}
     except Exception as exc:
