@@ -1363,7 +1363,7 @@ async def verify_custom_provider_via_superglue(
         return {"success": False, "error": "Tenant context is required"}
 
     try:
-        from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
+        from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
         import re
 
         remote_id = namespaced_system_id(system_id, tenant_id)
