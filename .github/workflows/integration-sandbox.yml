@@ -32,15 +32,17 @@ jobs:
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
           CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
+          BUILDER_API_URL: ${{ secrets.BUILDER_API_URL }}
+          BUILDER_API_KEY: ${{ secrets.BUILDER_API_KEY }}
         run: |
           set -eu
           missing=""
-          for name in SUPERGLUE_AUTH_TOKEN CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
+          for name in SUPERGLUE_AUTH_TOKEN CRM_ANALYSER_URL CRM_ANALYSER_API_KEY BUILDER_API_URL BUILDER_API_KEY; do
             eval "value=\${$name:-}"
             if [ -z "$value" ]; then missing="$missing $name"; fi
           done
           if [ -n "$missing" ]; then
-            echo "::error::Live Superglue/CRM Analyser checks are blocked; missing existing runtime values:$missing"
+            echo "::error::Service preflight is blocked; missing runtime values:$missing"
             exit 1
           fi
 
@@ -56,20 +58,27 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Run live Superglue and CRM Analyser checks
+      - name: Run isolated live service checks
         env:
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
           CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
+          BUILDER_API_URL: ${{ secrets.BUILDER_API_URL }}
+          BUILDER_API_KEY: ${{ secrets.BUILDER_API_KEY }}
+          PARWA_E2E_ALLOW_MUTATIONS: "true"
         run: |
+          # Phase 0 authenticates with Superglue and confirms its live tool list.
           python scripts/production_e2e_test.py --phase 0
+          # Phase 2 submits synthetic-only tickets to CRM Analyser and validates its response.
           python scripts/production_e2e_test.py --phase 2
+          # Phase 3 creates one isolated test agent through Builder Agent.
+          python scripts/production_e2e_test.py --phase 3
 
       - name: Upload integration reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: superglue-crm-analyser-${{ github.run_id }}
+          name: parwa-live-service-checks-${{ github.run_id }}
           path: scripts/out/*.json
           if-no-files-found: ignore
           retention-days: 14
