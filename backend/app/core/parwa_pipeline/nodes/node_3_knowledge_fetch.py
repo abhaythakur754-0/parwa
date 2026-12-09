@@ -284,7 +284,7 @@ def _annotate_tenant_kb_results(
                 prefix = f"[COMPANY {category.upper()}: {filename}]"
                 content = str(result.get("content", "") or "")
                 if not content.startswith(prefix):
-                    result["content"] = f"{prefix}\\n{content}"
+                    result["content"] = f"{prefix}\n{content}"
         enriched.append(result)
 
     return enriched
