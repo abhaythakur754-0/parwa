@@ -24,7 +24,7 @@ import logging
 import uuid
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -51,22 +51,6 @@ _kb_rebuild_cooldowns: dict = {}
 # ── Allowed File Types ─────────────────────────────────────────────
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".csv", ".md", ".json"}
-DOCUMENT_CATEGORIES = {
-    "general", "policy", "sop", "faq", "training", "product",
-    "shipping", "returns", "billing", "technical",
-}
-
-
-def _normalize_document_category(value: str | None) -> str:
-    category = str(value or "general").strip().lower()
-    if category not in DOCUMENT_CATEGORIES:
-        raise ValidationError(
-            message="Unsupported document category.",
-            details={"allowed_categories": sorted(DOCUMENT_CATEGORIES)},
-        )
-    return category
-
-
 # R-07 FIX: Max file size now configurable via KB_MAX_FILE_SIZE setting
 def _get_max_file_size() -> int:
     from app.config import get_settings
@@ -84,7 +68,6 @@ class DocumentResponse(BaseModel):
     file_type: str | None = None
     file_size: int | None = None
     status: str
-    category: str | None = None
     chunk_count: int | None = None
     error_message: str | None = None
     retry_count: int | None = None
@@ -134,7 +117,6 @@ class MessageResponse(BaseModel):
 )
 async def api_upload_document(
     file: UploadFile = File(...),
-    category: str = Form(default="general"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -149,8 +131,6 @@ async def api_upload_document(
 
     BC-001: Scoped to user's company_id.
     """
-    document_category = _normalize_document_category(category)
-
     # Validate file extension
     filename = file.filename or "unknown.txt"
     ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
@@ -201,7 +181,6 @@ async def api_upload_document(
             filename=filename,
             file_type=ext.lstrip("."),
             file_size=len(content),
-            category=document_category,
             status="completed",
             chunk_count=len(chunks_text),
         )
@@ -340,7 +319,6 @@ def api_list_documents(
             file_type=doc.file_type,
             file_size=doc.file_size,
             status=doc.status,
-            category=doc.category or "general",
             chunk_count=doc.chunk_count,
             error_message=getattr(doc, "error_message", None),
             retry_count=getattr(doc, "retry_count", None),
@@ -380,7 +358,6 @@ def api_get_document(
         file_type=doc.file_type,
         file_size=doc.file_size,
         status=doc.status,
-        category=doc.category or "general",
         chunk_count=doc.chunk_count,
         error_message=getattr(doc, "error_message", None),
         retry_count=getattr(doc, "retry_count", None),
@@ -592,7 +569,6 @@ async def api_import_text(
     body = await request.json()
     text = body.get("text", "").strip()
     title = body.get("title", "Pasted Text").strip()
-    category = _normalize_document_category(body.get("category"))
 
     if not text or len(text) < 10:
         raise HTTPException(status_code=400, detail="Text must be at least 10 characters")
@@ -609,7 +585,6 @@ async def api_import_text(
         filename=filename,
         file_size=len(text.encode('utf-8')),
         file_type="text/plain",
-        category=category,
         status="processing",
     )
     db.add(doc)
@@ -709,7 +684,6 @@ async def api_import_url(
 
     body = await request.json()
     url = body.get("url", "").strip()
-    category = _normalize_document_category(body.get("category"))
 
     if not url or not url.startswith("http"):
         raise HTTPException(status_code=400, detail="Valid URL required (must start with http:// or https://)")
@@ -723,7 +697,6 @@ async def api_import_url(
         filename=filename,
         file_size=0,
         mime_type="text/html",
-        category=category,
         status="processing",
     )
     db.add(doc)
