@@ -186,8 +186,7 @@ async def test_custom_provider_probe_fails_closed_without_result_data(monkeypatc
                 "stepResults": [{
                     "stepId": "verify_provider",
                     "success": True,
-                    "data": {"ok": True},
-                }],
+                    }],
             })
 
     _configure(monkeypatch, calls, ProbeClient(calls))
