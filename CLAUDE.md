@@ -60,20 +60,7 @@ For multi-step tasks, state a brief plan:
 
 Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
 
-## 5. Use Graphify Before Coding
-
-**Understand the codebase before you change it.**
-
-Before writing or modifying any code in this project:
-- Run `graphify query "<what you need>" --graph graphify-out/graph.json` to understand how the code connects.
-- Run `graphify explain "<node>" --graph graphify-out/graph.json` to understand a specific module and its neighbors.
-- Run `graphify affected "<file>" --depth 3 --graph graphify-out/graph.json` to find what your change might break.
-- Never assume you know the structure — query the graph first. The codebase is large and interconnected.
-- If Graphify reveals dependencies or connections you didn't expect, stop and adjust your plan.
-
-**Why:** This project has 68K+ nodes and 97K+ edges. Guessing how things connect leads to broken code. Graphify's graph already maps every function, class, and import — use it.
-
-## 6. PARWA-Specific Rules
+## 5. PARWA-Specific Rules
 
 **P-001: Two Agent Pipelines Exist**
 - PARWA Pipeline (graph_v2.py): 8-node customer-care pipeline. This is the MAIN product pipeline.
@@ -96,7 +83,7 @@ Before writing or modifying any code in this project:
 - Always connect technical decisions to business impact (revenue, customer experience, shipping speed).
 - Every code change should answer: "How does this help us ship the product?"
 
-## 7. Ponytail — Lazy Senior Dev Mode (adopted)
+## 6. Ponytail — Lazy Senior Dev Mode (adopted)
 
 This repo runs with [Ponytail](https://github.com/DietrichGebert/ponytail) (MIT).
 Before writing code, stop at the first rung that holds: (1) does this need to exist? (2) already in this codebase? reuse it. (3) stdlib? (4) native platform feature? (5) installed dependency? (6) one line? (7) only then, the minimum that works.
@@ -106,11 +93,11 @@ Before writing code, stop at the first rung that holds: (1) does this need to ex
 - Never cut validation, error handling, security, or accessibility to be lazy. Lazy about the solution, never about reading.
 - Deliberate simplifications with a real ceiling get a `ponytail:` comment naming the ceiling and the upgrade path.
 
-## 8. ECC Engineering Workflow
+## 7. ECC Engineering Workflow
 
 - `ECC.md` at the repository root is the required companion operating playbook. Read it before every substantive coding, review, testing, or deployment task, together with this file and `AGENTS.md`.
 - Apply its understand → plan → test → implement → review → verify → document cycle. Its review lenses are structured checks, not a claim that independent subagents ran.
-- `ECC.md` supplements these project rules; it does not relax Graphify, Ponytail, security, or the user's explicit workflow requirements.
+- `ECC.md` supplements these project rules; it does not relax Ponytail, security, or the user's explicit workflow requirements.
 ---
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
