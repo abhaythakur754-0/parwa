@@ -650,6 +650,12 @@ async def _revoke_tenant_integration(
         else await superglue_client.delete_system(system_id, tenant_id=tenant_id)
     )
     if not remote_result.get("success"):
+        logger.warning(
+            "superglue_tenant_system_revocation_failed",
+            tenant_id=tenant_id,
+            system_id=system_id,
+            error=str(remote_result.get("error", "unknown"))[:180],
+        )
         integration.status = "revocation_failed"
         integration.error_message = "Remote provider revocation failed; the integration remains disabled."
         IntegrationService.set_database_connection_status(
