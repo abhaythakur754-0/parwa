@@ -8,7 +8,7 @@ function seedAuthenticatedUser(context: BrowserContext) {
   return { accessToken: accessToken as string, user: JSON.parse(userJson as string) };
 }
 
-test('integrations dashboard shows CRM recommendations and one searchable provider catalogue', async ({ page, context }) => {
+test('new customer starts with CRM-only choices and does not see the wider catalogue', async ({ page, context }) => {
   const { accessToken, user } = seedAuthenticatedUser(context);
   await context.addCookies([{ name: 'parwa_at', value: accessToken, url: 'http://localhost:3000', httpOnly: true, sameSite: 'Lax' }]);
   await page.addInitScript((profile) => window.localStorage.setItem('parwa_user', JSON.stringify(profile)), user);
@@ -23,33 +23,39 @@ test('integrations dashboard shows CRM recommendations and one searchable provid
 
   await page.goto('/dashboard/integrations');
   await expect(page.getByRole('heading', { name: 'Integrations', exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Recommendations from your CRM analysis' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Browse all integrations' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Connect your CRM first' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recommendations from your CRM analysis' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Your integrations' })).toHaveCount(0);
   await expect(page.getByPlaceholder('Search integrations...')).toBeVisible();
-  await expect(page.getByText(/CRM Analyser unavailable/i).first()).toBeVisible({ timeout: 30000 });
 
   const search = page.getByPlaceholder('Search integrations...');
+  await expect(page.getByTestId('integration-card-hubspot')).toBeVisible();
   await search.fill('Shopify');
-  await expect(page.getByTestId('integration-card-shopify')).toBeVisible();
-  await search.fill('Custom SMTP');
-  const smtpCard = page.getByTestId('integration-card-custom-smtp');
-  await expect(smtpCard).toBeVisible();
-  await smtpCard.getByRole('button').first().click();
-  await expect(smtpCard.getByText('SMTP Host')).toBeVisible();
-  await expect(smtpCard.getByText('SMTP App Password')).toBeVisible();
+  await expect(page.getByTestId('integration-card-shopify')).toHaveCount(0);
+  await expect(page.getByText(/No integrations match/i)).toBeVisible();
+  await search.fill('Gmail');
+  await expect(page.getByTestId('integration-card-gmail')).toHaveCount(0);
 
-  for (const pathname of ['/api/auth/me-proxy','/api/integrations','/api/superglue/systems','/api/superglue/systems/catalog','/api/integrations/analyze','/api/integrations/analyze/stored']) {
+  for (const pathname of ['/api/auth/me-proxy','/api/integrations','/api/superglue/systems','/api/superglue/systems/catalog']) {
     await expect.poll(() => apiStatuses.get(pathname), { message: pathname + ' must be served by the isolated backend', timeout: 30000 }).toBe(200);
   }
 
   await page.reload();
-  await expect(page.getByText(/CRM Analyser unavailable/i).first()).toBeVisible({ timeout: 30000 });
+  await expect(page.getByRole('heading', { name: 'Connect your CRM first' })).toBeVisible();
 });
 
-test('unsupported Gmail OAuth is explained and cannot create a connection', async ({ page, context }) => {
+test('a verified CRM reveals the wider catalogue; unsupported Gmail OAuth cannot create a connection', async ({ page, context }) => {
   const { accessToken, user } = seedAuthenticatedUser(context);
   await context.addCookies([{ name: 'parwa_at', value: accessToken, url: 'http://localhost:3000', httpOnly: true, sameSite: 'Lax' }]);
   await page.addInitScript((profile) => window.localStorage.setItem('parwa_user', JSON.stringify(profile)), user);
+
+  await page.route('**/api/integrations', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    await route.fulfill({
+      status: 200,
+      json: [{ id: 'hubspot-e2e', type: 'hubspot', name: 'HubSpot E2E', status: 'active' }],
+    });
+  });
 
   let createRequests = 0;
   let oauthPopups = 0;
@@ -62,6 +68,8 @@ test('unsupported Gmail OAuth is explained and cannot create a connection', asyn
   page.on('popup', () => { oauthPopups += 1; });
 
   await page.goto('/dashboard/integrations');
+  await expect(page.getByRole('heading', { name: 'Recommendations from your CRM analysis' })).toBeVisible();
+  await expect(page.getByTestId('integration-card-shopify')).toBeVisible();
   const gmailCard = page.getByTestId('integration-card-gmail');
   await expect(gmailCard).toBeVisible();
   await gmailCard.getByRole('button').first().click();
@@ -84,7 +92,10 @@ test('customer can connect, verify, reload, and disconnect a catalogue provider 
 
   await page.route('**/api/integrations', async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
-    await route.fulfill({ status: 200, json: [] });
+    await route.fulfill({
+      status: 200,
+      json: [{ id: 'hubspot-e2e', type: 'hubspot', name: 'HubSpot E2E', status: 'active' }],
+    });
   });
   await page.route('**/api/superglue/systems/catalog', async (route) => {
     await route.fulfill({
