@@ -1520,12 +1520,36 @@ async def verify_custom_provider_via_superglue(
                     and status_code is not None
                     and 200 <= status_code < 300
                 )
+                failure_detail = ""
+                for candidate in (
+                    step.get("error") if isinstance(step, dict) else None,
+                    step.get("message") if isinstance(step, dict) else None,
+                    payload.get("error"),
+                    payload.get("message"),
+                ):
+                    if isinstance(candidate, str) and candidate.strip():
+                        failure_detail = candidate.strip()
+                        break
+                # Diagnostics must never echo credentials or Authorization headers.
+                failure_detail = re.sub(
+                    r"(?i)(authorization|api[_-]?key|access[_-]?token|password|secret)\\s*[:=]\\s*[^,\\s}]+",
+                    r"\\1=[REDACTED]",
+                    failure_detail,
+                )
+                failure_detail = re.sub(r"(?i)Bearer\\s+[^,\\s}]+", "Bearer [REDACTED]", failure_detail)
+                diagnostic = (
+                    f"status={run_status or 'unknown'}, "
+                    f"http_status={status_code if status_code is not None else 'unknown'}, "
+                    f"step_success={step_success}"
+                )
+                if failure_detail:
+                    diagnostic += f", detail={failure_detail[:140]}"
                 result.update({
                     "success": success,
                     "status_code": status_code,
                     "message": (
                         "Provider authentication verified through Superglue"
-                        if success else f"Superglue provider check did not succeed (status={run_status or 'unknown'})"
+                        if success else f"Superglue provider check did not succeed ({diagnostic})"
                     ),
                 })
             except Exception as exc:
@@ -1540,6 +1564,31 @@ async def verify_custom_provider_via_superglue(
                         )
                         if delete_response.status_code not in (200, 204, 404):
                             cleanup_failed = True
+                            if delete_response.status_code == 400:
+                                # Some Superglue OSS gateways reject DELETE for saved tools.
+                                # Fall back to archive and confirm the tool is no longer active.
+                                archive_response = await client.put(
+                                    tool_path,
+                                    headers=_system_headers(),
+                                    json={"archived": True},
+                                )
+                                if archive_response.status_code == 200:
+                                    list_response = await client.get(
+                                        f"{base_url}/v1/tools",
+                                        headers=_system_headers(),
+                                    )
+                                    if list_response.status_code == 200:
+                                        listed_payload = list_response.json()
+                                        active_rows = listed_payload.get("data", listed_payload)
+                                        if isinstance(active_rows, dict):
+                                            active_rows = active_rows.get("items", active_rows.get("tools", []))
+                                        cleanup_failed = (
+                                            not isinstance(active_rows, list)
+                                            or any(
+                                                isinstance(item, dict) and item.get("id") == tool_id
+                                                for item in active_rows
+                                            )
+                                        )
                     except Exception:
                         cleanup_failed = True
 
