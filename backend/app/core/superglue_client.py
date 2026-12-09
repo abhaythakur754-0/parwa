@@ -1532,11 +1532,11 @@ async def verify_custom_provider_via_superglue(
                         break
                 # Diagnostics must never echo credentials or Authorization headers.
                 failure_detail = re.sub(
-                    r"(?i)(authorization|api[_-]?key|access[_-]?token|password|secret)\\s*[:=]\\s*[^,\\s}]+",
-                    r"\\1=[REDACTED]",
+                    r"(?i)(authorization|api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*[^,\s}]+",
+                    r"\1=[REDACTED]",
                     failure_detail,
                 )
-                failure_detail = re.sub(r"(?i)Bearer\\s+[^,\\s}]+", "Bearer [REDACTED]", failure_detail)
+                failure_detail = re.sub(r"(?i)Bearer\s+[^,\s}]+", "Bearer [REDACTED]", failure_detail)
                 diagnostic = (
                     f"status={run_status or 'unknown'}, "
                     f"http_status={status_code if status_code is not None else 'unknown'}, "
