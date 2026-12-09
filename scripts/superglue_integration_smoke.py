@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -60,6 +61,26 @@ def request_json(base, token, session, method, path, body=None, allowed=(200,), 
         raise RuntimeError(f"{method} {path}: response was not JSON") from exc
 
 
+def _wait_for_terminal_run(base, token, session, initial):
+    """Poll asynchronous Superglue executions to a terminal status."""
+    run = initial
+    status = str(run.get("status", "")).lower()
+    run_id = run.get("runId") or run.get("run_id")
+    if status in {"running", "queued", "pending"} and not run_id:
+        raise RuntimeError("Superglue returned a running probe without a run ID")
+    for _ in range(30):
+        if status not in {"running", "queued", "pending"}:
+            break
+        time.sleep(2)
+        _, run = request_json(
+            base, token, session, "GET",
+            "/v1/runs/" + quote(str(run_id), safe=""),
+            allowed=(200,),
+        )
+        status = str(run.get("status", "")).lower()
+    return run
+
+
 def _run_inline_probe(base, token, session, system_id, url, headers):
     """Run one disposable, read-only request tool through Superglue."""
     tool = {
@@ -80,7 +101,7 @@ def _run_inline_probe(base, token, session, system_id, url, headers):
             },
         }],
     }
-    _, run = request_json(
+    _, initial = request_json(
         base,
         token,
         session,
@@ -91,23 +112,34 @@ def _run_inline_probe(base, token, session, system_id, url, headers):
             "payload": {},
             "options": {"timeout": 30, "includeStepResultData": True},
         },
-        (200,),
+        (200, 202),
         include_error_detail=True,
     )
-    if str(run.get("status", "")).lower() not in {"success", "completed"}:
-        raise RuntimeError("Inline Superglue credential probe did not succeed")
+    run = _wait_for_terminal_run(base, token, session, initial)
+    run_status = str(run.get("status", "")).lower()
     step_results = run.get("stepResults")
     if not isinstance(step_results, list):
-        raise RuntimeError("Inline Superglue credential probe returned no step results")
+        step_results = []
     step = next(
         (item for item in step_results if isinstance(item, dict) and item.get("stepId") == "credential_probe"),
-        None,
+        {},
     )
-    if not step or step.get("success") is not True:
-        raise RuntimeError("Inline Superglue credential probe step failed")
     http_metadata = step.get("http") if isinstance(step.get("http"), dict) else {}
-    if http_metadata.get("statusCode") != 200:
-        raise RuntimeError("Inline Superglue credential probe did not return HTTP 200")
+    status_code = http_metadata.get("statusCode")
+    if run_status not in {"success", "completed"}:
+        raise RuntimeError(
+            "Inline Superglue probe finished unsuccessfully "
+            f"(status={run_status or 'unknown'}, http_status={status_code or 'unavailable'}, "
+            f"step_success={step.get('success')})"
+        )
+    if step.get("success") is not True:
+        raise RuntimeError(
+            f"Inline Superglue probe step failed (http_status={status_code or 'unavailable'})"
+        )
+    if status_code != 200:
+        raise RuntimeError(
+            f"Inline Superglue probe did not expose HTTP 200 (http_status={status_code or 'unavailable'})"
+        )
     data = step.get("data")
     if not isinstance(data, dict):
         data = run.get("data")
