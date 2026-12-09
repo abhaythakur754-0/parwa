@@ -320,7 +320,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
     if (
       system.connection_supported === false
       || system.auth_type === 'oauth'
-      || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql')
+      || (system.auth_type === 'database' && !['postgres', 'postgresql', 'mongodb', 'sqlserver'].includes(system.db_type || ''))
     ) {
       toast.error(system.unsupported_reason || 'This connection method is not supported by the current service configuration.');
       return;
@@ -856,7 +856,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           {([
                             ['db_host', 'Database host', 'db.example.com'],
-                            ['db_port', 'Port', system.db_type === 'mysql' ? '3306' : system.db_type === 'mongodb' ? '27017' : '5432'],
+                            ['db_port', 'Port', system.db_type === 'mongodb' ? '27017' : system.db_type === 'sqlserver' ? '1433' : system.db_type === 'mysql' ? '3306' : '5432'],
                             ['db_name', 'Database name', 'customer_support'],
                             ['db_username', 'Read-only username', 'parwa_readonly'],
                             ['db_password', 'Password', ''],
@@ -874,7 +874,7 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                           <input type={field.type === 'password' ? 'password' : 'text'} value={values[field.key] || ''} onChange={(event) => handleFieldChange(system.id, field.key, event.target.value)} placeholder={field.placeholder || ''} className="w-full px-3 py-2 rounded-lg bg-white/[0.03] border border-white/[0.08] text-sm text-white" />
                         </div>
                       ))}
-                      {(!system.connection_supported || system.auth_type === 'oauth' || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql')) && (
+                      {(!system.connection_supported || system.auth_type === 'oauth' || (system.auth_type === 'database' && !['postgres', 'postgresql', 'mongodb', 'sqlserver'].includes(system.db_type || ''))) && (
                         <p className="text-xs text-amber-300" role="status">
                           {system.unsupported_reason || "This connection method is not supported by the current service configuration."}
                         </p>
@@ -882,8 +882,8 @@ export function IntegrationStep({ focusKey, focusName, focusCategory, focusGuida
                       {verifyResult && <p className={verifyResult.verified ? 'text-xs text-emerald-400' : 'text-xs text-red-400'}>{verifyResult.message}</p>}
                       {existing && <p className="text-[11px] text-zinc-500">Enter fresh credentials to update this saved connection and verify it again.</p>}
                       <div className="flex flex-wrap gap-2">
-                        <button type="button" onClick={() => handleSuperglueCatalogConnect(system)} disabled={system.connection_supported === false || system.auth_type === 'oauth' || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql') || Boolean(savingKey === system.id) || Boolean(fields.some((field) => field.required && !values[field.key]?.trim()))} className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-500/20 text-violet-300 text-xs font-medium border border-violet-500/30 disabled:opacity-50">
-                          {savingKey === system.id ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving...</> : (system.connection_supported === false || system.auth_type === 'oauth' || (system.auth_type === 'database' && system.db_type !== 'postgres' && system.db_type !== 'postgresql')) ? "Not available" : <><ShieldCheck className="w-3.5 h-3.5" /> {existing ? (['active', 'verified', 'connected'].includes(existing.status) ? 'Update & Verify' : 'Reconnect & Verify') : 'Connect & Verify'}</>}
+                        <button type="button" onClick={() => handleSuperglueCatalogConnect(system)} disabled={system.connection_supported === false || system.auth_type === 'oauth' || (system.auth_type === 'database' && !['postgres', 'postgresql', 'mongodb', 'sqlserver'].includes(system.db_type || '')) || Boolean(savingKey === system.id) || Boolean(fields.some((field) => field.required && !values[field.key]?.trim()))} className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-500/20 text-violet-300 text-xs font-medium border border-violet-500/30 disabled:opacity-50">
+                          {savingKey === system.id ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving...</> : (system.connection_supported === false || system.auth_type === 'oauth' || (system.auth_type === 'database' && !['postgres', 'postgresql', 'mongodb', 'sqlserver'].includes(system.db_type || ''))) ? "Not available" : <><ShieldCheck className="w-3.5 h-3.5" /> {existing ? (['active', 'verified', 'connected'].includes(existing.status) ? 'Update & Verify' : 'Reconnect & Verify') : 'Connect & Verify'}</>}
                         </button>
                         {existing && <button type="button" onClick={() => handleDisconnectIntegration(existing)} disabled={disconnectingId === existing.id} className="px-4 py-2 rounded-lg border border-red-500/20 text-red-300 text-xs disabled:opacity-50">{disconnectingId === existing.id ? 'Disconnecting...' : 'Disconnect'}</button>}
                       </div>

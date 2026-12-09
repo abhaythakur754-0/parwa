@@ -123,6 +123,7 @@ POPULAR_SYSTEMS: List[Dict[str, Any]] = [
     {"id": "postgres",     "name": "PostgreSQL",        "icon": "🗄️", "url_hint": "", "category": "Database",       "auth_type": "database", "db_type": "postgresql"},
     {"id": "mysql",        "name": "MySQL",             "icon": "🗄️", "url_hint": "", "category": "Database",       "auth_type": "database", "db_type": "mysql"},
     {"id": "mongodb",      "name": "MongoDB",           "icon": "🍃", "url_hint": "", "category": "Database",       "auth_type": "database", "db_type": "mongodb"},
+    {"id": "sqlserver",    "name": "SQL Server",        "icon": "🗄️", "url_hint": "", "category": "Database",       "auth_type": "database", "db_type": "sqlserver"},
     {"id": "supabase-db",  "name": "Supabase Database", "icon": "⚡", "url_hint": "", "category": "Database",       "auth_type": "database", "db_type": "postgresql"},
 
     # ── Data Warehouses (database form + extra fields) ──
@@ -148,7 +149,13 @@ CRM_SYSTEM_IDS = {"hubspot", "zendesk", "salesforce", "freshdesk", "zoho", "pipe
 
 # Systems that are database-type — these get a DBConnection record +
 # Superglue auto-reads the schema + generates query tools.
-DATABASE_SYSTEM_IDS = {"postgres", "mysql", "mongodb", "snowflake", "bigquery", "supabase-db"}
+DATABASE_SYSTEM_IDS = {"postgres", "mysql", "mongodb", "sqlserver", "snowflake", "bigquery", "supabase-db"}
+
+# Protocols supported by the connected Superglue runtime and implemented below.
+# Other catalogue entries remain visible but are explicitly disabled until their
+# runtime connection and schema probes are implemented and verified.
+SUPPORTED_DATABASE_TYPES = {"postgres", "postgresql", "mongodb", "sqlserver", "mssql"}
+
 
 def _provider_test_catalog_key(system_id: str) -> str:
     """Map dashboard aliases onto the existing provider health checks."""
@@ -184,6 +191,30 @@ def _normalize_razorpay_credentials(credentials: Dict[str, Any]) -> Dict[str, An
         "api_secret": str(key_secret or ""),
     }
 
+
+
+def _database_system_url(
+    system_id: str, db_type: str, host: str, port: int, database: str,
+) -> str:
+    """Build a Superglue protocol URL using secret references, never raw credentials."""
+    from urllib.parse import quote
+
+    normalized = str(db_type or "").lower()
+    safe_host = str(host or "").strip()
+    if not safe_host or any(char in safe_host for char in ("/", "\\\\", "?", "#", "@")):
+        raise ValueError("Database host must be a hostname or IP address, not a URL")
+    safe_database = quote(str(database or ""), safe="")
+    username = f"<<{system_id}_username>>"
+    password = f"<<{system_id}_password>>"
+    if normalized in {"postgres", "postgresql"}:
+        scheme, suffix = "postgresql", ""
+    elif normalized in {"sqlserver", "mssql"}:
+        scheme, suffix = "mssql", ""
+    elif normalized == "mongodb":
+        scheme, suffix = "mongodb", "?authSource=admin"
+    else:
+        raise ValueError(f"Unsupported Superglue database protocol: {normalized or 'unknown'}")
+    return f"{scheme}://{username}:{password}@{safe_host}:{int(port)}/{safe_database}{suffix}"
 
 
 # ── Pydantic models ───────────────────────────────────────────────────
@@ -246,11 +277,11 @@ async def get_catalog() -> CatalogResponse:
                 "Managed OAuth is not available in the connected Superglue API. "
                 "Use a provider API token through its supported connector, or a custom REST connector."
             )
-        elif auth_type == "database" and db_type not in {"postgres", "postgresql"}:
+        elif auth_type == "database" and db_type not in SUPPORTED_DATABASE_TYPES:
             supported = False
             reason = (
                 f"Automatic {db_type or 'database'} connections are not supported by this Superglue runtime yet. "
-                "PostgreSQL schema discovery is currently supported."
+                "PostgreSQL, SQL Server and MongoDB schema discovery are currently supported."
             )
         elif item.get("id") == "custom":
             supported = False
@@ -369,7 +400,7 @@ async def create_system(
     # connection state; a green "connected" badge must mean the engine can run.
     if is_database:
         db_type = str(req.db_type or system_definition.get("db_type") or "postgresql").lower()
-        if db_type not in {"postgres", "postgresql"}:
+        if db_type not in SUPPORTED_DATABASE_TYPES:
             raise HTTPException(
                 status_code=501,
                 detail=(
@@ -377,7 +408,10 @@ async def create_system(
                     "PostgreSQL is currently supported; this connection was not saved."
                 ),
             )
-        db_type = "postgresql"
+        if db_type in {"postgres", "postgresql"}:
+            db_type = "postgresql"
+        elif db_type == "mssql":
+            db_type = "sqlserver"
         if not req.db_host or not req.db_name or not req.db_username:
             raise HTTPException(
                 status_code=400,
@@ -394,10 +428,12 @@ async def create_system(
             "password": req.db_password or "",
             "readonly": True,
         })
-        req.url = (
-            f"postgresql://<<{superglue_system_id}_username>>:<<{superglue_system_id}_password>>"
-            f"@{req.db_host}:{db_port}/{req.db_name}"
-        )
+        try:
+            req.url = _database_system_url(
+                superglue_system_id, db_type, req.db_host, db_port, req.db_name,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         req.credentials = db_credentials
         req.metadata["system_type"] = "database"
         req.metadata["db_type"] = db_type
@@ -478,7 +514,7 @@ async def create_system(
             db=db,
             company_id=tenant_id,
             name=req.name,
-            db_type=req.db_type or "postgresql",
+            db_type=db_type,
             db_host=req.db_host,
             db_port=db_port,
             db_name=req.db_name,
@@ -500,9 +536,11 @@ async def create_system(
     if is_database:
         from app.core.schema_metadata import count_schema_objects
 
+        discovered_schema = schema_discovery.get("schema") or {}
         response_metadata["schema_discovery"] = {
             "status": "verified" if schema_discovery.get("success") else "pending",
-            "table_count": count_schema_objects(schema_discovery.get("schema") or {}, "tables"),
+            "table_count": count_schema_objects(discovered_schema, "tables"),
+            "collection_count": count_schema_objects(discovered_schema, "collections"),
             "error": schema_discovery.get("error"),
         }
     return SystemResponse(

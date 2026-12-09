@@ -84,6 +84,97 @@ async def test_postgres_schema_probe_uses_tenant_system_and_read_only_metadata_q
 
 
 @pytest.mark.asyncio
+async def test_sqlserver_schema_probe_uses_read_only_information_schema_query(monkeypatch):
+    captured = {}
+    system_id = "tenant_tenant-123__sqlserver"
+    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
+    monkeypatch.setattr(superglue_client, "_get_config", lambda: ("https://sg.test/sgapi", "admin-secret"))
+    monkeypatch.setattr(superglue_client, "_session_headers", lambda: {"x-session-id": "parwa-test"})
+    client = _Client(
+        _Response(200, {"success": True, "data": {
+            "id": system_id,
+            "url": f"mssql://<<{system_id}_username>>:<<{system_id}_password>>@db.test:1433/app",
+        }}),
+        _Response(200, {"status": "success", "data": [
+            {"table_schema": "dbo", "table_name": "customers", "column_name": "id", "data_type": "uniqueidentifier"},
+            {"table_schema": "dbo", "table_name": "customers", "column_name": "email", "data_type": "nvarchar"},
+        ], "stepResults": [{"stepId": "read_schema", "success": True}]}),
+        captured,
+    )
+    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", lambda **kwargs: client)
+
+    result = await superglue_client.analyze_db_schema(
+        db_connection_id="sqlserver", tenant_id="tenant-123",
+        db_type="sqlserver", connection_config={"host": "db.test", "readonly": True},
+    )
+
+    assert result["success"] is True
+    assert result["schema"]["database_type"] == "sqlserver"
+    assert result["schema"]["tables"][0]["name"] == "customers"
+    request = captured["post"]
+    assert request["json"]["tool"]["steps"][0]["config"]["url"].startswith("mssql://")
+    query = request["json"]["tool"]["steps"][0]["config"]["body"]
+    assert "INFORMATION_SCHEMA.COLUMNS" in query
+    assert "SELECT *" not in query
+
+
+@pytest.mark.asyncio
+async def test_mongodb_schema_probe_lists_collections_and_declared_fields_only(monkeypatch):
+    captured = {}
+    system_id = "tenant_tenant-123__mongodb"
+    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
+    monkeypatch.setattr(superglue_client, "_get_config", lambda: ("https://sg.test/sgapi", "admin-secret"))
+    monkeypatch.setattr(superglue_client, "_session_headers", lambda: {"x-session-id": "parwa-test"})
+    client = _Client(
+        _Response(200, {"success": True, "data": {
+            "id": system_id,
+            "url": f"mongodb://<<{system_id}_username>>:<<{system_id}_password>>@db.test:27017/app?authSource=admin",
+        }}),
+        _Response(200, {"status": "success", "stepResults": [{
+            "stepId": "read_schema", "success": True, "data": {"collections": [{
+                "name": "customers",
+                "options": {"validator": {"$jsonSchema": {"properties": {
+                    "email": {"bsonType": "string"},
+                    "created_at": {"bsonType": "date"},
+                }}}},
+            }]},
+        }]}),
+        captured,
+    )
+    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", lambda **kwargs: client)
+
+    result = await superglue_client.analyze_db_schema(
+        db_connection_id="mongodb", tenant_id="tenant-123",
+        db_type="mongodb", connection_config={"host": "db.test", "readonly": True},
+    )
+
+    assert result["success"] is True
+    assert result["schema"]["database_type"] == "mongodb"
+    assert result["schema"]["collections"] == [{
+        "name": "customers",
+        "columns": [{"name": "email", "type": "string"}, {"name": "created_at", "type": "date"}],
+    }]
+    body = captured["post"]["json"]["tool"]["steps"][0]["config"]["body"]
+    assert '"operation": "listCollections"' in body
+    assert "sample_rows" not in str(result["schema"])
+
+
+def test_database_system_url_uses_protocol_and_secret_references():
+    from app.api.superglue_systems import _database_system_url
+
+    pg = _database_system_url("tenant_company__pg", "postgresql", "db.example.test", 5432, "support")
+    sql = _database_system_url("tenant_company__sql", "sqlserver", "db.example.test", 1433, "support")
+    mongo = _database_system_url("tenant_company__mongo", "mongodb", "db.example.test", 27017, "support")
+
+    assert pg.startswith("postgresql://<<tenant_company__pg_username>>:")
+    assert sql.startswith("mssql://<<tenant_company__sql_username>>:")
+    assert mongo.endswith("/support?authSource=admin")
+    assert "db-password-value" not in pg + sql + mongo
+    with pytest.raises(ValueError, match="hostname or IP"):
+        _database_system_url("tenant_company__pg", "postgresql", "https://db.example.test/path", 5432, "support")
+
+
+@pytest.mark.asyncio
 async def test_non_postgres_schema_probe_fails_closed_until_runtime_support_is_verified(monkeypatch):
     monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
 
@@ -270,9 +361,13 @@ async def test_superglue_catalog_marks_unsupported_auth_and_database_methods():
     systems = {system["id"]: system for system in catalog.systems}
 
     assert systems["postgres"]["connection_supported"] is True
+    assert systems["mongodb"]["connection_supported"] is True
+    assert systems["sqlserver"]["connection_supported"] is True
     assert systems["gmail"]["connection_supported"] is False
     assert systems["gmail"]["unsupported_reason"]
     assert systems["mysql"]["connection_supported"] is False
+    assert systems["snowflake"]["connection_supported"] is False
+    assert systems["bigquery"]["connection_supported"] is False
 
 
 def test_custom_provider_verification_endpoint_must_share_public_api_host(monkeypatch):

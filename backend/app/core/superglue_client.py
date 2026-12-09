@@ -1429,24 +1429,28 @@ async def analyze_db_schema(
     db_type: str,
     connection_config: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Discover PostgreSQL structure using a read-only inline Superglue tool.
+    """Discover tenant database structure through read-only Superglue protocol tools.
 
-    The OSS API has no hosted /v1/discover/db-schema route, but its tool runner
-    supports PostgreSQL request steps. The saved tenant System provides the
-    connection URL and credentials; this query reads information_schema only.
+    PostgreSQL and SQL Server expose information_schema. MongoDB exposes collection
+    names and declared JSON-schema validators. No customer rows are sampled or saved.
     """
     if not is_configured():
         return {"success": False, "schema": None, "error": "Superglue not configured"}
     if not tenant_id:
         return {"success": False, "schema": None, "error": "Tenant context is required"}
+
     normalized_type = (db_type or "").lower()
-    if normalized_type not in {"postgres", "postgresql"}:
+    if normalized_type == "postgres":
+        normalized_type = "postgresql"
+    if normalized_type == "mssql":
+        normalized_type = "sqlserver"
+    if normalized_type not in {"postgresql", "sqlserver", "mongodb"}:
         return {
             "success": False,
             "schema": None,
             "error": (
-                f"Automatic schema discovery for {db_type or 'this database'} is not yet supported "
-                "by the connected Superglue OSS execution runtime. The connection remains unverified."
+                f"Automatic schema discovery for {db_type or 'this database'} is not supported "
+                "by the configured Superglue runtime. The connection remains unverified."
             ),
         }
 
@@ -1459,34 +1463,53 @@ async def analyze_db_schema(
             "error": system_result.get("error", "Tenant database system was not found in Superglue"),
         }
     system_url = str(system_result["record"].get("url") or "")
-    if not system_url.startswith(("postgres://", "postgresql://")):
+    supported_schemes = {
+        "postgresql": ("postgres://", "postgresql://"),
+        "sqlserver": ("mssql://", "sqlserver://", "odbc://"),
+        "mongodb": ("mongodb://", "mongodb+srv://"),
+    }
+    if not system_url.startswith(supported_schemes[normalized_type]):
         return {
             "success": False,
             "schema": None,
-            "error": "The stored tenant system is not a supported PostgreSQL connection URL",
+            "error": f"The stored tenant system is not a supported {normalized_type} connection URL",
         }
 
-    query = (
-        "SELECT table_schema, table_name, column_name, data_type, ordinal_position "
-        "FROM information_schema.columns "
-        "WHERE table_schema NOT IN ('pg_catalog', 'information_schema') "
-        "ORDER BY table_schema, table_name, ordinal_position LIMIT 1000"
-    )
-    probe_id = f"parwa-schema-probe-{uuid.uuid4().hex}"
+    if normalized_type == "postgresql":
+        request_body = {"query": (
+            "SELECT table_schema, table_name, column_name, data_type, ordinal_position "
+            "FROM information_schema.columns "
+            "WHERE table_schema NOT IN ('pg_catalog', 'information_schema') "
+            "ORDER BY table_schema, table_name, ordinal_position LIMIT 1000"
+        )}
+        instruction = "Read PostgreSQL information_schema metadata only. Never read customer rows."
+    elif normalized_type == "sqlserver":
+        request_body = {"query": (
+            "SELECT TOP 1000 TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, "
+            "COLUMN_NAME AS column_name, DATA_TYPE AS data_type, ORDINAL_POSITION AS ordinal_position "
+            "FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE TABLE_SCHEMA NOT IN ('sys', 'INFORMATION_SCHEMA') "
+            "ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"
+        )}
+        instruction = "Read SQL Server INFORMATION_SCHEMA metadata only. Never read customer rows."
+    else:
+        request_body = {"operation": "listCollections"}
+        instruction = "List MongoDB collection names and declared validators only. Never read documents."
+
     tool = {
-        "id": probe_id,
-        "name": "PARWA PostgreSQL schema metadata probe",
-        "instruction": "Read PostgreSQL table and column metadata only. Never read customer rows.",
+        "id": f"parwa-schema-probe-{uuid.uuid4().hex}",
+        "name": f"PARWA {normalized_type} schema metadata probe",
+        "instruction": instruction,
         "inputSchema": {"type": "object", "properties": {}, "required": []},
         "steps": [{
             "id": "read_schema",
-            "instruction": "Read only information_schema.columns metadata.",
+            "instruction": instruction,
             "config": {
                 "type": "request",
                 "method": "POST",
                 "url": system_url,
                 "systemId": system_id,
-                "body": json.dumps({"query": query}),
+                "body": json.dumps(request_body),
             },
         }],
     }
@@ -1503,7 +1526,7 @@ async def analyze_db_schema(
             return {
                 "success": False,
                 "schema": None,
-                "error": f"Superglue PostgreSQL metadata query failed (HTTP {response.status_code})",
+                "error": f"Superglue {normalized_type} metadata discovery failed (HTTP {response.status_code})",
             }
 
         payload = response.json()
@@ -1511,7 +1534,7 @@ async def analyze_db_schema(
             return {
                 "success": False,
                 "schema": None,
-                "error": str(payload.get("error") or "Superglue PostgreSQL metadata query did not succeed")[:300],
+                "error": str(payload.get("error") or "Superglue metadata discovery did not succeed")[:300],
             }
 
         rows = None
@@ -1528,14 +1551,66 @@ async def analyze_db_schema(
             if isinstance(data, list):
                 rows = data
             elif isinstance(data, dict):
-                rows = data.get("read_schema") or data.get("rows")
+                rows = data.get("read_schema") or data.get("rows") or data.get("collections")
+
+        if normalized_type == "mongodb":
+            if isinstance(rows, dict):
+                rows = rows.get("collections") or rows.get("items")
+            if not isinstance(rows, list) or not rows:
+                return {
+                    "success": False,
+                    "schema": None,
+                    "error": "MongoDB returned no collection metadata; the database remains unverified",
+                }
+            collections = []
+            for item in rows:
+                if isinstance(item, str):
+                    collection_name, validator = item, {}
+                elif isinstance(item, dict):
+                    collection_name = item.get("name") or item.get("collection")
+                    options = item.get("options") if isinstance(item.get("options"), dict) else {}
+                    validator = options.get("validator") if isinstance(options.get("validator"), dict) else {}
+                else:
+                    continue
+                if not isinstance(collection_name, str) or not collection_name.strip():
+                    continue
+                json_schema = validator.get("$jsonSchema") if isinstance(validator, dict) else {}
+                properties = json_schema.get("properties") if isinstance(json_schema, dict) else {}
+                columns = []
+                if isinstance(properties, dict):
+                    for field_name, definition in properties.items():
+                        if isinstance(field_name, str) and isinstance(definition, dict):
+                            columns.append({
+                                "name": field_name[:200],
+                                "type": str(definition.get("bsonType") or definition.get("type") or "unknown")[:100],
+                            })
+                collection = {"name": collection_name[:200]}
+                if columns:
+                    collection["columns"] = columns[:100]
+                collections.append(collection)
+            if not collections:
+                return {
+                    "success": False,
+                    "schema": None,
+                    "error": "MongoDB metadata response contained no usable collection definitions",
+                }
+            return {"success": True, "schema": {
+                "source": "superglue",
+                "database_type": "mongodb",
+                "collections": collections[:100],
+                "summary": (
+                    f"Discovered {len(collections)} MongoDB collections using listCollections metadata. "
+                    "Field details are included only where a JSON-schema validator is declared."
+                ),
+                "analyzed_at": datetime.now(timezone.utc).isoformat(),
+            }}
+
         if not isinstance(rows, list) or not rows:
             return {
                 "success": False,
                 "schema": None,
-                "error": "PostgreSQL returned no table/column metadata; the database remains unverified",
+                "error": f"{normalized_type} returned no table/column metadata; the database remains unverified",
             }
-
         grouped: Dict[tuple, Dict[str, Any]] = {}
         for row in rows:
             if not isinstance(row, dict):
@@ -1545,38 +1620,33 @@ async def analyze_db_schema(
             column_name = str(row.get("column_name") or "")
             if not schema_name or not table_name or not column_name:
                 continue
-            key = (schema_name, table_name)
-            table = grouped.setdefault(key, {
-                "schema": schema_name,
-                "name": table_name,
-                "columns": [],
+            table = grouped.setdefault((schema_name, table_name), {
+                "schema": schema_name, "name": table_name, "columns": [],
             })
             table["columns"].append({
-                "name": column_name,
-                "type": str(row.get("data_type") or "unknown"),
+                "name": column_name[:200],
+                "type": str(row.get("data_type") or "unknown")[:100],
             })
-
         tables = list(grouped.values())
         if not tables:
             return {
                 "success": False,
                 "schema": None,
-                "error": "PostgreSQL metadata response contained no usable table definitions",
+                "error": f"{normalized_type} metadata response contained no usable table definitions",
             }
-        schema = {
+        return {"success": True, "schema": {
             "source": "superglue",
-            "database_type": "postgresql",
-            "tables": tables,
-            "summary": f"Discovered {len(tables)} PostgreSQL tables using read-only information_schema metadata.",
+            "database_type": normalized_type,
+            "tables": tables[:100],
+            "summary": f"Discovered {len(tables)} {normalized_type} tables using read-only information_schema metadata.",
             "analyzed_at": datetime.now(timezone.utc).isoformat(),
-        }
-        return {"success": True, "schema": schema}
+        }}
     except Exception as exc:
         logger.warning("superglue_analyze_db_schema_error: %s", str(exc)[:200])
         return {
             "success": False,
             "schema": None,
-            "error": "Could not execute the read-only PostgreSQL schema probe",
+            "error": f"Could not execute the read-only {normalized_type} schema probe",
         }
 
 
