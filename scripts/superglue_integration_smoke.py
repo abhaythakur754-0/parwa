@@ -248,7 +248,7 @@ def main():
         if result["custom_header_credential_resolution"] != "passed":
             raise RuntimeError("Superglue did not resolve a custom-header credential reference")
 
-        query_data = _run_inline_probe(
+        query_data = _run_saved_probe(
             base, token, session, system_id,
             f"https://httpbin.org/get?parwa_probe=<<{system_id}_query_secret>>",
             {},
@@ -261,7 +261,7 @@ def main():
         if result["query_parameter_credential_resolution"] != "passed":
             raise RuntimeError("Superglue did not resolve a query-parameter credential reference")
 
-        basic_data = _run_inline_probe(
+        basic_data = _run_saved_probe(
             base, token, session, system_id,
             f"https://httpbin.org/basic-auth/{basic_username}/{basic_password}",
             {"Authorization": f"<<{system_id}_basic_auth>>"},
