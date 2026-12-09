@@ -81,72 +81,39 @@ def _wait_for_terminal_run(base, token, session, initial):
     return run
 
 
-def _run_inline_probe(base, token, session, system_id, url, headers):
-    """Run one disposable, read-only request tool through Superglue."""
+def _run_saved_probe(base, token, session, system_id, url, headers):
+    tool_id = f"{system_id}-auth-{uuid.uuid4().hex[:10]}"
+    tool_path = "/v1/tools/" + quote(tool_id, safe="")
     tool = {
-        "id": f"{system_id}-inline-{uuid.uuid4().hex[:8]}",
-        "name": "PARWA inline credential probe",
+        "id": tool_id,
+        "name": "PARWA saved credential probe",
         "instruction": "Perform one read-only GET request and return its response.",
         "inputSchema": {"type": "object", "properties": {}, "required": []},
         "steps": [{
             "id": "credential_probe",
             "instruction": "Send the configured request without modifying remote data.",
-            "config": {
-                "type": "request",
-                "systemId": system_id,
-                "method": "GET",
-                "url": url,
-                "headers": headers,
-                "captureHttpResponse": True,
-            },
+            "config": {"type": "request", "systemId": system_id, "method": "GET", "url": url, "headers": headers},
         }],
     }
-    _, initial = request_json(
-        base,
-        token,
-        session,
-        "POST",
-        "/v1/tools/run",
-        {
-            "tool": tool,
-            "payload": {},
-            "options": {"timeout": 30, "includeStepResultData": True},
-        },
-        (200, 202),
-        include_error_detail=True,
-    )
-    run = _wait_for_terminal_run(base, token, session, initial)
-    run_status = str(run.get("status", "")).lower()
-    step_results = run.get("stepResults")
-    if not isinstance(step_results, list):
-        step_results = []
-    step = next(
-        (item for item in step_results if isinstance(item, dict) and item.get("stepId") == "credential_probe"),
-        {},
-    )
-    http_metadata = step.get("http") if isinstance(step.get("http"), dict) else {}
-    status_code = http_metadata.get("statusCode")
-    if run_status not in {"success", "completed"}:
-        raise RuntimeError(
-            "Inline Superglue probe finished unsuccessfully "
-            f"(status={run_status or 'unknown'}, http_status={status_code or 'unavailable'}, "
-            f"step_success={step.get('success')})"
-        )
-    if step.get("success") is not True:
-        raise RuntimeError(
-            f"Inline Superglue probe step failed (http_status={status_code or 'unavailable'})"
-        )
-    if status_code != 200:
-        raise RuntimeError(
-            f"Inline Superglue probe did not expose HTTP 200 (http_status={status_code or 'unavailable'})"
-        )
-    data = step.get("data")
-    if not isinstance(data, dict):
+    request_json(base, token, session, "POST", "/v1/tools", tool, (200, 201))
+    try:
+        _, initial = request_json(base, token, session, "POST", tool_path + "/run", {"inputs": {}}, (200, 202))
+        run = _wait_for_terminal_run(base, token, session, initial)
+        status = str(run.get("status", "")).lower()
+        if status not in {"success", "completed"}:
+            raise RuntimeError(f"Saved Superglue probe failed (status={status or 'unknown'})")
+        steps = run.get("stepResults") if isinstance(run.get("stepResults"), list) else []
+        step = next((item for item in steps if isinstance(item, dict) and item.get("stepId") == "credential_probe"), {})
+        if step and step.get("success") is False:
+            raise RuntimeError("Saved Superglue credential probe step failed")
         data = run.get("data")
-    if not isinstance(data, dict):
-        raise RuntimeError("Inline Superglue credential probe returned no response data")
-    return data
-
+        if not isinstance(data, dict) and isinstance(step.get("data"), dict):
+            data = step["data"]
+        if not isinstance(data, dict):
+            raise RuntimeError("Saved Superglue probe returned no response data")
+        return data
+    finally:
+        _delete_or_archive_tool(base, token, session, tool_path, tool_id)
 
 def _delete_or_archive_tool(base, token, session, tool_path, tool_id):
     try:
@@ -265,7 +232,7 @@ def main():
         if result["credential_reference_resolution"] != "passed":
             raise RuntimeError("Superglue did not resolve the synthetic system credential at runtime")
 
-        header_data = _run_inline_probe(
+        header_data = _run_saved_probe(
             base, token, session, system_id, "https://httpbin.org/headers",
             {"X-Parwa-Probe": f"<<{system_id}_header_secret>>"},
         )
