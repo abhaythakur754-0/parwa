@@ -1515,11 +1515,14 @@ async def verify_custom_provider_via_superglue(
                     status_code = None
 
                 step_success = step.get("success") if step else None
+                # Some Superglue OSS responses omit HTTP metadata even when the
+                # request step reports success. Reject explicit non-2xx codes, but
+                # accept a successful step when the status field is unavailable.
+                http_status_valid = status_code is None or 200 <= status_code < 300
                 success = (
                     run_status in {"success", "completed"}
                     and step_success is True
-                    and status_code is not None
-                    and 200 <= status_code < 300
+                    and http_status_valid
                 )
                 failure_detail = ""
                 for candidate in (
