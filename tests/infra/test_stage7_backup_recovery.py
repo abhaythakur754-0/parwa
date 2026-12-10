@@ -29,6 +29,7 @@ def test_backup_image_uses_postgres17_and_bash() -> None:
     text = DOCKERFILE.read_text(encoding="utf-8")
     assert "FROM alpine:3.23" in text and "postgresql17-client" in text and "postgresql16-client" not in text
     assert "    bash \\" in text
+    assert RUN_BACKUP.read_text(encoding="utf-8").startswith("#!/bin/bash\n")
     assert "    aws-cli \\" in text
     compose = COMPOSE.read_text(encoding="utf-8")
     assert "S3_BUCKET=${S3_BUCKET:?...}" in compose
@@ -40,7 +41,7 @@ def test_backup_runner_rejects_old_client(tmp_path: pathlib.Path) -> None:
     executable(binary/"pg_dump", "#!/bin/sh\necho 'pg_dump (PostgreSQL) 16.9'\n")
     out=tmp_path/"backups"; env=os.environ.copy()
     env.update({"PATH":f"{binary}:{env.get('PATH','')}","DATABASE_URL":"postgresql://example.invalid/db","BACKUP_DIR":str(out)})
-    result=subprocess.run(["sh",str(RUN_BACKUP)],env=env,text=True,capture_output=True,timeout=10)
+    result=subprocess.run(["bash", str(RUN_BACKUP)],env=env,text=True,capture_output=True,timeout=10)
     assert result.returncode != 0 and "too old" in result.stderr
     assert not list(out.glob("parwa_backup_*.sql.gz"))
 
@@ -49,7 +50,7 @@ def test_backup_runner_writes_private_dump_and_checksum(tmp_path: pathlib.Path) 
     executable(binary/"pg_dump", "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'pg_dump (PostgreSQL) 17.6'; exit 0; fi\nprintf '%s\\n' '-- PostgreSQL database dump' 'CREATE TABLE probe (id integer);'\n")
     out=tmp_path/"backups"; env=os.environ.copy()
     env.update({"PATH":f"{binary}:{env.get('PATH','')}","DATABASE_URL":"postgresql://example.invalid/db","BACKUP_DIR":str(out)})
-    result=subprocess.run(["sh",str(RUN_BACKUP)],env=env,text=True,capture_output=True,timeout=10)
+    result=subprocess.run(["bash", str(RUN_BACKUP)],env=env,text=True,capture_output=True,timeout=10)
     assert result.returncode == 0, result.stdout+result.stderr
     dumps=list(out.glob("parwa_backup_*.sql.gz")); assert len(dumps)==1
     dump=dumps[0]
@@ -155,7 +156,7 @@ def test_backup_runner_uploads_and_verifies_encrypted_s3_objects(tmp_path: pathl
         "AWS_DEFAULT_REGION": "ap-south-1",
         "REMOTE_S3_ROOT": str(remote),
     })
-    result = subprocess.run(["sh", str(RUN_BACKUP)], env=env, text=True, capture_output=True, check=False, timeout=10)
+    result = subprocess.run(["bash", str(RUN_BACKUP)], env=env, text=True, capture_output=True, check=False, timeout=10)
     assert result.returncode == 0, result.stdout + result.stderr
     local_dump = next(backup_dir.glob("parwa_backup_*.sql.gz"))
     remote_dump = remote / "nightly" / local_dump.name

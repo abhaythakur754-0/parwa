@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # PARWA Backup Runner — create, verify, and optionally publish one PostgreSQL dump.
 set -euo pipefail
 umask 077
