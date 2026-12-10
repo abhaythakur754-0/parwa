@@ -43,3 +43,22 @@ def test_verified_schema_can_satisfy_data_need_without_new_provider():
     unverified = SimpleNamespace(status="connected", schema_analysis='{"tables":[{"name":"orders"}]}')
     assert enrich_requirements(requirements, [], [unverified])[0]["status"] == "available_not_connected"
     assert enrich_requirements(requirements, [], [verified])[0]["status"] == "already_connected"
+
+
+def test_nested_work_order_requirements_and_integration_key_alias_are_supported():
+    result = normalize_requirements({"work_order": {"data_requirements": [{
+        "id": "customer-profile", "title": "Customer profile",
+        "integration_keys": ["hubspot"], "data_entities": ["customers", "contacts"],
+    }]}})
+    assert result[0]["integration_keys"] == ["hubspot"]
+    assert result[0]["title"] == "Customer profile"
+
+def test_schema_match_requires_every_declared_entity():
+    requirements = normalize_requirements([{"id": "order-shipping", "title": "Order and shipping data",
+        "data_entities": ["orders", "shipments"]}])
+    partial = SimpleNamespace(status="verified", schema_analysis='{"tables":[{"name":"orders"}]}')
+    complete = SimpleNamespace(status="verified", schema_analysis='{"tables":[{"name":"orders"},{"name":"shipments"}]}')
+    assert enrich_requirements(requirements, [], [partial])[0]["status"] == "not_sure"
+    matched = enrich_requirements(requirements, [], [complete])[0]
+    assert matched["status"] == "already_connected"
+    assert matched["connection_evidence"] == "schema_discovered"

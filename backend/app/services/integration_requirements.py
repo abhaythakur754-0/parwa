@@ -23,11 +23,17 @@ def _provider_key(value: Any) -> str:
 def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
     """Accept supported Analyzer naming variants and retain allowlisted fields only."""
     if isinstance(payload, dict):
-        for key in ("data_requirements", "information_requirements", "required_information", "data_needs", "requirements"):
+        for key in ("data_requirements", "information_requirements", "required_information", "data_needs", "requirements", "information_needed"):
             if isinstance(payload.get(key), list):
                 payload = payload[key]
                 break
         else:
+            for nested_key in ("work_order", "analysis", "result", "data_inventory"):
+                nested = payload.get(nested_key)
+                if isinstance(nested, dict):
+                    nested_requirements = normalize_requirements(nested)
+                    if nested_requirements:
+                        return nested_requirements
             return []
     if not isinstance(payload, list):
         return []
@@ -45,7 +51,7 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
         if requirement_id in seen:
             requirement_id = f"{requirement_id}-{index + 1}"
         seen.add(requirement_id)
-        systems = item.get("suggested_systems") or item.get("suggested_sources") or item.get("platforms") or item.get("systems") or []
+        systems = item.get("suggested_systems") or item.get("suggested_sources") or item.get("suggested_providers") or item.get("recommended_systems") or item.get("data_sources") or item.get("platforms") or item.get("systems") or []
         if not isinstance(systems, list):
             systems = [systems]
         safe_systems = []
@@ -72,6 +78,7 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
             "confidence": _text(item.get("confidence"), 40),
             "evidence": _strings(item.get("evidence") or item.get("signals") or [], 10),
             "suggested_systems": safe_systems,
+            "integration_keys": [_provider_key(key) for key in _strings(item.get("integration_keys") or item.get("required_integrations") or [], 20)],
             "data_entities": _strings(item.get("data_entities") or item.get("required_data") or item.get("entities") or [], 20),
             "customer_response": response,
         })
@@ -107,15 +114,18 @@ def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[A
             for system in requirement.get("suggested_systems", []) if isinstance(system, dict)
         }
         candidate_keys.update(_provider_key(key) for key in requirement.get("integration_keys", []) if isinstance(key, str))
-        entity_match = any(
-            _schema_contains_entities(getattr(connection, "schema_analysis", None), requirement.get("data_entities") or [])
-            for connection in verified_schemas
+        required_entities = requirement.get("data_entities") or []
+        entity_match = bool(required_entities) and all(
+            any(_schema_contains_entities(getattr(connection, "schema_analysis", None), [entity]) for connection in verified_schemas)
+            for entity in required_entities
         )
-        verified = bool(candidate_keys & verified_keys) or entity_match
+        integration_match = bool(candidate_keys & verified_keys)
+        verified = integration_match or entity_match
         unverified = not verified and bool(candidate_keys & unverified_keys)
         response = requirement.get("customer_response") or {}
         requirement["status"] = "already_connected" if verified else response.get("status", "not_sure")
-        requirement["connection_state"] = "verified" if verified else "unverified" if unverified else "not_connected"
+        requirement["connection_state"] = "verified" if integration_match else "schema_discovered" if entity_match else "unverified" if unverified else "not_connected"
+        requirement["connection_evidence"] = "verified_integration" if integration_match else "schema_discovered" if entity_match else None
         requirement["connection_verified_by_parwa"] = verified
         requirement["customer_response"] = response
         result.append(requirement)

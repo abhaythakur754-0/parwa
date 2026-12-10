@@ -9,7 +9,7 @@ type AnswerStatus = 'already_provided_elsewhere' | 'available_not_connected' | '
 interface Requirement {
   id: string; title: string; description?: string; why_needed?: string; evidence?: string[];
   suggested_systems?: Array<{ key?: string; name: string }>;
-  status: AnswerStatus | 'already_connected'; connection_verified_by_parwa: boolean; connection_state?: 'verified' | 'unverified' | 'not_connected';
+  status: AnswerStatus | 'already_connected'; connection_verified_by_parwa: boolean; connection_state?: 'verified' | 'schema_discovered' | 'unverified' | 'not_connected'; connection_evidence?: 'verified_integration' | 'schema_discovered' | null;
   customer_response?: { status?: AnswerStatus; source_system?: string; notes?: string };
 }
 const ANSWERS: Array<{ value: AnswerStatus; label: string }> = [
@@ -67,7 +67,7 @@ export function IntegrationRequirementsChecklist() {
         : requirements.map((item) => {
           const answer = draftStatuses[item.id] || item.customer_response?.status || 'not_sure';
           const connected = item.status === 'already_connected';
-          const statusLabel = connected ? 'Already connected — verified by PARWA' : item.connection_state === 'unverified' ? 'Connected — verification needed' : (ANSWERS.find((option) => option.value === item.status)?.label || 'Not sure');
+          const statusLabel = connected ? (item.connection_evidence === 'schema_discovered' ? 'Already connected — matching schema found' : 'Already connected — verified by PARWA') : item.connection_state === 'unverified' ? 'Connected — verification needed' : (ANSWERS.find((option) => option.value === item.status)?.label || 'Not sure');
           return <section key={item.id} className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/50 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-medium text-white">{item.title}</h3>
               <Badge variant="outline" className={connected ? 'border-emerald-800 text-emerald-300' : 'border-zinc-700 text-zinc-300'}>{connected && <CheckCircle2 className="mr-1 h-3 w-3" />}{statusLabel}</Badge>
