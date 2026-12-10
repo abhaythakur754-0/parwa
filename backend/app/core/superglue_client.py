@@ -1515,10 +1515,9 @@ async def verify_custom_provider_via_superglue(
                     status_code = None
 
                 step_success = step.get("success") if step else None
-                # Some Superglue OSS responses omit HTTP metadata even when the
-                # request step reports success. Reject explicit non-2xx codes, but
-                # accept a successful step when the status field is unavailable.
-                http_status_valid = status_code is None or 200 <= status_code < 300
+                # A successful Superglue step is not enough: require explicit
+                # HTTP evidence from the provider and accept only a real 2xx response.
+                http_status_valid = status_code is not None and 200 <= status_code < 300
                 success = (
                     run_status in {"success", "completed"}
                     and step_success is True
@@ -1655,9 +1654,13 @@ async def delete_tenant_credentials(system_id: str, tenant_id: str) -> Dict[str,
     remote_id = namespaced_system_id(system_id, tenant_id)
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
+            # This DELETE has no request body. Sending Content-Type: application/json
+            # without a body is rejected by the deployed Superglue gateway (HTTP 400).
+            headers = _system_headers()
+            headers.pop("Content-Type", None)
             response = await client.delete(
                 f"{url}/v1/systems/{quote(remote_id, safe='')}?env=prod",
-                headers=_system_headers(),
+                headers=headers,
             )
         if response.status_code in (200, 204, 404):
             return {"success": True}
