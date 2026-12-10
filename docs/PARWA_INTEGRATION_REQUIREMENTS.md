@@ -1,0 +1,71 @@
+# PARWA integration requirements checklist
+
+## Purpose
+
+PARWA owns the customer-facing checklist and the connection evidence. The external CRM Analyser identifies what support information and systems a company may need; PARWA compares those requirements with its own tenant-scoped integrations and database schema discoveries, records customer answers, and guides connection through the existing provider catalogue and Superglue fallback.
+
+This is an extension of the existing integration flow. It does not add an agent or create a second integration registry.
+
+## Expected Analyzer payload
+
+PARWA accepts a list under `data_requirements`, `information_requirements`, `required_information`, `data_needs`, `requirements`, or `information_needed`. It also checks nested `work_order`, `analysis`, `result`, and `data_inventory` objects.
+
+Recommended shape:
+
+```json
+{
+  "data_requirements": [
+    {
+      "id": "order-status",
+      "title": "Order and shipment status",
+      "description": "The support team needs the latest order and delivery state.",
+      "why_needed": "Customers frequently ask where their order is.",
+      "category": "orders",
+      "priority": "high",
+      "confidence": "high",
+      "evidence": ["Repeated order-status questions in the analyzed support history"],
+      "suggested_systems": [
+        {"key": "shopify", "name": "Shopify", "category": "ecommerce"},
+        {"key": "shipstation", "name": "ShipStation", "category": "shipping"}
+      ],
+      "integration_keys": ["shopify", "shipstation"],
+      "data_entities": ["orders", "shipments"]
+    }
+  ]
+}
+```
+
+Requirements should be concise business-level summaries. Do not include sample customer records, ticket excerpts, credentials, raw database rows, or private field values. A suggested platform is a possibility, not proof that the company uses it. One connected system may satisfy several requirements.
+
+## Customer answer states
+
+| State | Meaning |
+|---|---|
+| `already_connected` | Computed by PARWA from verified tenant evidence; customers cannot set it directly. |
+| `already_provided_elsewhere` | Customer says the information exists in another source; PARWA still needs to verify access. |
+| `available_not_connected` | Customer says a source exists but is not connected; dashboard offers the existing connector flow. |
+| `not_sure` | Customer does not know where the information lives. |
+| `not_available` | Customer says the information is not currently available. |
+| `other` | Customer identifies a different/custom source or adds context. |
+
+The customer answer is stored as `customer_response.status`, with optional `source_system` and `notes`. A customer answer never changes PARWA's verified connection status.
+
+## PARWA evidence rules
+
+- A provider integration with status `verified` can satisfy a matching provider requirement.
+- Legacy `active` or `connected` provider rows are displayed as connected but needing verification; they are not promoted to `already_connected`.
+- A database connection can satisfy a requirement when its status is `verified` and all declared data entities are found in the sanitized schema metadata.
+- Schema discovery is evidence of structure found at discovery time. It does not prove every current read/write capability or data freshness.
+- An analyser recommendation, customer answer, provider catalogue entry, or unverified connection is never enough to mark a requirement as already connected.
+- All requirement reads and updates are scoped to the authenticated user's `company_id`; only owners/admins can use the checklist endpoints.
+
+## PARWA API
+
+- `GET /api/integrations/requirements`: return the latest saved analysis requirements reconciled with current tenant integrations and DB schema metadata.
+- `PATCH /api/integrations/requirements/{requirement_id}`: save a customer answer. The accepted customer states are `already_provided_elsewhere`, `available_not_connected`, `not_sure`, `not_available`, and `other`. Attempts to override an already-verified PARWA connection are rejected.
+
+Requirements are stored on the existing `CRMAnalysisResult.integration_requirements` JSON field, added by migration `051_integration_requirements`.
+
+## Current integration boundary
+
+The external CRM Analyser was not changed in this PARWA implementation. The current verified analyser response contract supplies integration recommendations, not the field-level requirements list above. Until the external service returns that list, the dashboard shows an explicit empty state while preserving existing integration recommendations. The next phase is to update and test the separate CRM Analyser contract using synthetic data.

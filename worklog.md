@@ -1247,3 +1247,31 @@ KNOWN REMAINING DEBT (honest, all pre-existing): ~236 first-run failures
 in app/tests chunk 1 + large pre-existing failures across tests/ tree
 (v2_unit/comprehensive baseline-verified); 8988 tests in tests/ mostly
 never bulk-run; ESLint broken (tsc used instead).
+
+
+---
+
+## 2026-12-10 — Integration requirements checklist (PARWA side)
+
+**Scope and design**
+- Continued on the existing authorized branch `two`; did not create branches/worktrees or modify `main`.
+- Read the current `SKILLS.md`, `AGENTS.md`, `CLAUDE.md`, `STATE.md`, `worklog.md`, and integration architecture/Day 1–5 documentation before editing.
+- Extended the existing `CRMAnalysisResult` persistence model rather than creating a third agent or a duplicate integration registry.
+- Added `integration_requirements` JSON storage and Alembic migration `051_integration_requirements`.
+- Added normalization/reconciliation service for future CRM Analyser requirement payloads, tenant-scoped owner/admin GET/PATCH endpoints, and focused tests.
+- Added the dashboard checklist with the six requested states: PARWA-computed already connected; already provided elsewhere; available but not connected; not sure; not available; other. Customer input cannot assert the PARWA-computed connected state.
+- Connected the “available but not connected” answer to the existing connector catalogue flow, retaining Superglue as the long-tail/custom fallback.
+- Kept ticket-solving and Jarvis untouched. Did not modify the external CRM Analyser or make LLM/provider calls.
+
+**Verification**
+- CI run `48616317782` on commit `5557d4c1868e9df58fbab954178806f33f5155be`: backend job PASS; frontend job PASS; verified source snapshot packaging PASS.
+  - Backend included SQLite and PostgreSQL migration checks, Rust build, flake8, unit tests, security regression tests, Superglue mocked contract tests, and integration disconnect regressions.
+  - Frontend included lint, type-check, build, unit tests, and real-browser smoke tests.
+- Browser Backend E2E run `48617059568` on commit `eed5ead81d204eb53b64293b7afeeb4bddff4fbd`: PASS, including isolated backend readiness, seeded dashboard user, and browser verification of the integrations dashboard.
+- A prior Browser Backend E2E attempt failed at dependency installation with npm registry HTTP 409 responses for two package tarballs; this was an external package-registry failure, not a test assertion. The later run above completed successfully.
+- CI for the exact `eed5ead` code commit was queued/pending when this entry was written; do not treat the earlier `5557d4c` CI pass as a test of the later UI-only handoff changes.
+
+**Remaining work / boundary**
+- The current CRM Analyser smoke-tested contract still returns provider recommendations but does not yet return the field-level `data_requirements` / `information_requirements` list. PARWA now accepts and persists those shapes, but the checklist will remain empty until the external CRM Analyser is updated.
+- Matching a discovered DB schema proves structural discovery at that time; it does not prove every data read/write capability or current freshness.
+- Next: update the separate CRM Analyser output contract and test the full synthetic analyser → checklist → saved customer answer → connector handoff → PARWA verification flow.

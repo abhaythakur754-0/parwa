@@ -1,6 +1,22 @@
 # PARWA — Current State
 
-**Last verified:** 2026-10-29 (Tool Factory + Self-Extension task 36)
+## Current verified work — integration requirements checklist (2026-12-10)
+
+- Authorized working branch: `two`. The `main` branch was not modified.
+- Integration checklist implementation: code commit `eed5ead81d204eb53b64293b7afeeb4bddff4fbd`.
+- The existing CRM analysis record now stores a tenant-scoped `integration_requirements` JSON list; migration `051_integration_requirements` adds the field.
+- PARWA exposes owner/admin GET and PATCH endpoints at `/api/integrations/requirements` and `/api/integrations/requirements/{requirement_id}`.
+- Dashboard: `CRMAnalyzerCard` now renders the customer-answerable requirements checklist. Choosing “Available, but not connected” offers a route into the existing provider catalogue/Superglue fallback.
+- Status safety: customer answers cannot set `already_connected`. Only a verified integration or a matching verified database schema can do so. An `active`/ `connected` but not verified provider is shown as needing verification. Schema evidence means the matching structure was discovered; it is not a promise that every read/write capability is currently healthy.
+- Focused tests cover Analyzer payload normalization, tenant-source evidence rules, customer answer restrictions, and complete entity matching.
+- Verification evidence: CI run `48616317782` passed backend and frontend jobs plus source-snapshot packaging on commit `5557d4c1868e9df58fbab954178806f33f5155be`. Browser Backend E2E run `48617059568` passed on implementation commit `eed5ead81d204eb53b64293b7afeeb4bddff4fbd`. CI for the exact `eed5ead` commit was pending at the time of this state update.
+- Scope boundary: the external CRM Analyser was not changed. Its currently verified output contract provides integration recommendations, not field-level information requirements; the new checklist intentionally displays an empty state until those requirements are returned. No customer records, provider credentials, or LLM API keys were added to this work.
+- Next phase: update and verify the external CRM Analyser's field-level requirements output, then test the complete synthetic flow from analyser result → checklist → customer answer → connector handoff → PARWA verification.
+
+Older entries below are historical snapshots; this section is the current integration-work status.
+
+
+**Last verified:** 2026-12-10 (integration requirements checklist; see current section below)
 
 ## Superglue tool layer (NEW — task 36, live-verified)
 - GENERIC tool factory: `scripts/tool_factory.py` (any spec → any tenant)
@@ -17,12 +33,9 @@
 **Last verified:** 2026-09-03 16:00 UTC
 
 ## Git
-- Branch: `production-readiness-fixes`
-- Latest commit: `276b030c` — fix: migrate to Supabase PostgreSQL, remove hardcoded credentials, production-ready render.yaml
-- Working tree (uncommitted): reliability + security fixes from tasks 20-a…20-d
-  (JWT revocation fail-closed, Celery queue starvation, overage retry, alembic
-  autogenerate coverage, MCP Dockerfile/BACKEND_URL, escalation + pipeline +
-  technique hardening, socket client auth). Nothing committed yet.
+- Current authorized branch: `two` (current integration work); `main` was not modified.
+- Current integration implementation commit: `eed5ead81d204eb53b64293b7afeeb4bddff4fbd`.
+- The older `production-readiness-fixes` snapshot and uncommitted-work note below are historical, not the current checkout.
 
 ## Database (Supabase — source of truth)
 - PostgreSQL via Supabase; 156 tables (matches 38 model modules under
