@@ -121,6 +121,34 @@ def _is_sqlite() -> bool:
     return _db_url.startswith("sqlite")
 
 
+def _restricted_role_violations(
+    current_user: str,
+    role_is_superuser: bool,
+    role_bypasses_rls: bool,
+    has_elevated_membership: bool = False,
+) -> list[str]:
+    """Return startup violations for the dedicated Space-worker login.
+
+    Requiring the named role is intentional: this entrypoint is documented
+    to use ``variant_agent`` only. NOBYPASSRLS must hold directly and no
+    inherited superuser/BYPASSRLS role may be reachable through membership.
+    """
+    violations: list[str] = []
+    if current_user != "variant_agent":
+        violations.append(
+            f"expected database role 'variant_agent', got '{current_user}'"
+        )
+    if role_is_superuser:
+        violations.append(f"user '{current_user}' is a SUPERUSER")
+    if role_bypasses_rls:
+        violations.append(f"user '{current_user}' has BYPASSRLS enabled")
+    if has_elevated_membership:
+        violations.append(
+            f"user '{current_user}' can inherit a SUPERUSER or BYPASSRLS role"
+        )
+    return violations
+
+
 def _assert_restricted_db_user() -> None:
     """Refuse to start unless the DB user is properly limited.
 
@@ -140,12 +168,26 @@ def _assert_restricted_db_user() -> None:
         current_user = db.execute(text("SELECT current_user")).scalar()
         _log(f"connected as db_user={current_user}")
 
-        # Probe 1: must NOT be superuser
-        is_super = db.execute(text(
-            "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
-        )).scalar()
-        if is_super:
-            violations.append(f"user '{current_user}' is a SUPERUSER")
+        # Probe 1: require the dedicated login and reject every RLS bypass path.
+        role_flags = db.execute(text(
+            "SELECT rolsuper, rolbypassrls "
+            "FROM pg_roles WHERE rolname = current_user"
+        )).fetchone()
+        if role_flags is None:
+            violations.append("could not verify current database role flags")
+        else:
+            elevated_membership = db.execute(text(
+                "SELECT EXISTS ("
+                "  SELECT 1 FROM pg_roles r "
+                "  WHERE (r.rolsuper OR r.rolbypassrls) "
+                "    AND r.rolname <> current_user "
+                "    AND pg_has_role(current_user, r.oid, 'MEMBER')"
+                ")"
+            )).scalar()
+            violations.extend(_restricted_role_violations(
+                str(current_user), bool(role_flags[0]), bool(role_flags[1]),
+                bool(elevated_membership),
+            ))
 
         # Probe 2: must NOT read auth/billing tables
         for table in ("users", "subscriptions"):
@@ -174,7 +216,8 @@ def _assert_restricted_db_user() -> None:
         for v in violations:
             _log(f"SECURITY VIOLATION: {v}")
         _log("REFUSING TO START. Apply database/sql/variant_agent_user.sql "
-             "and use ONLY the variant_agent user's connection string.")
+             "and use only the NOBYPASSRLS variant_agent login; do not grant "
+             "membership in privileged roles.")
         sys.exit(78)  # EX_CONFIG: misconfiguration
     _log("safety guard passed: db user is properly limited")
 
