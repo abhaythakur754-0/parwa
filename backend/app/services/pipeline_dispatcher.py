@@ -405,6 +405,16 @@ def _start_pipeline_workers():
         )
 
 
+def _run_in_tenant_context(company_id: str, operation: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run a pipeline entry point with a transaction-pinned tenant context."""
+    from app.core.tenant_context import tenant_context
+
+    if not company_id:
+        raise ValueError("company_id is required for tenant-scoped pipeline execution")
+    with tenant_context(company_id):
+        return operation(*args, **kwargs)
+
+
 def _run_async_safely(coro: Coroutine[Any, Any, Any]) -> Any:
     """Run an async coroutine from sync code AND return its result.
 

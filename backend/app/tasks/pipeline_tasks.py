@@ -40,7 +40,10 @@ def run_pipeline_for_ticket(self, ticket_id: str, company_id: str, channel: str 
         company_id: Tenant ID for isolation (BC-001).
         channel: Ticket channel (email, chat, sms, voice).
     """
-    from app.services.pipeline_dispatcher import _run_pipeline_sync
+    from app.services.pipeline_dispatcher import (
+        _run_in_tenant_context,
+        _run_pipeline_sync,
+    )
 
     logger.info(
         "celery_pipeline_task_started ticket_id=%s company_id=%s channel=%s",
@@ -48,7 +51,13 @@ def run_pipeline_for_ticket(self, ticket_id: str, company_id: str, channel: str 
     )
 
     try:
-        result = _run_pipeline_sync(ticket_id, company_id, channel)
+        result = _run_in_tenant_context(
+            company_id,
+            _run_pipeline_sync,
+            ticket_id,
+            company_id,
+            channel,
+        )
         logger.info(
             "celery_pipeline_task_completed ticket_id=%s status=%s",
             ticket_id, result.get("status", "unknown"),
