@@ -23,6 +23,7 @@ export function IntegrationRequirementsChecklist() {
   const [requirements, setRequirements] = useState<Requirement[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [draftStatuses, setDraftStatuses] = useState<Record<string, AnswerStatus>>({});
   const [error, setError] = useState('');
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -48,6 +49,7 @@ export function IntegrationRequirementsChecklist() {
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.detail || 'Could not save your answer (' + response.status + ').');
       setRequirements((current) => current.map((row) => row.id === item.id ? data.requirement : row));
+      setDraftStatuses((current) => { const next = { ...current }; delete next[item.id]; return next; });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save your answer.');
     } finally { setSavingId(null); }
@@ -63,7 +65,7 @@ export function IntegrationRequirementsChecklist() {
         {loading ? <div className="flex items-center gap-2 py-4 text-sm text-zinc-400"><Loader2 className="h-4 w-4 animate-spin" /> Loading requirements…</div>
         : requirements.length === 0 ? <p className="rounded-lg border border-dashed border-zinc-700 p-4 text-sm text-zinc-400">This analysis has not supplied field-level information requirements yet. Your integration recommendations remain available above. The checklist appears when the Analyzer returns these details.</p>
         : requirements.map((item) => {
-          const answer = item.customer_response?.status || 'not_sure';
+          const answer = draftStatuses[item.id] || item.customer_response?.status || 'not_sure';
           const connected = item.status === 'already_connected';
           const statusLabel = connected ? 'Already connected — verified by PARWA' : (ANSWERS.find((option) => option.value === item.status)?.label || 'Not sure');
           return <section key={item.id} className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/50 p-4">
@@ -78,7 +80,7 @@ export function IntegrationRequirementsChecklist() {
               <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-end">
                 <label className="block text-xs text-zinc-400">Where does this information stand?
                   <select aria-label={'Status for ' + item.title} value={answer} disabled={savingId === item.id}
-                    onChange={(event) => void save(item, event.target.value as AnswerStatus)}
+                    onChange={(event) => setDraftStatuses((current) => ({ ...current, [item.id]: event.target.value as AnswerStatus }))}
                     className="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white">
                     {ANSWERS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                   </select>
