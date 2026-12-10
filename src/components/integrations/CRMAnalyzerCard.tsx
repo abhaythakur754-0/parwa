@@ -465,7 +465,7 @@ export function CRMAnalyzerCard({
           </Card>
         )
       )}
-      <IntegrationRequirementsChecklist />
+      <IntegrationRequirementsChecklist onConnect={onConnect} />
     </div>
   );
 }

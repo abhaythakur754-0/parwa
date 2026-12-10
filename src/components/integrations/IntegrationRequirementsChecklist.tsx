@@ -8,7 +8,7 @@ import { AlertTriangle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
 type AnswerStatus = 'already_provided_elsewhere' | 'available_not_connected' | 'not_sure' | 'not_available' | 'other';
 interface Requirement {
   id: string; title: string; description?: string; why_needed?: string; evidence?: string[];
-  suggested_systems?: Array<{ key?: string; name: string }>;
+  suggested_systems?: Array<{ key?: string; name: string; category?: string }>;
   status: AnswerStatus | 'already_connected'; connection_verified_by_parwa: boolean; connection_state?: 'verified' | 'schema_discovered' | 'unverified' | 'not_connected'; connection_evidence?: 'verified_integration' | 'schema_discovered' | null;
   customer_response?: { status?: AnswerStatus; source_system?: string; notes?: string };
 }
@@ -19,7 +19,10 @@ const ANSWERS: Array<{ value: AnswerStatus; label: string }> = [
   { value: 'not_available', label: 'Not available' },
   { value: 'other', label: 'Other' },
 ];
-export function IntegrationRequirementsChecklist() {
+interface IntegrationRequirementsChecklistProps {
+  onConnect?: (integrationKey: string, name?: string, category?: string, guidance?: string) => void;
+}
+export function IntegrationRequirementsChecklist({ onConnect }: IntegrationRequirementsChecklistProps) {
   const [requirements, setRequirements] = useState<Requirement[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -76,6 +79,19 @@ export function IntegrationRequirementsChecklist() {
             {item.why_needed && <p className="text-xs text-zinc-500">Why it matters: {item.why_needed}</p>}
             {item.evidence?.length ? <p className="text-xs text-zinc-500">Evidence: {item.evidence.join(' · ')}</p> : null}
             {item.suggested_systems?.length ? <p className="text-xs text-zinc-500">Possible sources: {item.suggested_systems.map((system) => system.name).join(', ')}</p> : null}
+            {answer === 'available_not_connected' && onConnect && (
+              <Button variant="outline" size="sm" onClick={() => {
+                const source = item.suggested_systems?.[0];
+                onConnect(
+                  source?.key || source?.name || item.title,
+                  source?.name || item.title,
+                  source?.category || item.category,
+                  [item.why_needed, item.description].filter(Boolean).join('\\n'),
+                );
+              }}>
+                Connect this source
+              </Button>
+            )}
             {!connected && <>
               <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-end">
                 <label className="block text-xs text-zinc-400">Where does this information stand?
