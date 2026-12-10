@@ -22,13 +22,17 @@ def test_customer_cannot_claim_already_connected():
     assert result[0]["customer_response"] == {}
     assert "already_connected" not in ANSWER_STATUSES
 
-def test_only_active_or_verified_integration_sets_connected():
+def test_only_verified_integration_sets_already_connected():
     requirements = normalize_requirements([{"id": "orders", "title": "Orders",
         "suggested_systems": ["shopify"], "customer_response": {"status": "not_available"}}])
     pending = SimpleNamespace(integration_type="shopify", status="pending")
     active = SimpleNamespace(integration_type="shopify", status="active")
+    verified_row = SimpleNamespace(integration_type="shopify", status="verified")
     assert enrich_requirements(requirements, [pending], [])[0]["status"] == "not_available"
-    verified = enrich_requirements(requirements, [active], [])[0]
+    active_result = enrich_requirements(requirements, [active], [])[0]
+    assert active_result["status"] == "not_available"
+    assert active_result["connection_state"] == "unverified"
+    verified = enrich_requirements(requirements, [verified_row], [])[0]
     assert verified["status"] == "already_connected"
     assert verified["connection_verified_by_parwa"] is True
 

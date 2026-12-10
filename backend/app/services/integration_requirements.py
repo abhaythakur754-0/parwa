@@ -90,9 +90,13 @@ def _schema_contains_entities(schema_value: Any, entities: list[str]) -> bool:
     return any(re.search(r"\b" + re.escape(entity.lower()) + r"\b", structure) for entity in entities)
 def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[Any], database_connections: list[Any]) -> list[dict[str, Any]]:
     """Only successful tenant-owned tests/schema discovery can set connected."""
-    active_keys = {
+    verified_keys = {
         _provider_key(getattr(row, "integration_type", ""))
-        for row in integrations if getattr(row, "status", "") in {"active", "verified"}
+        for row in integrations if getattr(row, "status", "") == "verified"
+    }
+    unverified_keys = {
+        _provider_key(getattr(row, "integration_type", ""))
+        for row in integrations if getattr(row, "status", "") in {"active", "connected"}
     }
     verified_schemas = [row for row in database_connections if getattr(row, "status", "") == "verified"]
     result = []
@@ -107,10 +111,12 @@ def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[A
             _schema_contains_entities(getattr(connection, "schema_analysis", None), requirement.get("data_entities") or [])
             for connection in verified_schemas
         )
-        connected = bool(candidate_keys & active_keys) or entity_match
+        verified = bool(candidate_keys & verified_keys) or entity_match
+        unverified = not verified and bool(candidate_keys & unverified_keys)
         response = requirement.get("customer_response") or {}
-        requirement["status"] = "already_connected" if connected else response.get("status", "not_sure")
-        requirement["connection_verified_by_parwa"] = connected
+        requirement["status"] = "already_connected" if verified else response.get("status", "not_sure")
+        requirement["connection_state"] = "verified" if verified else "unverified" if unverified else "not_connected"
+        requirement["connection_verified_by_parwa"] = verified
         requirement["customer_response"] = response
         result.append(requirement)
     return result
