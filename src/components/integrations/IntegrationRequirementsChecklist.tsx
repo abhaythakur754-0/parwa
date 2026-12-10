@@ -7,7 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
 type AnswerStatus = 'already_provided_elsewhere' | 'available_not_connected' | 'not_sure' | 'not_available' | 'other';
 interface Requirement {
-  id: string; title: string; description?: string; why_needed?: string; evidence?: string[];
+  id: string; title: string; description?: string; why_needed?: string; category?: string; evidence?: string[];
   suggested_systems?: Array<{ key?: string; name: string; category?: string }>;
   status: AnswerStatus | 'already_connected'; connection_verified_by_parwa: boolean; connection_state?: 'verified' | 'schema_discovered' | 'unverified' | 'not_connected'; connection_evidence?: 'verified_integration' | 'schema_discovered' | null;
   customer_response?: { status?: AnswerStatus; source_system?: string; notes?: string };
@@ -86,7 +86,7 @@ export function IntegrationRequirementsChecklist({ onConnect }: IntegrationRequi
                   source?.key || source?.name || item.title,
                   source?.name || item.title,
                   source?.category || item.category,
-                  [item.why_needed, item.description].filter(Boolean).join('\\n'),
+                  [item.why_needed, item.description].filter(Boolean).join('\n'),
                 );
               }}>
                 Connect this source
