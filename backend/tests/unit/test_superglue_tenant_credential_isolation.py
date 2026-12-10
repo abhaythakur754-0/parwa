@@ -462,6 +462,7 @@ async def test_delete_only_targets_current_tenant_system(monkeypatch):
     assert calls[0][0] == "DELETE"
     assert calls[0][1].endswith("/v1/systems/tenant_tenant-1__hubspot?env=prod")
     assert calls[0][2]["headers"]["Authorization"] == "Bearer admin-secret"
+    assert "Content-Type" not in calls[0][2]["headers"]
 
 
 @pytest.mark.asyncio
