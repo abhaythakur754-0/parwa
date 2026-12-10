@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextvars import copy_context
 import logging
 import threading
 import uuid
@@ -254,129 +255,131 @@ def _start_pipeline_workers():
                     if claim:
                         ticket_id, company_id, channel = claim
                         
-                        # ── AWARE TICKET PICKUP ──────────────────────────
-                        # Before processing, check if tenant has the agents/tools
-                        # to solve this ticket. If not, mark 'review_needed' instead
-                        # of picking it up + escalating to human after wasting LLM calls.
-                        # This is the user's vision: "our product should have the awareness
-                        # based on that we should select the ticket"
-                        awareness = _check_tenant_awareness(ticket_id, company_id)
-                        if not awareness["can_solve"]:
-                            # Tenant doesn't have the agents/tools to solve this.
-                            # Leave it for admin review instead of failing in pipeline.
-                            _mark_ticket_for_review(ticket_id, company_id, awareness["reason"])
-                            logger.info(
-                                "worker_%d ticket=%s marked review_needed (%s)",
-                                worker_id, ticket_id[:8], awareness["reason"][:80],
-                            )
-                            # Move to next ticket without running pipeline
-                            continue
-
-                        try:
-                            logger.info(
-                                "worker_%d claimed ticket=%s (awareness: %d agents, %d tools)",
-                                worker_id, ticket_id[:8],
-                                awareness["agent_count"], awareness["tool_count"],
-                            )
-                            _run_pipeline_sync(ticket_id, company_id, channel)
-                            # 2026-09-10: each pipeline builds large object
-                            # graphs (LangGraph state, RAG contexts). Force a
-                            # GC pass so the 512MB free instance reclaims
-                            # memory between tickets instead of creeping up.
-                            import gc as _gc
-                            _gc.collect()
-                        except Exception as exc:
-                            err_msg = str(exc)[:300]
-                            logger.error(
-                                "worker_%d pipeline_error ticket=%s err=%s",
-                                worker_id, ticket_id[:8], err_msg[:200],
-                            )
-
-                            # ── Check if this is a rate-limit failure (retryable) ──
-                            is_rate_limit = (
-                                "all providers exhausted" in err_msg.lower()
-                                or "rate limit" in err_msg.lower()
-                                or "429" in err_msg
-                            )
+                        from app.core.tenant_context import tenant_context
+                        with tenant_context(company_id):
+                            # ── AWARE TICKET PICKUP ──────────────────────────
+                            # Before processing, check if tenant has the agents/tools
+                            # to solve this ticket. If not, mark 'review_needed' instead
+                            # of picking it up + escalating to human after wasting LLM calls.
+                            # This is the user's vision: "our product should have the awareness
+                            # based on that we should select the ticket"
+                            awareness = _check_tenant_awareness(ticket_id, company_id)
+                            if not awareness["can_solve"]:
+                                # Tenant doesn't have the agents/tools to solve this.
+                                # Leave it for admin review instead of failing in pipeline.
+                                _mark_ticket_for_review(ticket_id, company_id, awareness["reason"])
+                                logger.info(
+                                    "worker_%d ticket=%s marked review_needed (%s)",
+                                    worker_id, ticket_id[:8], awareness["reason"][:80],
+                                )
+                                # Move to next ticket without running pipeline
+                                continue
 
                             try:
-                                from database.base import SessionLocal
-                                from database.models.tickets import Ticket
-                                import json as _json
-                                db = SessionLocal()
-                                try:
-                                    ticket = db.query(Ticket).filter(
-                                        Ticket.id == ticket_id
-                                    ).first()
-                                    if ticket and ticket.status == "processing":
-                                        # Get current retry count from metadata
-                                        meta = {}
-                                        try:
-                                            meta = _json.loads(ticket.metadata_json or "{}")
-                                        except Exception:
-                                            meta = {}
-                                        retry_count = meta.get("pipeline_retry_count", 0)
+                                logger.info(
+                                    "worker_%d claimed ticket=%s (awareness: %d agents, %d tools)",
+                                    worker_id, ticket_id[:8],
+                                    awareness["agent_count"], awareness["tool_count"],
+                                )
+                                _run_pipeline_sync(ticket_id, company_id, channel)
+                                # 2026-09-10: each pipeline builds large object
+                                # graphs (LangGraph state, RAG contexts). Force a
+                                # GC pass so the 512MB free instance reclaims
+                                # memory between tickets instead of creeping up.
+                                import gc as _gc
+                                _gc.collect()
+                            except Exception as exc:
+                                err_msg = str(exc)[:300]
+                                logger.error(
+                                    "worker_%d pipeline_error ticket=%s err=%s",
+                                    worker_id, ticket_id[:8], err_msg[:200],
+                                )
 
-                                        if is_rate_limit and retry_count < MAX_RETRIES:
-                                            # ── RETRY: put ticket back in queue ──
-                                            # Rate limit will renew in ~60s, then
-                                            # a worker will pick this ticket up again
-                                            meta["pipeline_retry_count"] = retry_count + 1
-                                            meta["last_retry_reason"] = "rate_limited"
-                                            meta["next_retry_after"] = RATE_LIMIT_WAIT
-                                            ticket.status = "open"  # back in queue
-                                            ticket.awaiting_human = False
-                                            # Update updated_at so this ticket goes to the END of the
-                                            # queue (not the front). The claim query uses
-                                            # ORDER BY created_at ASC, but we want rate-limited
-                                            # tickets to be retried AFTER other tickets, not
-                                            # immediately reclaimed by the same worker.
-                                            from datetime import datetime, timezone
-                                            ticket.updated_at = datetime.now(timezone.utc)
-                                            ticket.metadata_json = _json.dumps(meta)
-                                            db.commit()
-                                            logger.info(
-                                                "worker_%d ticket=%s RETRY %d/%d (rate limited, waiting %ds)",
-                                                worker_id, ticket_id[:8],
-                                                retry_count + 1, MAX_RETRIES, RATE_LIMIT_WAIT,
-                                            )
-                                            # NOTE: Do NOT sleep here — just put the ticket back in
-                                            # the queue and let the worker claim the NEXT available
-                                            # ticket immediately. The rate-limited ticket will be
-                                            # retried when a worker picks it up again (by then the
-                                            # rate limit will have renewed naturally).
-                                            #
-                                            # The old code slept 60s here, which blocked the worker
-                                            # from processing other tickets → queue got stuck.
-                                        else:
-                                            # ── ESCALATE: max retries reached or non-retryable error ──
-                                            # HumanReplacement: no humans wait in-app — the
-                                            # request goes to the tenant's CRM (crm_pending).
-                                            ticket.status = "crm_pending"
-                                            ticket.awaiting_human = False
-                                            meta["escalation_reason"] = (
-                                                "max_retries_exceeded" if is_rate_limit
-                                                else "pipeline_error"
-                                            )
-                                            meta["pipeline_error"] = err_msg[:200]
-                                            # Structured ask: the CRM team must
-                                            # see WHAT is wrong + WHAT to do.
-                                            _esc_ask = build_escalation_ask(
-                                                meta["escalation_reason"], "", err_msg[:200]
-                                            )
-                                            meta["escalation_type"] = _esc_ask["escalation_type"]
-                                            meta["escalation_ask"] = _esc_ask
-                                            ticket.metadata_json = _json.dumps(meta)
-                                            db.commit()
-                                            logger.info(
-                                                "worker_%d ticket=%s ESCALATED to CRM (retries=%d, rate_limited=%s)",
-                                                worker_id, ticket_id[:8],
-                                                retry_count, is_rate_limit,
-                                            )
-                                finally:
-                                    db.close()
-                            except:
-                                pass
+                                # ── Check if this is a rate-limit failure (retryable) ──
+                                is_rate_limit = (
+                                    "all providers exhausted" in err_msg.lower()
+                                    or "rate limit" in err_msg.lower()
+                                    or "429" in err_msg
+                                )
+
+                                try:
+                                    from database.base import SessionLocal
+                                    from database.models.tickets import Ticket
+                                    import json as _json
+                                    db = SessionLocal()
+                                    try:
+                                        ticket = db.query(Ticket).filter(
+                                            Ticket.id == ticket_id
+                                        ).first()
+                                        if ticket and ticket.status == "processing":
+                                            # Get current retry count from metadata
+                                            meta = {}
+                                            try:
+                                                meta = _json.loads(ticket.metadata_json or "{}")
+                                            except Exception:
+                                                meta = {}
+                                            retry_count = meta.get("pipeline_retry_count", 0)
+
+                                            if is_rate_limit and retry_count < MAX_RETRIES:
+                                                # ── RETRY: put ticket back in queue ──
+                                                # Rate limit will renew in ~60s, then
+                                                # a worker will pick this ticket up again
+                                                meta["pipeline_retry_count"] = retry_count + 1
+                                                meta["last_retry_reason"] = "rate_limited"
+                                                meta["next_retry_after"] = RATE_LIMIT_WAIT
+                                                ticket.status = "open"  # back in queue
+                                                ticket.awaiting_human = False
+                                                # Update updated_at so this ticket goes to the END of the
+                                                # queue (not the front). The claim query uses
+                                                # ORDER BY created_at ASC, but we want rate-limited
+                                                # tickets to be retried AFTER other tickets, not
+                                                # immediately reclaimed by the same worker.
+                                                from datetime import datetime, timezone
+                                                ticket.updated_at = datetime.now(timezone.utc)
+                                                ticket.metadata_json = _json.dumps(meta)
+                                                db.commit()
+                                                logger.info(
+                                                    "worker_%d ticket=%s RETRY %d/%d (rate limited, waiting %ds)",
+                                                    worker_id, ticket_id[:8],
+                                                    retry_count + 1, MAX_RETRIES, RATE_LIMIT_WAIT,
+                                                )
+                                                # NOTE: Do NOT sleep here — just put the ticket back in
+                                                # the queue and let the worker claim the NEXT available
+                                                # ticket immediately. The rate-limited ticket will be
+                                                # retried when a worker picks it up again (by then the
+                                                # rate limit will have renewed naturally).
+                                                #
+                                                # The old code slept 60s here, which blocked the worker
+                                                # from processing other tickets → queue got stuck.
+                                            else:
+                                                # ── ESCALATE: max retries reached or non-retryable error ──
+                                                # HumanReplacement: no humans wait in-app — the
+                                                # request goes to the tenant's CRM (crm_pending).
+                                                ticket.status = "crm_pending"
+                                                ticket.awaiting_human = False
+                                                meta["escalation_reason"] = (
+                                                    "max_retries_exceeded" if is_rate_limit
+                                                    else "pipeline_error"
+                                                )
+                                                meta["pipeline_error"] = err_msg[:200]
+                                                # Structured ask: the CRM team must
+                                                # see WHAT is wrong + WHAT to do.
+                                                _esc_ask = build_escalation_ask(
+                                                    meta["escalation_reason"], "", err_msg[:200]
+                                                )
+                                                meta["escalation_type"] = _esc_ask["escalation_type"]
+                                                meta["escalation_ask"] = _esc_ask
+                                                ticket.metadata_json = _json.dumps(meta)
+                                                db.commit()
+                                                logger.info(
+                                                    "worker_%d ticket=%s ESCALATED to CRM (retries=%d, rate_limited=%s)",
+                                                    worker_id, ticket_id[:8],
+                                                    retry_count, is_rate_limit,
+                                                )
+                                    finally:
+                                        db.close()
+                                except:
+                                    pass
                     else:
                         # No tickets to process — sleep briefly
                         _time_mod.sleep(2)
@@ -419,10 +422,11 @@ def _run_async_safely(coro: Coroutine[Any, Any, Any]) -> Any:
     try:
         asyncio.get_running_loop()
         result_holder: Dict[str, Any] = {}
+        context = copy_context()
 
         def _worker() -> None:
             try:
-                result_holder["value"] = asyncio.run(coro)
+                result_holder["value"] = context.run(asyncio.run, coro)
             except Exception as exc:  # noqa: BLE001
                 result_holder["error"] = exc
 
@@ -634,10 +638,14 @@ def _run_pipeline_sync(
                 # "asyncio.run() cannot be called from a running event loop"
                 import threading
                 result_holder: Dict[str, Any] = {}
+                context = copy_context()
 
                 def _worker() -> None:
                     try:
-                        result_holder["value"] = asyncio.run(compiled.ainvoke(initial_state, config=pipeline_config))
+                        result_holder["value"] = context.run(
+                            asyncio.run,
+                            compiled.ainvoke(initial_state, config=pipeline_config),
+                        )
                     except Exception as exc:  # noqa: BLE001
                         result_holder["error"] = exc
 
