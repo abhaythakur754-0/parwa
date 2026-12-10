@@ -18,6 +18,7 @@
  */
 
 import React, { useState, useCallback, useRef } from 'react';
+import { IntegrationRequirementsChecklist } from '@/components/integrations/IntegrationRequirementsChecklist';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -464,6 +465,7 @@ export function CRMAnalyzerCard({
           </Card>
         )
       )}
+      <IntegrationRequirementsChecklist />
     </div>
   );
 }

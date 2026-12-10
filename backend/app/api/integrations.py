@@ -17,7 +17,7 @@ import uuid
 import json
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Literal
 
 from fastapi import APIRouter, Depends, Query, HTTPException
 from pydantic import BaseModel, Field, ValidationError
@@ -30,6 +30,7 @@ from app.services.integration_service import IntegrationService
 from database.base import get_db
 from database.models.core import User
 from database.models.integration import DBConnection, Integration
+from app.services.integration_requirements import normalize_requirements, enrich_requirements
 
 router = APIRouter(prefix="/api/integrations", tags=["Integrations"])
 
@@ -1517,6 +1518,7 @@ class AnalyzeIntegrationsResponse(BaseModel):
     recommended_agents: List[Dict[str, Any]] = Field(default_factory=list)
     analysis_id: Optional[str] = None
     analysis_summary: str
+    integration_requirements: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 @router.post(
@@ -1738,6 +1740,9 @@ async def api_analyze_integrations(
         "recommended_agents": recommended_agents,
     }
 
+    # Persist the future field-level requirements separately from provider recommendations.
+    integration_requirements = normalize_requirements(result.get("full_result") or result)
+
     # ── Save to CRMAnalysisResult table (persists across logins) ──
     # Stores the full analysis so the user can see their recommendations
     # on the dashboard later, not just during onboarding.
@@ -1750,6 +1755,7 @@ async def api_analyze_integrations(
             connected_integrations=connected_list,
             detected_gaps=[],
             recommendations=recommendations,
+            integration_requirements=integration_requirements,
             analysis_summary=analysis_summary,
             is_actioned=False,
             recommendations_accepted=[],
@@ -1777,6 +1783,7 @@ async def api_analyze_integrations(
         recommended_agents=recommended_agents,
         analysis_id=analysis_id,
         analysis_summary=analysis_summary,
+        integration_requirements=integration_requirements,
     )
 
 
@@ -1847,3 +1854,98 @@ async def api_get_stored_analysis(
             for row in connected_rows
         ],
     }
+
+
+
+# ── Customer-facing information requirements checklist ─────────────────
+
+class IntegrationRequirementAnswerRequest(BaseModel):
+    """Customer context; this request cannot mark a source as verified."""
+
+    status: Literal[
+        "already_provided_elsewhere",
+        "available_not_connected",
+        "not_sure",
+        "not_available",
+        "other",
+    ]
+    source_system: Optional[str] = Field(default=None, max_length=160)
+    notes: Optional[str] = Field(default=None, max_length=1000)
+
+
+@router.get("/requirements", response_model=Dict[str, Any])
+def api_get_integration_requirements(
+    user: User = Depends(require_roles("owner", "admin")),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Return latest analysis requirements reconciled with verified tenant sources."""
+    from database.models.crm_analysis import CRMAnalysisResult
+
+    analysis = (
+        db.query(CRMAnalysisResult)
+        .filter(CRMAnalysisResult.company_id == str(user.company_id))
+        .order_by(CRMAnalysisResult.analyzed_at.desc(), CRMAnalysisResult.created_at.desc())
+        .first()
+    )
+    if not analysis:
+        return {"requirements": [], "analysis_id": None, "analyzed_at": None}
+
+    requirements = normalize_requirements(analysis.integration_requirements or [])
+    integrations = db.query(Integration).filter(
+        Integration.company_id == str(user.company_id)
+    ).all()
+    database_connections = db.query(DBConnection).filter(
+        DBConnection.company_id == str(user.company_id)
+    ).all()
+    return {
+        "requirements": enrich_requirements(requirements, integrations, database_connections),
+        "analysis_id": str(analysis.id),
+        "analyzed_at": analysis.analyzed_at.isoformat() if analysis.analyzed_at else None,
+    }
+
+
+@router.patch("/requirements/{requirement_id}", response_model=Dict[str, Any])
+def api_answer_integration_requirement(
+    requirement_id: str,
+    body: IntegrationRequirementAnswerRequest,
+    user: User = Depends(require_roles("owner", "admin")),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Save a customer answer without changing PARWA's connection evidence."""
+    from database.models.crm_analysis import CRMAnalysisResult
+
+    analysis = (
+        db.query(CRMAnalysisResult)
+        .filter(CRMAnalysisResult.company_id == str(user.company_id))
+        .order_by(CRMAnalysisResult.analyzed_at.desc(), CRMAnalysisResult.created_at.desc())
+        .first()
+    )
+    if not analysis:
+        raise HTTPException(status_code=404, detail="No saved integration analysis was found.")
+
+    requirements = normalize_requirements(analysis.integration_requirements or [])
+    target = next((item for item in requirements if item["id"] == requirement_id), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Integration requirement not found.")
+
+    integrations = db.query(Integration).filter(
+        Integration.company_id == str(user.company_id)
+    ).all()
+    database_connections = db.query(DBConnection).filter(
+        DBConnection.company_id == str(user.company_id)
+    ).all()
+    current = enrich_requirements([target], integrations, database_connections)[0]
+    if current["status"] == "already_connected":
+        raise HTTPException(status_code=409, detail="PARWA has already verified a connected source for this requirement.")
+
+    target["customer_response"] = {
+        "status": body.status,
+        "source_system": (body.source_system or "").strip()[:160],
+        "notes": (body.notes or "").strip()[:1000],
+    }
+    analysis.integration_requirements = requirements
+    analysis.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(analysis)
+    updated = enrich_requirements([target], integrations, database_connections)[0]
+    return {"requirement": updated, "saved": True}

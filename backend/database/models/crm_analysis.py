@@ -69,6 +69,8 @@ class CRMAnalysisResult(Base):
     
     # LLM-generated recommendations
     recommendations = Column(JSON, nullable=False, default=list)
+    # Customer-answerable information requirements, persisted with this analysis.
+    integration_requirements = Column(JSON, nullable=False, default=list)
     # [
     #   {
     #     "integration_key": "stripe",

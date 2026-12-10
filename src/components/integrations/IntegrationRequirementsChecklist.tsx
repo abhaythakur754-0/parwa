@@ -1,0 +1,104 @@
+'use client';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { AlertTriangle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
+type AnswerStatus = 'already_provided_elsewhere' | 'available_not_connected' | 'not_sure' | 'not_available' | 'other';
+interface Requirement {
+  id: string; title: string; description?: string; why_needed?: string; evidence?: string[];
+  suggested_systems?: Array<{ key?: string; name: string }>;
+  status: AnswerStatus | 'already_connected'; connection_verified_by_parwa: boolean;
+  customer_response?: { status?: AnswerStatus; source_system?: string; notes?: string };
+}
+const ANSWERS: Array<{ value: AnswerStatus; label: string }> = [
+  { value: 'already_provided_elsewhere', label: 'Already provided elsewhere' },
+  { value: 'available_not_connected', label: 'Available, but not connected' },
+  { value: 'not_sure', label: 'Not sure' },
+  { value: 'not_available', label: 'Not available' },
+  { value: 'other', label: 'Other' },
+];
+export function IntegrationRequirementsChecklist() {
+  const [requirements, setRequirements] = useState<Requirement[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      const response = await fetch('/api/integrations/requirements', { credentials: 'include' });
+      if (!response.ok) throw new Error('Could not load information requirements (' + response.status + ').');
+      const data = await response.json();
+      setRequirements(Array.isArray(data.requirements) ? data.requirements : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load requirements.');
+    } finally { setLoading(false); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const save = async (item: Requirement, status: AnswerStatus) => {
+    setSavingId(item.id); setError('');
+    const source = document.getElementById('requirement-source-' + item.id) as HTMLInputElement | null;
+    const notes = document.getElementById('requirement-notes-' + item.id) as HTMLInputElement | null;
+    try {
+      const response = await fetch('/api/integrations/requirements/' + encodeURIComponent(item.id), {
+        method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, source_system: source?.value || '', notes: notes?.value || '' }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || 'Could not save your answer (' + response.status + ').');
+      setRequirements((current) => current.map((row) => row.id === item.id ? data.requirement : row));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save your answer.');
+    } finally { setSavingId(null); }
+  };
+  return (
+    <Card className="border-zinc-800 bg-zinc-900/50">
+      <CardHeader><div className="flex items-start justify-between gap-3"><div>
+        <CardTitle className="text-lg text-white">Information your support team needs</CardTitle>
+        <CardDescription className="mt-1 text-zinc-400">PARWA checks connected systems first. Tell us where remaining information lives so we avoid asking you to connect duplicates.</CardDescription>
+      </div><Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading}><RefreshCw className={'h-4 w-4 ' + (loading ? 'animate-spin' : '')} /></Button></div></CardHeader>
+      <CardContent className="space-y-3">
+        {error && <Alert variant="destructive"><AlertTriangle className="h-4 w-4" /><AlertDescription>{error}</AlertDescription></Alert>}
+        {loading ? <div className="flex items-center gap-2 py-4 text-sm text-zinc-400"><Loader2 className="h-4 w-4 animate-spin" /> Loading requirements…</div>
+        : requirements.length === 0 ? <p className="rounded-lg border border-dashed border-zinc-700 p-4 text-sm text-zinc-400">This analysis has not supplied field-level information requirements yet. Your integration recommendations remain available above. The checklist appears when the Analyzer returns these details.</p>
+        : requirements.map((item) => {
+          const answer = item.customer_response?.status || 'not_sure';
+          const connected = item.status === 'already_connected';
+          const statusLabel = connected ? 'Already connected — verified by PARWA' : (ANSWERS.find((option) => option.value === item.status)?.label || 'Not sure');
+          return <section key={item.id} className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-medium text-white">{item.title}</h3>
+              <Badge variant="outline" className={connected ? 'border-emerald-800 text-emerald-300' : 'border-zinc-700 text-zinc-300'}>{connected && <CheckCircle2 className="mr-1 h-3 w-3" />}{statusLabel}</Badge>
+            </div>
+            {item.description && <p className="text-sm text-zinc-300">{item.description}</p>}
+            {item.why_needed && <p className="text-xs text-zinc-500">Why it matters: {item.why_needed}</p>}
+            {item.evidence?.length ? <p className="text-xs text-zinc-500">Evidence: {item.evidence.join(' · ')}</p> : null}
+            {item.suggested_systems?.length ? <p className="text-xs text-zinc-500">Possible sources: {item.suggested_systems.map((system) => system.name).join(', ')}</p> : null}
+            {!connected && <>
+              <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-end">
+                <label className="block text-xs text-zinc-400">Where does this information stand?
+                  <select aria-label={'Status for ' + item.title} value={answer} disabled={savingId === item.id}
+                    onChange={(event) => void save(item, event.target.value as AnswerStatus)}
+                    className="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white">
+                    {ANSWERS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </select>
+                </label>
+                <label className="block text-xs text-zinc-400">System or location (optional)
+                  <input id={'requirement-source-' + item.id} defaultValue={item.customer_response?.source_system || ''} maxLength={160}
+                    placeholder="e.g. ERP, internal database, shared drive" className="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" />
+                </label>
+                <Button size="sm" onClick={() => void save(item, answer)} disabled={savingId === item.id}>
+                  {savingId === item.id ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save'}
+                </Button>
+              </div>
+              <label className="block text-xs text-zinc-400">Extra context (optional)
+                <input id={'requirement-notes-' + item.id} defaultValue={item.customer_response?.notes || ''} maxLength={1000}
+                  placeholder="Add a short note for your integration setup" className="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" />
+              </label>
+            </>}
+          </section>;
+        })}
+      </CardContent>
+    </Card>
+  );
+}
