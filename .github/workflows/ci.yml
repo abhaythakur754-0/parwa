@@ -59,7 +59,7 @@ jobs:
   # Backend: Rust core build + Python lint + unit tests
   # ─────────────────────────────────────────────────────────────────────────
   test-backend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -651,7 +651,7 @@ jobs:
   # Frontend: lint + type-check + build + unit tests
   # ─────────────────────────────────────────────────────────────────────────
   test-frontend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       lint_outcome: ${{ steps.lint.outcome }}
 
