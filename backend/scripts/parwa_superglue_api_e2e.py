@@ -18,7 +18,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-required = ("SUPERGLUE_API_URL", "SUPERGLUE_AUTH_TOKEN", "DATA_ENCRYPTION_KEY")
+required = ("SUPERGLUE_API_URL", "SUPERGLUE_AUTH_TOKEN", "SUPERGLUE_ARCHIVE_INGEST_TOKEN", "SUPERGLUE_ARCHIVE_READ_TOKEN", "DATA_ENCRYPTION_KEY")
 missing = [name for name in required if not os.environ.get(name, "").strip()]
 if missing:
     raise SystemExit("Missing required test configuration: " + ", ".join(missing))
@@ -42,6 +42,7 @@ def require(condition: bool, message: str) -> None:
 
 
 def main() -> None:
+    archive_only = "--archive-only" in sys.argv
     require(superglue_client.is_configured(), "Superglue client did not load the configured service credentials")
     require(
         os.environ["SUPERGLUE_API_URL"].startswith("https://"),
@@ -213,48 +214,51 @@ def main() -> None:
         require(good_secret not in list_response.text, "Provider list response leaked a provider secret")
         print("PASS: PARWA backend creates, tests, verifies, reloads and lists a live custom REST provider")
 
-        # A different authenticated tenant must not see, verify, or delete tenant A's provider.
-        user_holder["user"] = SimpleNamespace(id=user_b_id, company_id=company_b, role="owner")
-        other_list = client.get("/api/superglue/systems")
-        require(other_list.status_code == 200, "Second tenant could not list its providers")
-        require(not any(item.get("id") == good_id for item in other_list.json().get("systems", [])),
-                "Second tenant saw another tenant's provider")
-        other_detail = client.get(f"/api/superglue/systems/{good_id}")
-        require(other_detail.status_code == 404, "Second tenant could read another tenant's provider")
-        other_delete = client.delete(f"/api/superglue/systems/{good_id}")
-        require(other_delete.status_code == 404, "Second tenant could delete another tenant's provider")
-        user_holder["user"] = SimpleNamespace(id=user_a_id, company_id=company_a, role="owner")
-        still_connected = client.get(f"/api/superglue/systems/{good_id}")
-        require(still_connected.status_code == 200, "Cross-tenant delete attempt affected the owning tenant")
-        print("PASS: PARWA API blocks cross-tenant listing, reading and deletion")
+        if not archive_only:
+                # A different authenticated tenant must not see, verify, or delete tenant A's provider.
+                user_holder["user"] = SimpleNamespace(id=user_b_id, company_id=company_b, role="owner")
+                other_list = client.get("/api/superglue/systems")
+                require(other_list.status_code == 200, "Second tenant could not list its providers")
+                require(not any(item.get("id") == good_id for item in other_list.json().get("systems", [])),
+                        "Second tenant saw another tenant's provider")
+                other_detail = client.get(f"/api/superglue/systems/{good_id}")
+                require(other_detail.status_code == 404, "Second tenant could read another tenant's provider")
+                other_delete = client.delete(f"/api/superglue/systems/{good_id}")
+                require(other_delete.status_code == 404, "Second tenant could delete another tenant's provider")
+                user_holder["user"] = SimpleNamespace(id=user_a_id, company_id=company_a, role="owner")
+                still_connected = client.get(f"/api/superglue/systems/{good_id}")
+                require(still_connected.status_code == 200, "Cross-tenant delete attempt affected the owning tenant")
+                print("PASS: PARWA API blocks cross-tenant listing, reading and deletion")
 
-        # An upstream 401 must never be marked connected or verified.
-        bad_id = "parwa-live-401-" + uuid.uuid4().hex[:12]
-        created_systems.append((company_a, bad_id))
-        bad_response = client.post("/api/superglue/systems", json={
-            "system_id": bad_id,
-            "name": "PARWA disposable rejected-provider probe",
-            "url": "https://httpbin.org",
-            "credentials": {"api_key": "synthetic-invalid-provider-key"},
-            "metadata": {
-                "custom_provider": True,
-                "auth_type": "bearer",
-                "test_url": "https://httpbin.org/status/401",
-                "is_crm": False,
-            },
-        })
-        require(bad_response.status_code == 201, "Could not create the synthetic 401 test provider")
-        bad_test = client.post(f"/api/superglue/systems/{bad_id}/test")
-        require(bad_test.status_code == 200, "401 provider test endpoint returned an API error")
-        require(bad_test.json().get("works") is False, "Upstream 401 was incorrectly reported as a successful connection")
-        bad_verify = client.post(f"/api/superglue/systems/{bad_id}/verify")
-        require(bad_verify.status_code == 200 and bad_verify.json().get("verified") is False,
-                "Provider with an upstream 401 was incorrectly marked verified")
-        print("PASS: upstream HTTP 401 is rejected and never marked verified")
+        if not archive_only:
+                # An upstream 401 must never be marked connected or verified.
+                bad_id = "parwa-live-401-" + uuid.uuid4().hex[:12]
+                created_systems.append((company_a, bad_id))
+                bad_response = client.post("/api/superglue/systems", json={
+                    "system_id": bad_id,
+                    "name": "PARWA disposable rejected-provider probe",
+                    "url": "https://httpbin.org",
+                    "credentials": {"api_key": "synthetic-invalid-provider-key"},
+                    "metadata": {
+                        "custom_provider": True,
+                        "auth_type": "bearer",
+                        "test_url": "https://httpbin.org/status/401",
+                        "is_crm": False,
+                    },
+                })
+                require(bad_response.status_code == 201, "Could not create the synthetic 401 test provider")
+                bad_test = client.post(f"/api/superglue/systems/{bad_id}/test")
+                require(bad_test.status_code == 200, "401 provider test endpoint returned an API error")
+                require(bad_test.json().get("works") is False, "Upstream 401 was incorrectly reported as a successful connection")
+                bad_verify = client.post(f"/api/superglue/systems/{bad_id}/verify")
+                require(bad_verify.status_code == 200 and bad_verify.json().get("verified") is False,
+                        "Provider with an upstream 401 was incorrectly marked verified")
+                print("PASS: upstream HTTP 401 is rejected and never marked verified")
 
         # Disconnect both providers through PARWA. This must revoke the remote System
         # first and only then remove local connection records.
-        for system_id in (bad_id, good_id):
+        system_ids_to_disconnect = (good_id,) if archive_only else (bad_id, good_id)
+        for system_id in system_ids_to_disconnect:
             delete_response = client.delete(f"/api/superglue/systems/{system_id}")
             try:
                 delete_payload = delete_response.json()

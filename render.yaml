@@ -69,6 +69,10 @@ services:
         sync: false
       - key: SUPERGLUE_AUTH_TOKEN
         sync: false
+      - key: SUPERGLUE_ARCHIVE_INGEST_TOKEN
+        sync: false
+      - key: SUPERGLUE_ARCHIVE_READ_TOKEN
+        sync: false
       - key: SUPERGLUE_LLM_API_KEY
         sync: false
       - key: SUPERGLUE_SESSION_ID
