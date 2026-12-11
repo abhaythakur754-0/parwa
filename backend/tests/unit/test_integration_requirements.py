@@ -286,3 +286,131 @@ def test_knowledge_gap_is_not_satisfied_by_provider_or_linked_document_alone():
     assert linked["status"] == "not_sure"
     assert linked["connection_state"] == "knowledge_documents_linked_unverified"
     assert linked["connection_verified_by_parwa"] is False
+
+def test_knowledge_document_link_api_enforces_tenant_and_ready_state():
+    from datetime import datetime, timezone
+    import pytest
+    from fastapi import HTTPException
+    from app.api.integrations import (
+        IntegrationRequirementAnswerRequest,
+        api_answer_integration_requirement,
+    )
+
+    class FakeQuery:
+        def __init__(self, rows):
+            self.rows = list(rows)
+            self.conditions = []
+
+        def filter(self, *conditions):
+            self.conditions.extend(conditions)
+            return self
+
+        def order_by(self, *_args):
+            return self
+
+        def limit(self, *_args):
+            return self
+
+        def _filtered(self):
+            rows = list(self.rows)
+            for condition in self.conditions:
+                key = getattr(getattr(condition, "left", None), "key", None)
+                right = getattr(condition, "right", None)
+                value = getattr(right, "value", None)
+                operator = getattr(getattr(condition, "operator", None), "__name__", "")
+                if key == "company_id" and operator == "eq":
+                    rows = [row for row in rows if row.company_id == value]
+                elif key == "id" and operator == "in_op":
+                    rows = [row for row in rows if row.id in value]
+                elif key == "status" and operator == "eq":
+                    rows = [row for row in rows if row.status == value]
+                elif key == "chunk_count" and operator == "gt":
+                    rows = [row for row in rows if (row.chunk_count or 0) > value]
+            return rows
+
+        def first(self):
+            rows = self._filtered()
+            return rows[0] if rows else None
+
+        def all(self):
+            return self._filtered()
+
+    class FakeDB:
+        def __init__(self, analysis, documents):
+            self.analysis = analysis
+            self.documents = documents
+            self.committed = False
+
+        def query(self, model):
+            if model.__name__ == "CRMAnalysisResult":
+                return FakeQuery([self.analysis])
+            if model.__name__ in {"Integration", "DBConnection"}:
+                return FakeQuery([])
+            if model.__name__ == "KnowledgeDocument":
+                return FakeQuery(self.documents)
+            raise AssertionError(f"Unexpected query model: {model.__name__}")
+
+        def commit(self):
+            self.committed = True
+
+        def refresh(self, _record):
+            return None
+
+    def make_analysis():
+        now = datetime.now(timezone.utc)
+        return SimpleNamespace(
+            id="analysis-1",
+            company_id="tenant-a",
+            analyzed_at=now,
+            created_at=now,
+            integration_requirements=[{
+                "id": "refund-policy",
+                "title": "Refund policy",
+                "requirement_kind": "knowledge",
+                "source_kind": "document",
+                "customer_response": {"status": "not_sure"},
+            }],
+        )
+
+    user = SimpleNamespace(company_id="tenant-a", role="owner")
+    body = IntegrationRequirementAnswerRequest(
+        status="not_sure",
+        document_ids=["doc-1"],
+    )
+
+    invalid_documents = [
+        SimpleNamespace(
+            id="doc-1", company_id="tenant-b", status="completed",
+            chunk_count=3, filename="foreign.pdf",
+        ),
+        SimpleNamespace(
+            id="doc-1", company_id="tenant-a", status="processing",
+            chunk_count=3, filename="processing.pdf",
+        ),
+        SimpleNamespace(
+            id="doc-1", company_id="tenant-a", status="completed",
+            chunk_count=0, filename="empty.pdf",
+        ),
+    ]
+    for document in invalid_documents:
+        db = FakeDB(make_analysis(), [document])
+        with pytest.raises(HTTPException) as exc:
+            api_answer_integration_requirement("refund-policy", body, user, db)
+        assert exc.value.status_code == 422
+        assert db.committed is False
+
+    ready_document = SimpleNamespace(
+        id="doc-1", company_id="tenant-a", status="completed",
+        chunk_count=3, filename="refund-policy.pdf",
+    )
+    db = FakeDB(make_analysis(), [ready_document])
+    result = api_answer_integration_requirement("refund-policy", body, user, db)
+    requirement = result["requirement"]
+    assert db.committed is True
+    assert requirement["linked_document_ids"] == ["doc-1"]
+    assert requirement["linked_documents"] == [{
+        "id": "doc-1",
+        "filename": "refund-policy.pdf",
+    }]
+    assert requirement["status"] == "not_sure"
+    assert requirement["connection_verified_by_parwa"] is False
