@@ -1620,10 +1620,18 @@ async def verify_custom_provider_via_superglue(
                     "success": success,
                     "status_code": status_code,
                     "message": (
-                        (
-                            "Provider authentication verified through Superglue"
+                        "Provider authentication verified through Superglue"
+                        if success
+                        else (
+                            "Superglue completed the run but did not expose HTTP response evidence. "
+                            "Enable Store run results in Superglue Settings → Organization if available, "
+                            "or upgrade the runtime to return step HTTP metadata, then retry verification."
+                            if run_status in {"success", "completed"}
+                            and step_success is True
+                            and status_code is None
+                            and results_lookup_status == 404
+                            else f"Superglue provider check did not succeed ({diagnostic})"
                         )
-                        if success else f"Superglue provider check did not succeed ({diagnostic})"
                     ),
                 })
             except Exception as exc:
