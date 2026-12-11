@@ -221,7 +221,9 @@ CLEAN_TABLES = {
 
 def clean_database(database_url: str, dry_run: bool = False):
     """Clean all user data from the database, keeping account structure."""
-    engine = create_engine(database_url)
+    from database.base import _enforce_postgres_sslmode
+
+    engine = create_engine(_enforce_postgres_sslmode(database_url))
     Session = sessionmaker(bind=engine)
     session = Session()
 

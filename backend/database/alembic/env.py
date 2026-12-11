@@ -63,7 +63,7 @@ import database.models.shadow_mode  # noqa: F401
 import database.models.superglue_action_safety  # noqa: F401
 import database.models.voice_channel  # noqa: F401
 
-from database.base import Base
+from database.base import Base, _enforce_postgres_sslmode
 
 config = context.config
 
@@ -76,12 +76,17 @@ logger = logging.getLogger("alembic.env")
 
 _database_url = os.environ.get("DATABASE_URL", "")
 if _database_url:
+    _database_url = _enforce_postgres_sslmode(_database_url)
     # ConfigParser treats "%" as interpolation syntax. Escape it when storing
     # URL-encoded credentials; ConfigParser restores it when reading the option.
     config.set_main_option("sqlalchemy.url", _database_url.replace("%", "%%"))
 else:
     ini_url = config.get_main_option("sqlalchemy.url") or ""
-    if not ini_url or ini_url.strip() == "":
+    if ini_url.strip():
+        config.set_main_option(
+            "sqlalchemy.url", _enforce_postgres_sslmode(ini_url).replace("%", "%%")
+        )
+    else:
         logger.warning(
             "DATABASE_URL env var not set and sqlalchemy.url is empty in alembic.ini. "
             "Set DATABASE_URL or configure alembic.ini before running migrations."

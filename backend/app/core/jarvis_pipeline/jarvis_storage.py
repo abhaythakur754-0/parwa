@@ -122,8 +122,10 @@ def sync_restricted_login_password() -> None:
             "Cannot provision jarvis_storage_login without a restricted password"
         )
 
+    from database.base import _enforce_postgres_sslmode
+
     admin_engine = create_engine(
-        settings.DATABASE_URL,
+        _enforce_postgres_sslmode(settings.DATABASE_URL),
         pool_pre_ping=True,
         pool_size=1,
         max_overflow=0,

@@ -25,6 +25,7 @@ SUPABASE_CONFIG = {
     'dbname': os.environ.get('SUPABASE_DB', 'postgres'),
     'user': os.environ.get('SUPABASE_USER', ''),
     'password': os.environ.get('SUPABASE_PASSWORD', ''),
+    'sslmode': 'require',
 }
 
 def get_supabase_connection():

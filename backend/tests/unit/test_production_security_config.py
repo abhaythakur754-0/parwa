@@ -238,6 +238,19 @@ def test_all_direct_postgres_connections_enforce_tls():
         backend / "app/api/debug.py": (
             'password=_SUPABASE_PASS, sslmode="require"',
         ),
+        backend / "app/core/jarvis_pipeline/jarvis_storage.py": (
+            "_enforce_postgres_sslmode(settings.DATABASE_URL)",
+        ),
+        backend / "scripts/clean_user_data.py": (
+            "_enforce_postgres_sslmode(database_url)",
+        ),
+        backend / "fix_database_connection.py": (
+            "'sslmode': 'require'",
+        ),
+        backend / "database/alembic/env.py": (
+            "_database_url = _enforce_postgres_sslmode(_database_url)",
+            "_enforce_postgres_sslmode(ini_url)",
+        ),
     }
 
     for path, required_fragments in checks.items():

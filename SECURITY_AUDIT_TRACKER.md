@@ -468,3 +468,14 @@ No production DB role, Render environment secret, credential value, customer row
 6. **Supabase advisor warnings:** review the remaining search-path and extension warnings individually; do not apply broad changes without checking dependencies and function definitions.
 
 **Sign-off remains OPEN.** This change closes a concrete code-level TLS gap but does not claim the full production security audit is complete. The earlier completed checks remain closed.
+
+### 2026-12-11 — close remaining TLS bypasses in migration and auxiliary DB paths
+
+- A repository-wide backend connection sweep found additional direct PostgreSQL paths beyond the app runtime: Jarvis restricted-storage bootstrap's privileged admin engine, Alembic's separate `engine_from_config` migration engine, the remote-capable clean-user-data utility, and the legacy Supabase connectivity utility.
+- The normal Jarvis restricted-storage connection already uses `_secure_url`; only its bootstrap admin connection needed the shared `database.base._enforce_postgres_sslmode` helper.
+- Alembic now normalizes both environment-provided `DATABASE_URL` and its fallback `alembic.ini` URL through the same TLS downgrade prevention before creating its engine.
+- The maintenance cleanup engine uses the shared helper; the direct psycopg2 connectivity utility explicitly sets `sslmode=require`.
+- Extended `test_all_direct_postgres_connections_enforce_tls` to cover each newly identified path. Local `py_compile` passed for all changed modules and the security test. Focused no-conftest suite remained **50/50 passed** (6 expected Pydantic configuration warnings). Full repository tests were not run locally because the container lacks the complete project's test dependencies; CI is the authoritative full-suite verification.
+- Prior commit `3353bf7` passed full GitHub Actions run [#2441](https://github.com/abhaythakur754-0/parwa/actions/runs/48729842116) and its Render deployment is live. This follow-up commit requires its own exact-SHA CI and Render deployment verification.
+
+**Remaining production sign-off is still OPEN:** the privileged main runtime database role and LangGraph checkpoint tenant isolation, global queue claim under a restricted role, real PostgreSQL 17 off-site backup/read-back/isolated restore, the 25 legacy credential migration (blocked by recovery), effective production TLS/proxy verification, Render HTTP health-check configuration/external probe, and production error monitoring remain unverified or operationally blocked. The optional Space worker is not deployed and stays out of the current production scope. No billing, credential values, customer records, DB role, backup destination, or infrastructure resource was changed.
