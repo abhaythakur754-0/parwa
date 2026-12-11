@@ -11,8 +11,8 @@
 - Fixed the guard so a run ID is sufficient to attempt the results endpoint when HTTP evidence is absent.
 - Added actionable guidance for enabling **Store run results** or upgrading the runtime.
 - Updated the existing provider-healthcheck test to expect the results lookup.
-- Verification: pending final CI run on current branch head.
-- External evidence: live run `48750197892` reported Superglue system/tool/auth smoke PASS, tenant-isolation PASS, CRM Analyser contract PASS, and provider verification BLOCKED because `GET /v1/runs/{runId}/results` returned 404 and no HTTP status was available.
+- Verification: CI run `48756476235` passed the Superglue client contract suite, including the new empty-`http`-object fallback and result-storage diagnostic. Test-first run `48755756163` reproduced the edge case before the fix.
+- External evidence: live run `48756476413` passed Superglue system/tool/auth and tenant-isolation checks, but provider verification remains BLOCKED because the deployed runtime still returned no provider HTTP status or stored run-result evidence. The earlier run `48750197892` had the same external limitation.
 
 ## Task 2: CRM verification and catalogue sequencing
 
@@ -20,7 +20,7 @@
 - The wider catalogue stays hidden until CRM Analyser settles; the catalogue is revealed after success or error.
 - Superglue catalogue status no longer labels an unverified `active` connection as verified.
 - Added Playwright cases for an active-but-unverified CRM and delayed CRM Analyser completion.
-- Verification: pending final browser E2E run.
+- Verification: Browser Backend E2E run `48756476281` PASS; the CRM-first gate, delayed analysis sequencing, and connect/verify/reload/disconnect path passed.
 
 ## Task 3: Knowledge document traceability
 
@@ -28,14 +28,18 @@
 - Customers can link completed tenant-owned knowledge documents; the API validates tenant ownership, completed status, and non-empty parsed chunks.
 - Links remain explicitly unverified and do not auto-satisfy requirements.
 - External CRM Analyser output cannot inject PARWA-owned document links; persisted requirement records are the only trusted source for those links.
-- Added backend unit and browser E2E coverage.
-- Verification: pending final backend and browser runs.
+- Added backend API coverage for cross-tenant, processing, empty-chunk, and valid document-link cases, plus browser E2E coverage.
+- Verification: CI run `48756476235` backend unit suite PASS; Browser Backend E2E run `48756476281` PASS.
 
 ## Task 4: Production-readiness verification
 
-- Pending final backend/frontend/browser CI results and documentation update.
-- Superglue result-storage setting/runtime remains an external blocker. A fresh live provider verification is required after it is enabled/upgraded.
+- CI run `48756476235`: backend and frontend test jobs PASS, including SQLite/PostgreSQL migrations, Rust build, flake8, backend unit/security suites, Superglue contracts, action-safety API tests, disconnect cleanup, Redis image smoke, frontend lint/type-check/build/unit tests, and browser smoke. Verified source-snapshot packaging was in progress at the last check.
+- Browser Backend E2E run `48756476281`: PASS.
+- Live integration run `48756476413`: CRM Analyser contract, Superglue auth/system/tool checks, tenant isolation, and isolated service checks PASS; provider lifecycle BLOCKED by missing HTTP/result evidence.
+- User/admin action: enable Superglue **Store run results** in Settings → Organization if available, or upgrade the runtime to return full step HTTP metadata. Rerun live provider verification afterward.
 - OAuth-only providers remain unsupported by the deployed OSS runtime. Write permissions and data freshness remain unverified until provider-specific evidence exists.
+
+**Current conclusion:** core integration code and automated CI/browser verification are green; the integration phase is not fully production-ready until live provider verification succeeds and remaining provider-specific capability gaps are resolved or explicitly scoped out.
 
 ## Rulings
 
