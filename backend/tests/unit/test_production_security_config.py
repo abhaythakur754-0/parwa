@@ -314,6 +314,92 @@ def test_repository_diagnostic_scripts_do_not_embed_database_credentials():
     assert "_enforce_postgres_sslmode" in connection_helper
 
 
+
+def test_public_function_search_path_migration_pins_temp_last(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    migration_path = (
+        Path(__file__).resolve().parents[2]
+        / "database"
+        / "alembic"
+        / "versions"
+        / "056_harden_public_function_search_path.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "harden_public_function_search_path", migration_path
+    )
+    migration = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(migration)
+
+    class FakeResult:
+        def fetchall(self):
+            return [
+                ("public.cleanup_old_tickets(integer)",),
+                ("public.check_user_usage_limit(text, text)",),
+            ]
+
+    class FakeBind:
+        dialect = SimpleNamespace(name="postgresql")
+
+        def __init__(self):
+            self.statements = []
+
+        def exec_driver_sql(self, statement):
+            self.statements.append(statement)
+            if statement.lstrip().startswith("SELECT"):
+                return FakeResult()
+            return None
+
+    bind = FakeBind()
+    monkeypatch.setattr(migration.op, "get_bind", lambda: bind)
+    migration.upgrade()
+
+    assert len(bind.statements) == 3
+    selection = bind.statements[0]
+    assert "n.nspname = 'public'" in selection
+    assert "l.lanname = 'plpgsql'" in selection
+    assert "p.prokind = 'f'" in selection
+    assert "NOT p.prosecdef" in selection
+    assert "p.proowner" in selection
+    assert "search_path=%" in selection
+    for statement in bind.statements[1:]:
+        assert statement.endswith(
+            "SET search_path TO pg_catalog, public, pg_temp"
+        )
+
+
+def test_public_function_search_path_migration_skips_non_postgres(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    migration_path = (
+        Path(__file__).resolve().parents[2]
+        / "database"
+        / "alembic"
+        / "versions"
+        / "056_harden_public_function_search_path.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "harden_public_function_search_path_sqlite", migration_path
+    )
+    migration = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(migration)
+
+    class FakeBind:
+        dialect = SimpleNamespace(name="sqlite")
+
+        def exec_driver_sql(self, _statement):
+            raise AssertionError("SQLite migration must not issue PostgreSQL SQL")
+
+    monkeypatch.setattr(migration.op, "get_bind", lambda: FakeBind())
+    migration.upgrade()
+
+
 def test_production_rejects_change_me_template_secrets(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     for validator, value in (
