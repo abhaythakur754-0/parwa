@@ -1304,3 +1304,34 @@ never bulk-run; ESLint broken (tsc used instead).
 - OAuth-only providers remain unsupported on the current runtime; they need a supported managed OAuth runtime or provider-specific OAuth implementation and credentials.
 - Knowledge/policy requirements are displayed but are not yet automatically linked to uploaded knowledge-base documents.
 - Operation-level write permission and data freshness are intentionally not inferred from a verified connection/schema alone; those checks still need provider-specific evidence.
+
+## 2026-12-11 — Integration readiness hardening continuation
+
+**Branch and workflow**
+- Continued only on branch `two`; no changes to `main`, no additional branches, and no worktrees.
+- Read the current branch's `SKILLS.md`, `AGENTS.md`, `CLAUDE.md`, `STATE.md`, this worklog, and the relevant architecture/integration documentation before editing.
+- Applied the relevant Superpowers planning, execution, systematic-debugging, test-driven-development, test-quality, verification, defense-in-depth, and review practices. Used self-review because no subagent reviewer is available and repository instructions prohibit parallel agents.
+
+**Changes**
+- Preserved CRM Analyser's structured requirements, database needs, knowledge/policy gaps, evidence, access mode, freshness and dependency fields.
+- Kept the catalogue CRM-first: only PARWA-verified CRM evidence unlocks the wider catalogue, and the app waits for analysis to settle.
+- Added tenant-scoped knowledge-document linking. Only completed documents with parsed chunks from the current tenant can be linked. Linking a document does not mark the requirement satisfied or the connection verified.
+- Added an API-level regression test for cross-tenant, processing, empty-chunk, and valid document-link cases.
+- Hardened Superglue result retrieval for step responses whose `http` object exists but has no valid status. PARWA now falls back to the run-results endpoint, merges returned step evidence, and exposes an accurate `result_storage_available` diagnostic. It continues to fail closed when no HTTP evidence is returned.
+- Corrected integrations-dashboard E2E fixtures/locators to reflect the verified-CRM gate and the rendered text semantics.
+
+**Verification**
+- CI run `48755014069`: PASS, including the new API tenant-link test; backend/frontend test jobs and source packaging completed successfully.
+- Test-first Superglue edge-case run `48755756163`: the new regression test failed as expected against the old implementation (25 Superglue client tests passed, 1 new edge-case failed).
+- CI run `48756476235` after the fix: backend and frontend test jobs PASS. SQLite and PostgreSQL migrations, Rust build, flake8, unit tests, security regression suite, Superglue client contracts (including empty-HTTP fallback), action-safety API tests, disconnect cleanup, Redis image smoke, frontend lint/type-check/build/unit tests and browser smoke all passed. The verified source snapshot was being uploaded at the time of the last check.
+- Browser Backend E2E run `48756476281`: PASS.
+- Live integration run `48756476413`: Superglue credentials/preflight, systems/tools/auth-method checks, tenant isolation, CRM Analyser contract, and isolated service checks PASS. The provider lifecycle check remains BLOCKED because the deployed Superglue runtime returned no provider HTTP status and no stored run-result evidence.
+- CRM Analyser contract: PASS; synthetic test data produced 4 structured data requirements, 3 database requirements and 10 knowledge/policy gaps.
+- No customer data, payments or messages were used. No Builder Agent credits or separate LLM API key were used.
+
+**Remaining**
+- User/admin action: enable Superglue **Store run results** in Settings → Organization if available. If the deployed runtime does not expose the setting, upgrade it or configure it to return full step results/HTTP response metadata. Then rerun live provider verification.
+- OAuth-only providers remain unsupported by the current runtime and are safely blocked rather than falsely connected.
+- Provider-specific write-permission and data-freshness evidence remains outstanding; schema discovery and connection verification do not prove either.
+- The live integration workflow's current path filters still include frontend/E2E paths. UI-only changes can therefore trigger live external checks and consume Superglue credits; trigger-filter optimization remains deferred.
+- Do not declare the integration phase fully production-ready until live provider verification passes and the remaining capability requirements are resolved or explicitly scoped out.
