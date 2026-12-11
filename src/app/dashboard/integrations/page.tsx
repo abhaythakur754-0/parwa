@@ -17,6 +17,7 @@ export default function IntegrationsPage() {
   const [focusGuidance, setFocusGuidance] = useState<string>('');
   const [hasConnectedCrm, setHasConnectedCrm] = useState(false);
   const [connectionsLoaded, setConnectionsLoaded] = useState(false);
+  const [analysisReady, setAnalysisReady] = useState(false);
   const { user } = useAuth();
 
   const handleConnectionsChanged = useCallback((connections: Array<{
@@ -26,11 +27,15 @@ export default function IntegrationsPage() {
     is_crm?: boolean;
   }>) => {
     const connectedCrm = connections.some((connection) =>
-      connection.is_crm === true
-      && ['active', 'verified', 'connected'].includes(String(connection.status || '').toLowerCase())
+      connection.is_crm === true && connection.is_verified === true
     );
     setHasConnectedCrm(connectedCrm);
+    if (!connectedCrm) setAnalysisReady(false);
     setConnectionsLoaded(true);
+  }, []);
+
+  const handleAnalysisSettled = useCallback(() => {
+    setAnalysisReady(true);
   }, []);
 
   // Send a recommendation to its built-in card or prefill the Superglue fallback.
@@ -70,7 +75,7 @@ export default function IntegrationsPage() {
               PARWA analyses your connected CRM first, then recommends additional systems based on your support needs.
             </p>
           </div>
-          <CRMAnalyzerCard companyId={user?.company_id} onConnect={handleConnectRecommendation} />
+          <CRMAnalyzerCard companyId={user?.company_id} onConnect={handleConnectRecommendation} onAnalysisSettled={handleAnalysisSettled} />
         </section>
       )}
 
@@ -83,14 +88,16 @@ export default function IntegrationsPage() {
             </p>
           </div>
         )}
-        <IntegrationStep
-          focusKey={focusKey}
-          focusName={focusName}
-          focusCategory={focusCategory}
-          focusGuidance={focusGuidance}
-          crmOnly={!hasConnectedCrm}
-          onConnectionsChanged={handleConnectionsChanged}
-        />
+        <div hidden={hasConnectedCrm && !analysisReady}>
+          <IntegrationStep
+            focusKey={focusKey}
+            focusName={focusName}
+            focusCategory={focusCategory}
+            focusGuidance={focusGuidance}
+            crmOnly={!hasConnectedCrm}
+            onConnectionsChanged={handleConnectionsChanged}
+          />
+        </div>
       </section>
     </div>
   );
