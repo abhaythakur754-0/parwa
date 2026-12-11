@@ -1536,7 +1536,7 @@ async def verify_custom_provider_via_superglue(
                 # Try the results endpoint even when resultStorageUri is omitted.
                 # Some Superglue deployments expose the run result by ID while
                 # omitting the URI from the synchronous run envelope.
-                if not isinstance(step.get("http"), dict) and run_id:
+                if not isinstance(step.get("http"), dict) and result_storage_uri and run_id:
                     results_response = await client.get(
                         f"{base_url}/v1/runs/{quote(str(run_id), safe='')}/results",
                         headers=_system_headers(),
@@ -1578,15 +1578,14 @@ async def verify_custom_provider_via_superglue(
                 step_success = step.get("success") if step else None
                 if step_success is None and isinstance(run_data.get("stepSuccess"), bool):
                     step_success = run_data["stepSuccess"]
-                # Prefer explicit HTTP evidence when the runtime provides it.
-                # Some OSS deployments omit captureHttpResponse metadata; in that
-                # case Superglue's step success is the only provider-call signal.
-                # The live sandbox also checks that an upstream 401 fails the step.
-                http_status_reported = status_value is not None
+                # Never mark a provider verified without explicit 2xx evidence.
+                # A successful tool run alone is insufficient when the runtime
+                # omits the request step's HTTP response metadata.
                 http_status_valid = status_code is not None and 200 <= status_code < 300
-                successful_step = run_status in {"success", "completed"} and step_success is True
-                success = successful_step and (
-                    http_status_valid or not http_status_reported
+                success = (
+                    run_status in {"success", "completed"}
+                    and step_success is True
+                    and http_status_valid
                 )
                 failure_detail = ""
                 for candidate in (
@@ -1623,8 +1622,6 @@ async def verify_custom_provider_via_superglue(
                     "message": (
                         (
                             "Provider authentication verified through Superglue"
-                            if status_code is not None
-                            else "Provider authentication verified by a successful Superglue step; HTTP status metadata is unavailable"
                         )
                         if success else f"Superglue provider check did not succeed ({diagnostic})"
                     ),

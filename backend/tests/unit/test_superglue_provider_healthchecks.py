@@ -443,7 +443,7 @@ async def test_custom_superglue_provider_verification_checks_results_endpoint_wi
 
 
 @pytest.mark.asyncio
-async def test_custom_superglue_provider_verification_uses_successful_step_when_http_metadata_is_omitted(monkeypatch):
+async def test_custom_superglue_provider_verification_rejects_missing_http_status_metadata(monkeypatch):
     from app.core import superglue_client
 
     class FakeResponse:
@@ -497,9 +497,9 @@ async def test_custom_superglue_provider_verification_uses_successful_step_when_
         credentials={"api_key": "synthetic-token"},
     )
 
-    assert result["success"] is True
+    assert result["success"] is False
     assert result["status_code"] is None
-    assert "HTTP status metadata is unavailable" in result["message"]
+    assert "http_status=unknown" in result["message"]
 
 
 @pytest.mark.asyncio
