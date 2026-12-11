@@ -25,6 +25,7 @@ export default function IntegrationsPage() {
     integration_type?: string;
     status: string;
     is_crm?: boolean;
+    is_verified?: boolean;
   }>) => {
     const connectedCrm = connections.some((connection) =>
       connection.is_crm === true && connection.is_verified === true
