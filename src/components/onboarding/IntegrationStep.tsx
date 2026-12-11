@@ -67,7 +67,7 @@ function isKnownCrmSystem(systemId: string): boolean {
   return CRM_SYSTEM_KEYS.has(systemId.toLowerCase());
 }
 
-function mergeConnectionRecords(nativeResponse: unknown, superglueResponse: unknown): ConnectedIntegration[] {
+export function mergeConnectionRecords(nativeResponse: unknown, superglueResponse: unknown): ConnectedIntegration[] {
   const nativeData = Array.isArray(nativeResponse)
     ? nativeResponse as ConnectedIntegration[]
     : nativeResponse && typeof nativeResponse === 'object' && Array.isArray((nativeResponse as { items?: unknown }).items)

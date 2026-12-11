@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { IntegrationStep } from '../IntegrationStep';
+import { IntegrationStep, mergeConnectionRecords } from '../IntegrationStep';
 
 const catalog = {
   success: true,
@@ -21,7 +21,7 @@ const catalog = {
   ],
 };
 
-function mockDashboard(status: string, testWorks = true) {
+function mockDashboard(status: string) {
   let currentStatus = status;
   let savedPayload: Record<string, unknown> | null = null;
 
@@ -53,13 +53,10 @@ function mockDashboard(status: string, testWorks = true) {
     }
 
     if (url === '/api/superglue/systems/sendgrid/test' && options?.method === 'POST') {
-      if (testWorks) currentStatus = 'verified';
+      currentStatus = 'verified';
       return Promise.resolve({
         ok: true,
-        json: async () => ({
-          works: testWorks,
-          message: testWorks ? 'Updated credentials verified' : 'Provider verification failed',
-        }),
+        json: async () => ({ works: true, message: 'Updated credentials verified' }),
       });
     }
 
@@ -165,19 +162,21 @@ describe('IntegrationStep generic custom-provider handoff', () => {
 });
 
 
-describe('IntegrationStep verification evidence', () => {
-  afterEach(() => {
-    jest.restoreAllMocks();
+describe('mergeConnectionRecords verification evidence', () => {
+  it('does not treat a legacy active connection as verified without local health evidence', () => {
+    const [connection] = mergeConnectionRecords(
+      [{ id: 'integration-1', type: 'sendgrid', name: 'SendGrid workspace', status: 'active' }],
+      { systems: [{ id: 'sendgrid', name: 'SendGrid', metadata: { local_status: 'active', auth_type: 'api_key' } }] },
+    );
+    expect(connection.is_verified).toBe(false);
+    expect(connection.status).toBe('active');
   });
 
-  it('does not treat a legacy active connection as verified without PARWA health evidence', async () => {
-    const { fetchMock } = mockDashboard('active', false);
-    global.fetch = fetchMock as unknown as typeof global.fetch;
-
-    render(<IntegrationStep />);
-
-    const card = await screen.findByTestId('integration-card-sendgrid');
-    expect(await within(card).findByText('Pending verification')).toBeInTheDocument();
-    expect(within(card).queryByText('Verified')).not.toBeInTheDocument();
+  it('uses PARWA health evidence to verify a legacy active Superglue connection', () => {
+    const [connection] = mergeConnectionRecords(
+      [{ id: 'integration-1', type: 'sendgrid', name: 'SendGrid workspace', status: 'active' }],
+      { systems: [{ id: 'sendgrid', name: 'SendGrid', metadata: { local_status: 'active', local_verified: true, auth_type: 'api_key' } }] },
+    );
+    expect(connection.is_verified).toBe(true);
   });
 });
