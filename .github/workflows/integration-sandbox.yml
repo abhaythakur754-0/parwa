@@ -1,5 +1,5 @@
 name: PARWA Integration Production Readiness
-# Manual archive-only retry marker (kept as workflow documentation).
+# Provider-only live retry mode (kept as workflow documentation).
 # Runs live integration checks when integration code changes on branch two,
 # or on manual dispatch. Builder Agent and customer data are never used.
 # Synthetic Superglue systems/tools are removed after read-only probes.
@@ -27,7 +27,7 @@ on:
       - "backend/scripts/parwa_superglue_api_e2e.py"
   workflow_dispatch:
     inputs:
-      archive_only:
+      provider_only:
         description: Run only the archive-backed synthetic provider lifecycle; skip previously completed CRM and Superglue smoke checks
         required: false
         default: false
@@ -46,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      PARWA_ARCHIVE_ONLY: ${{ (github.event_name == 'workflow_dispatch' && inputs.archive_only) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[archive-only]')) }}
+      PARWA_PROVIDER_ONLY: ${{ (github.event_name == 'workflow_dispatch' && inputs.provider_only) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[provider-only]')) }}
     services:
       redis:
         image: redis:7-alpine
@@ -62,7 +62,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Verify live service credentials are available
-        if: env.PARWA_ARCHIVE_ONLY != 'true'
+        if: env.PARWA_PROVIDER_ONLY != 'true'
         env:
           SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
@@ -84,24 +84,8 @@ jobs:
             *) echo "::error::SUPERGLUE_API_URL must be an explicit HTTPS deployment endpoint"; exit 1 ;;
           esac
 
-      - name: Verify Superglue archive credentials are available
-        env:
-          SUPERGLUE_ARCHIVE_INGEST_TOKEN: ${{ secrets.SUPERGLUE_ARCHIVE_INGEST_TOKEN }}
-          SUPERGLUE_ARCHIVE_READ_TOKEN: ${{ secrets.SUPERGLUE_ARCHIVE_READ_TOKEN }}
-        run: |
-          set -eu
-          missing=""
-          for name in SUPERGLUE_ARCHIVE_INGEST_TOKEN SUPERGLUE_ARCHIVE_READ_TOKEN; do
-            eval "value=\${$name:-}"
-            if [ -z "$value" ]; then missing="$missing $name"; fi
-          done
-          if [ -n "$missing" ]; then
-            echo "::error::Archive verification is blocked; missing GitHub Actions secrets:$missing"
-            exit 1
-          fi
-
       - name: Push Superglue credential into CRM Analyser runtime
-        if: env.PARWA_ARCHIVE_ONLY != 'true'
+        if: env.PARWA_PROVIDER_ONLY != 'true'
         env:
           CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
           CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
@@ -167,7 +151,7 @@ jobs:
           cache-dependency-path: backend/requirements.txt
 
       - name: Verify Superglue systems, tools and authentication methods
-        if: env.PARWA_ARCHIVE_ONLY != 'true'
+        if: env.PARWA_PROVIDER_ONLY != 'true'
         env:
           SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
@@ -176,7 +160,7 @@ jobs:
         run: python scripts/superglue_integration_smoke.py
 
       - name: Verify Superglue OSS tenant namespace resolution
-        if: always() && env.PARWA_ARCHIVE_ONLY != 'true'
+        if: always() && env.PARWA_PROVIDER_ONLY != 'true'
         env:
           SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
@@ -201,17 +185,15 @@ jobs:
           SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
           SUPERGLUE_SESSION_ID: "parwa-runtime"
-          SUPERGLUE_ARCHIVE_INGEST_TOKEN: ${{ secrets.SUPERGLUE_ARCHIVE_INGEST_TOKEN }}
-          SUPERGLUE_ARCHIVE_READ_TOKEN: ${{ secrets.SUPERGLUE_ARCHIVE_READ_TOKEN }}
         run: |
-          if [ "$PARWA_ARCHIVE_ONLY" = "true" ]; then
-            python scripts/parwa_superglue_api_e2e.py --archive-only
+          if [ "$PARWA_PROVIDER_ONLY" = "true" ]; then
+            python scripts/parwa_superglue_api_e2e.py --provider-only
           else
             python scripts/parwa_superglue_api_e2e.py
           fi
 
       - name: Run isolated live service checks
-        if: always() && env.PARWA_ARCHIVE_ONLY != 'true'
+        if: always() && env.PARWA_PROVIDER_ONLY != 'true'
         env:
           SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
           SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
@@ -226,7 +208,7 @@ jobs:
           exit "$failed"
 
       - name: Publish integration readiness summary
-        if: always() && env.PARWA_ARCHIVE_ONLY != 'true'
+        if: always() && env.PARWA_PROVIDER_ONLY != 'true'
         run: |
           python - <<'PY'
           import json
@@ -274,7 +256,7 @@ jobs:
           PY
 
       - name: Upload integration reports
-        if: always() && env.PARWA_ARCHIVE_ONLY != 'true'
+        if: always() && env.PARWA_PROVIDER_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: parwa-live-service-checks-${{ github.run_id }}
@@ -282,13 +264,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
 
-      - name: Publish archive-only verification summary
-        if: always() && env.PARWA_ARCHIVE_ONLY == 'true'
+      - name: Publish provider-only verification summary
+        if: always() && env.PARWA_PROVIDER_ONLY == 'true'
         run: |
           {
-            echo "# PARWA archive-backed provider verification"
+            echo "# PARWA Superglue provider verification"
             echo
             echo "Only the synthetic PARWA custom-provider lifecycle was run."
             echo "Previously completed CRM Analyser, Superglue catalogue, and tenant namespace checks were intentionally skipped."
-            echo "Inspect the archive credential preflight and provider lifecycle steps above; a failed preflight means the live provider check was skipped."
+            echo "Inspect the provider lifecycle step above for its exact result."
           } >> "$GITHUB_STEP_SUMMARY"

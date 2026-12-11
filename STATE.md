@@ -165,3 +165,8 @@ Older entries below are historical snapshots; this section is the current integr
 - OAuth-only providers remain safely disabled on the current runtime; they need runtime support or a provider-specific OAuth implementation and credentials.
 - Write permissions and data freshness remain unverified until provider-specific evidence exists. A verified connection or schema discovery alone does not prove either.
 - The integration phase must not be labelled fully production-ready until the live provider verification passes and the remaining provider-specific capability requirements are resolved or explicitly scoped out.
+
+
+## 2026-12-11 — Remove unrequested archive-token dependency
+
+The user confirmed they have only the Superglue API URL and API key and never requested separate archive credentials. The archive-backed requirement was removed. Provider verification uses Superglue's native run/results API: explicit non-2xx status remains failure; if numeric HTTP metadata is omitted, successful run plus explicit request-step success is accepted as the request-step 2xx signal. Provider-only live workflow uses existing Superglue credentials and skips previously passed CRM/catalogue/tenant checks. New focused CI and provider-only live verification are pending; do not sign off until inspected.

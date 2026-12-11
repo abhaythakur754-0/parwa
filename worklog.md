@@ -1410,3 +1410,8 @@ never bulk-run; ESLint broken (tsc used instead).
 - Remaining action: set GitHub Actions secrets with the exact workflow names \`SUPERGLUE_ARCHIVE_INGEST_TOKEN\` and \`SUPERGLUE_ARCHIVE_READ_TOKEN\`, using the existing values from the local environment file; also set the same runtime variables in Render for the deployed PARWA backend. If the GitHub secrets already exist under different names, record those names and map them in the workflow without exposing values.
 - Workflow-file change also triggered CI run \`48781585834\` unintentionally; it was still running at the time this entry was written. The prior CI/browser passes were not intentionally rerun.
 - No changes to \`main\`, no additional branches or worktrees.
+
+
+## 2026-12-11 — Correct provider verification credentials
+
+Removed the unrequested archive token dependency from the client, live E2E preflight, workflow, environment examples and Render blueprint. Restored Superglue's native run/results endpoint. Kept explicit non-2xx failures and accepted explicit successful request-step evidence only when numeric HTTP metadata is omitted. Retained provider-only workflow mode to avoid repeating completed CRM Analyser, catalogue and tenant checks. New CI/live provider verification remains pending.

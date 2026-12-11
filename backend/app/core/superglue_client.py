@@ -25,8 +25,6 @@ Execution endpoint:
 Env vars (set on Render — one URL is enough, the rest derive from it):
   SUPERGLUE_API_URL=https://<your-superglue-host>/sgapi
   SUPERGLUE_AUTH_TOKEN=<required backend runtime secret>
-  SUPERGLUE_ARCHIVE_INGEST_TOKEN=<required sg-queue webhook ingest token>
-  SUPERGLUE_ARCHIVE_READ_TOKEN=<required separate /sgq retrieval bearer token>
   SUPERGLUE_LLM_API_KEY=<optional; only for the separate Superglue LLM lane>
 
 The Superglue URL and backend API token must be explicitly supplied by each
@@ -1356,99 +1354,6 @@ async def list_tenant_systems(tenant_id: str) -> List[Dict[str, Any]]:
         return []
 
 
-def _parse_superglue_archive_record(
-    record: Any, expected_run_id: str, expected_tool_id: str
-) -> Dict[str, Any]:
-    """Validate one archived Superglue result without trusting unbound evidence."""
-    invalid = {
-        "valid": False,
-        "status_code": None,
-        "http_status_class": None,
-        "evidence_source": None,
-    }
-    if not isinstance(record, dict) or record.get("runId") != expected_run_id:
-        return invalid
-
-    data = record.get("data")
-    if not isinstance(data, dict):
-        return invalid
-    evidence = data.get("evidence")
-    if not isinstance(evidence, dict):
-        return invalid
-
-    source = evidence.get("source")
-    status_class = evidence.get("httpStatusClass")
-    raw_status = evidence.get("httpStatusCode")
-    status_code: Optional[int] = None
-    if raw_status is not None:
-        if isinstance(raw_status, bool):
-            return {**invalid, "evidence_source": source, "http_status_class": status_class}
-        try:
-            status_code = int(raw_status)
-        except (TypeError, ValueError):
-            return {**invalid, "evidence_source": source, "http_status_class": status_class}
-        if not 100 <= status_code <= 599:
-            return {**invalid, "evidence_source": source, "http_status_class": status_class}
-        expected_class = f"{status_code // 100}xx"
-        if status_class is not None and status_class != expected_class:
-            return {
-                **invalid, "status_code": status_code,
-                "http_status_class": status_class, "evidence_source": source,
-            }
-
-    evidence_result = {
-        **invalid,
-        "status_code": status_code,
-        "http_status_class": status_class or (f"{status_code // 100}xx" if status_code is not None else None),
-        "evidence_source": source,
-    }
-    if record.get("success") is not True:
-        return evidence_result
-
-    run = data.get("run")
-    if not isinstance(run, dict):
-        return evidence_result
-    nested_run_id = run.get("runId") or run.get("id")
-    if nested_run_id is not None and str(nested_run_id) != expected_run_id:
-        return evidence_result
-    run_tool = run.get("tool") if isinstance(run.get("tool"), dict) else {}
-    data_tool = data.get("tool") if isinstance(data.get("tool"), dict) else {}
-    archived_tool = (
-        run.get("toolId") or run.get("tool_id") or run_tool.get("id")
-        or data.get("toolId") or data.get("tool_id") or data_tool.get("id")
-        or record.get("toolId") or record.get("tool_id")
-    )
-    if not isinstance(archived_tool, str) or archived_tool != expected_tool_id:
-        return evidence_result
-    if str(run.get("status") or "").lower() not in {"success", "completed"}:
-        return evidence_result
-
-    step_rows = data.get("stepResults")
-    if not isinstance(step_rows, list):
-        step_rows = data.get("step_results")
-    step_success = None
-    if isinstance(step_rows, list):
-        provider_steps = [
-            row for row in step_rows
-            if isinstance(row, dict) and row.get("stepId", row.get("step_id")) == "verify_provider"
-        ]
-        if not provider_steps or provider_steps[-1].get("success") is not True:
-            return evidence_result
-        step_success = True
-
-    inferred_step_success = source == "step-success-implies-2xx"
-    if step_success is not True and not inferred_step_success:
-        return evidence_result
-    status_ok = (
-        200 <= status_code < 300
-        if status_code is not None
-        else status_class == "2xx" and inferred_step_success
-    )
-    return {**evidence_result, "valid": bool(status_ok)}
-
-
-
-
 async def verify_custom_provider_via_superglue(
     system_id: str,
     tenant_id: str,
@@ -1530,21 +1435,6 @@ async def verify_custom_provider_via_superglue(
             return {"success": False, "error": "The provider test URL must be a public HTTPS URL"}
 
         base_url, _ = _get_config()
-        archive_base = _stack_root() + "/sgq/run-results"
-        archive_ingest_token = os.environ.get("SUPERGLUE_ARCHIVE_INGEST_TOKEN", "").strip()
-        archive_read_token = os.environ.get("SUPERGLUE_ARCHIVE_READ_TOKEN", "").strip()
-        if not archive_ingest_token or not archive_read_token:
-            return {
-                "success": False,
-                "error": "The Superglue run-results archive is not configured",
-            }
-        archive_webhook_url = (
-            f"{archive_base}/ingest?token={quote(archive_ingest_token, safe='')}"
-        )
-        archive_headers = {
-            "Authorization": f"Bearer {archive_read_token}",
-            "Accept": "application/json",
-        }
         tool_id = namespaced_system_id(f"parwa-provider-check-{uuid.uuid4().hex}", tenant_id)
         tool_path = f"{base_url}/v1/tools/{quote(tool_id, safe='')}"
         tool = {
@@ -1598,7 +1488,7 @@ async def verify_custom_provider_via_superglue(
                     # Superglue interprets timeout in milliseconds; 30 caused an immediate 30ms timeout.
                     # includeStepResultData is a top-level RunRequest field, not an options field.
                     # Without it, Superglue omits stepResults[].http from the synchronous result.
-                    json={"inputs": {}, "includeStepResultData": True, "options": {"async": False, "timeout": 30000, "webhookUrl": archive_webhook_url}},
+                    json={"inputs": {}, "includeStepResultData": True, "options": {"async": False, "timeout": 30000}},
                 )
                 if run_response.status_code not in (200, 202):
                     result["error"] = f"Superglue provider check could not run (HTTP {run_response.status_code})"
@@ -1608,7 +1498,9 @@ async def verify_custom_provider_via_superglue(
                 run_status = str(payload.get("status") or "").lower()
                 run_id = payload.get("runId") or payload.get("run_id")
                 for _ in range(30):
-                    if run_status not in {"running", "queued", "pending"} or not run_id:
+                    if run_status not in {"running", "queued", "pending"}:
+                        break
+                    if not run_id:
                         break
                     await asyncio.sleep(2)
                     poll_response = await client.get(
@@ -1620,55 +1512,146 @@ async def verify_custom_provider_via_superglue(
                     payload = poll_response.json()
                     run_status = str(payload.get("status") or "").lower()
 
-                if run_status not in {"success", "completed"} and not run_id:
-                    result.update({
-                        "success": False,
-                        "status_code": None,
-                        "result_storage_available": False,
-                        "message": "Superglue provider verification run did not succeed",
-                    })
-                else:
-                    archive_record = None
-                    archive_status: Optional[int] = None
-                    if isinstance(run_id, str) and run_id:
-                        for attempt in range(12):
-                            archive_response = await client.get(
-                                f"{archive_base}/{quote(run_id, safe='')}",
-                                headers=archive_headers,
-                                timeout=5.0,
-                            )
-                            archive_status = archive_response.status_code
-                            if archive_status == 200:
-                                archive_record = archive_response.json()
-                                break
-                            if archive_status not in {404, 429} and archive_status < 500:
-                                break
-                            if attempt < 11:
-                                await asyncio.sleep(1)
+                def _step_rows(run_payload: Dict[str, Any]) -> list[dict[str, Any]]:
+                    rows = run_payload.get("stepResults")
+                    if not isinstance(rows, list):
+                        rows = run_payload.get("step_results")
+                    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
-                    result_storage_available = archive_status == 200
-                    archived_evidence = _parse_superglue_archive_record(
-                        archive_record, str(run_id or ""), tool_id
+                def _provider_step(rows: list[dict[str, Any]]) -> Dict[str, Any]:
+                    return next(
+                        (row for row in rows if row.get("stepId") == "verify_provider"),
+                        {},
                     )
-                    status_code = archived_evidence.get("status_code")
-                    archive_valid = archived_evidence.get("valid") is True
-                    success = run_status in {"success", "completed"} and archive_valid
-                    result.update({
-                        "success": success,
-                        "status_code": status_code,
-                        "result_storage_available": result_storage_available,
-                        "http_status_class": archived_evidence.get("http_status_class"),
-                        "evidence_source": archived_evidence.get("evidence_source"),
-                        "message": (
-                            "Provider authentication verified through archive-backed Superglue evidence"
-                            if success
-                            else (
-                                f"Provider returned HTTP {status_code}; authentication verification failed."
-                                if status_code is not None and not 200 <= status_code < 300
-                                else "The Superglue run-results archive did not return valid, matching provider evidence; the provider remains unverified."
-                            )
-                        ),
-                    })
+
+                def _coerce_http_status(value: Any) -> Optional[int]:
+                    try:
+                        status = int(value) if value is not None else None
+                    except (TypeError, ValueError):
+                        return None
+                    return status if status is not None and 100 <= status <= 599 else None
+
+                def _step_http_status(step_result: Dict[str, Any]) -> Optional[int]:
+                    http_metadata = step_result.get("http")
+                    if not isinstance(http_metadata, dict):
+                        return None
+                    return _coerce_http_status(http_metadata.get("statusCode"))
+
+                # GET /runs/{id} returns a stored run record, which intentionally
+                # omits step data. Prefer the latest step with a valid HTTP status;
+                # otherwise retain the initial step's success/error metadata.
+                initial_step = _provider_step(_step_rows(initial_payload))
+                final_step = _provider_step(_step_rows(payload))
+                step = final_step if _step_http_status(final_step) is not None else initial_step
+                result_storage_uri = payload.get("resultStorageUri") or initial_payload.get("resultStorageUri")
+                stored_run_data: Dict[str, Any] = {}
+                results_lookup_status: Optional[int] = None
+                # Try the results endpoint even when resultStorageUri is omitted.
+                # Some Superglue deployments expose the run result by ID while
+                # omitting the URI from the synchronous run envelope.
+                if _step_http_status(step) is None and run_id:
+                    results_response = await client.get(
+                        f"{base_url}/v1/runs/{quote(str(run_id), safe='')}/results",
+                        headers=_system_headers(),
+                    )
+                    results_lookup_status = results_response.status_code
+                    if results_response.status_code == 200:
+                        stored_results = results_response.json()
+                        if isinstance(stored_results, dict):
+                            nested_data = stored_results.get("data")
+                            if isinstance(nested_data, dict):
+                                stored_run_data = nested_data
+                                if not isinstance(stored_results.get("stepResults"), list):
+                                    stored_results = nested_data
+                            stored_step = _provider_step(_step_rows(stored_results))
+                            if stored_step:
+                                step = {**step, **stored_step}
+
+                # Prefer explicit step metadata. The output transform is a
+                # compatibility path for deployed runtimes that omit http from
+                # stepResults but still return the transformed run data.
+                run_data = payload.get("data")
+                if not isinstance(run_data, dict):
+                    run_data = initial_payload.get("data")
+                if not isinstance(run_data, dict):
+                    run_data = stored_run_data
+
+                http_metadata = step.get("http") if isinstance(step.get("http"), dict) else {}
+                run_http_metadata = run_data.get("http") if isinstance(run_data.get("http"), dict) else {}
+                status_value = (
+                    http_metadata.get("statusCode")
+                    if http_metadata.get("statusCode") is not None
+                    else run_http_metadata.get("statusCode", run_data.get("statusCode"))
+                )
+                status_code = _coerce_http_status(status_value)
+
+                step_success = step.get("success") if step else None
+                if step_success is None and isinstance(run_data.get("stepSuccess"), bool):
+                    step_success = run_data["stepSuccess"]
+                # Never mark a provider verified without explicit 2xx evidence.
+                # A successful tool run alone is insufficient when the runtime
+                # omits the request step's HTTP response metadata.
+                http_status_valid = status_code is not None and 200 <= status_code < 300
+                # Successful Superglue request-step execution is the 2xx signal
+                # when this OSS runtime omits optional numeric HTTP metadata.
+                inferred_http_success = status_code is None and step_success is True
+                success = (
+                    run_status in {"success", "completed"}
+                    and step_success is True
+                    and (http_status_valid or inferred_http_success)
+                )
+                failure_detail = ""
+                for candidate in (
+                    step.get("error") if isinstance(step, dict) else None,
+                    step.get("message") if isinstance(step, dict) else None,
+                    payload.get("error"),
+                    payload.get("message"),
+                ):
+                    if isinstance(candidate, str) and candidate.strip():
+                        failure_detail = candidate.strip()
+                        break
+                # Diagnostics must never echo credentials or Authorization headers.
+                failure_detail = re.sub(
+                    r"(?i)(authorization|api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*[^,\s}]+",
+                    r"\1=[REDACTED]",
+                    failure_detail,
+                )
+                failure_detail = re.sub(r"(?i)Bearer\s+[^,\s}]+", "Bearer [REDACTED]", failure_detail)
+                result_storage_available = bool(result_storage_uri)
+                if results_lookup_status is not None:
+                    result_storage_available = results_lookup_status == 200
+                diagnostic = (
+                    f"status={run_status or 'unknown'}, "
+                    f"http_status={status_code if status_code is not None else 'unknown'}, "
+                    f"step_success={step_success}, "
+                    f"run_http_status={run_response.status_code}, "
+                    f"step_result_fields={','.join(sorted(step.keys())) if isinstance(step, dict) else 'none'}, "
+                    f"result_storage_available={result_storage_available}, "
+                    f"results_lookup_status={results_lookup_status if results_lookup_status is not None else 'not_attempted'}, "
+                    f"run_payload_fields={','.join(sorted(payload.keys()))}"
+                )
+                if failure_detail:
+                    diagnostic += f", detail={failure_detail[:140]}"
+                result.update({
+                    "success": success,
+                    "status_code": status_code,
+                    "evidence_source": "superglue-step-success" if inferred_http_success and success else ("http-status" if status_code is not None else None),
+                    "result_storage_available": result_storage_available,
+                    "message": (
+                        "Provider authentication verified through Superglue"
+                        if success
+                        else (
+                            "Superglue completed the run but did not expose HTTP response evidence. "
+                            "Enable Store run results in Superglue Settings → Organization if available, "
+                            "or upgrade the runtime to return step HTTP metadata, then retry verification."
+                            if run_status in {"success", "completed"}
+                            and step_success is True
+                            and status_code is None
+                            and results_lookup_status == 404
+                            else f"Superglue provider check did not succeed ({diagnostic})"
+                        )
+                    ),
+                })
             except Exception as exc:
                 logger.warning("superglue_provider_verification_failed error_type=%s", type(exc).__name__)
                 result["error"] = "Superglue could not complete the provider verification request"

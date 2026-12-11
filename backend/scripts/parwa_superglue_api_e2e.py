@@ -18,7 +18,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-required = ("SUPERGLUE_API_URL", "SUPERGLUE_AUTH_TOKEN", "SUPERGLUE_ARCHIVE_INGEST_TOKEN", "SUPERGLUE_ARCHIVE_READ_TOKEN", "DATA_ENCRYPTION_KEY")
+required = ("SUPERGLUE_API_URL", "SUPERGLUE_AUTH_TOKEN", "DATA_ENCRYPTION_KEY")
 missing = [name for name in required if not os.environ.get(name, "").strip()]
 if missing:
     raise SystemExit("Missing required test configuration: " + ", ".join(missing))
@@ -42,7 +42,7 @@ def require(condition: bool, message: str) -> None:
 
 
 def main() -> None:
-    archive_only = "--archive-only" in sys.argv
+    archive_only = "--provider-only" in sys.argv
     require(superglue_client.is_configured(), "Superglue client did not load the configured service credentials")
     require(
         os.environ["SUPERGLUE_API_URL"].startswith("https://"),

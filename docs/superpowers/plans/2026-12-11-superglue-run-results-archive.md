@@ -82,3 +82,8 @@
 - [x] Record exact new focused test and live workflow outcomes, with run IDs and remaining blockers.
 - [x] Review the final diff for scope, security, secret leakage, and consistency.
 - [ ] Do not declare the integration phase production-ready unless live archive-backed provider verification and the existing integration acceptance criteria are evidenced.
+
+
+## Superseded — 2026-12-11
+
+The archive-token approach was removed after the user clarified that their Superglue setup consists of the API URL and API key only. Do not reintroduce separate archive credentials as a required dependency. Use Superglue's native run/results API and the current status/worklog.

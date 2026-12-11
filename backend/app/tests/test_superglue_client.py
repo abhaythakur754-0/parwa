@@ -70,8 +70,6 @@ def fake_superglue_credentials(monkeypatch):
     monkeypatch.setenv("SUPERGLUE_API_URL", "https://superglue.test/sgapi")
     monkeypatch.setenv("SUPERGLUE_AUTH_TOKEN", "test-superglue-token")
     monkeypatch.setenv("SUPERGLUE_LLM_API_KEY", "test-superglue-llm-key")
-    monkeypatch.setenv("SUPERGLUE_ARCHIVE_INGEST_TOKEN", "test-archive-ingest-token")
-    monkeypatch.setenv("SUPERGLUE_ARCHIVE_READ_TOKEN", "test-archive-read-token")
     monkeypatch.setenv("DATA_ENCRYPTION_KEY", "12345678901234567890123456789012")
     from app.core import superglue_client
     from database import base
@@ -391,149 +389,90 @@ class TestVerifyToolExists:
             from app.core.superglue_client import verify_tool_exists
             assert await verify_tool_exists("refund-tool", tenant_id="tenant-test") is False
 
-# ── Archive-backed provider verification ──
+# ── Provider verification result retrieval ──
 
 
-def _archive_record(run_id, tool_id, status_class="2xx", source="step-success-implies-2xx", status_code=None):
-    evidence = {"httpStatusClass": status_class, "source": source}
-    if status_code is not None:
-        evidence["httpStatusCode"] = status_code
-    return {
-        "runId": run_id,
-        "success": True,
-        "data": {
-            "run": {"id": run_id, "status": "success", "toolId": tool_id},
-            "stepResults": [{"stepId": "verify_provider", "success": True}],
-            "evidence": evidence,
-        },
-        "error": None,
-    }
+class TestCustomProviderVerificationResults:
+    @pytest.mark.asyncio
+    async def test_looks_up_run_results_when_storage_uri_is_omitted(self):
+        from app.core.superglue_client import verify_custom_provider_via_superglue
 
-
-class TestSuperglueArchiveEvidence:
-    def test_accepts_inferred_2xx_only_with_matching_run_and_tool(self):
-        from app.core.superglue_client import _parse_superglue_archive_record
-        result = _parse_superglue_archive_record(
-            _archive_record("run-1", "temporary-tool"), "run-1", "temporary-tool"
-        )
-        assert result == {
-            "valid": True, "status_code": None, "http_status_class": "2xx",
-            "evidence_source": "step-success-implies-2xx",
+        create_response = MagicMock(status_code=201)
+        run_response = MagicMock(status_code=200)
+        run_response.json.return_value = {
+            "status": "success",
+            "runId": "run-without-storage-uri",
+            "stepResults": [{"stepId": "verify_provider", "success": True, "http": {}}],
+            "data": {"statusCode": None, "stepSuccess": True},
         }
-
-    def test_preserves_and_rejects_explicit_provider_404(self):
-        from app.core.superglue_client import _parse_superglue_archive_record
-        record = _archive_record("run-1", "temporary-tool", "4xx", "step-http-response", 404)
-        record["success"] = False
-        result = _parse_superglue_archive_record(record, "run-1", "temporary-tool")
-        assert result["valid"] is False
-        assert result["status_code"] == 404
-
-    @pytest.mark.parametrize("record,run_id,tool_id", [
-        (_archive_record("other-run", "tool"), "run-1", "tool"),
-        (_archive_record("run-1", "other-tool"), "run-1", "tool"),
-        ({"runId": "run-1", "success": True, "data": {}}, "run-1", "tool"),
-        (_archive_record("run-1", "tool", source="untrusted-inference"), "run-1", "tool"),
-    ])
-    def test_rejects_mismatched_or_incomplete_archive_evidence(self, record, run_id, tool_id):
-        from app.core.superglue_client import _parse_superglue_archive_record
-        assert _parse_superglue_archive_record(record, run_id, tool_id)["valid"] is False
-
-    @pytest.mark.asyncio
-    async def test_verification_sends_webhook_and_reads_archive_with_separate_bearer(self):
-        from app.core.superglue_client import verify_custom_provider_via_superglue
-        create_response = MagicMock(status_code=201)
-        run_response = MagicMock(status_code=200)
-        run_response.json.return_value = {"status": "success", "runId": "archive-run-1"}
+        results_response = MagicMock(status_code=200)
+        results_response.json.return_value = {
+            "stepResults": [{
+                "stepId": "verify_provider",
+                "success": True,
+                "http": {"statusCode": 200},
+            }],
+        }
         delete_response = MagicMock(status_code=204)
-        with patch("app.core.superglue_client.httpx.AsyncClient") as factory:
+
+        with patch("app.core.superglue_client.httpx.AsyncClient") as client_factory:
             client = AsyncMock()
             client.__aenter__ = AsyncMock(return_value=client)
             client.__aexit__ = AsyncMock(return_value=False)
             client.post = AsyncMock(side_effect=[create_response, run_response])
+            client.get = AsyncMock(return_value=results_response)
             client.delete = AsyncMock(return_value=delete_response)
-            async def archive_get(url, **kwargs):
-                tool_id = client.post.call_args_list[0].kwargs["json"]["id"]
-                response = MagicMock(status_code=200)
-                response.json.return_value = _archive_record("archive-run-1", tool_id)
-                return response
-            client.get = AsyncMock(side_effect=archive_get)
-            factory.return_value = client
+            client_factory.return_value = client
+
             result = await verify_custom_provider_via_superglue(
-                "custom-provider", "tenant-test", "https://provider.example.test/health",
-                "bearer", {"api_key": "synthetic-provider-key"},
+                system_id="custom-provider",
+                tenant_id="tenant-test",
+                test_url="https://provider.example.test/health",
+                auth_type="bearer",
+                credentials={"api_key": "synthetic-provider-key"},
             )
-        run_request = client.post.call_args_list[1].kwargs["json"]
-        assert run_request["options"]["webhookUrl"].endswith(
-            "/sgq/run-results/ingest?token=test-archive-ingest-token"
-        )
+
         assert result["success"] is True
-        assert result["status_code"] is None
+        assert result["status_code"] == 200
         assert result["result_storage_available"] is True
-        assert result["evidence_source"] == "step-success-implies-2xx"
-        assert client.get.await_args.kwargs["headers"]["Authorization"] == "Bearer test-archive-read-token"
-        assert "test-archive-read-token" not in str(result)
+        client.get.assert_awaited_once()
+        assert client.get.await_args.args[0].endswith(
+            "/v1/runs/run-without-storage-uri/results"
+        )
 
     @pytest.mark.asyncio
-    async def test_missing_archive_credentials_fails_before_creating_remote_tool(self, monkeypatch):
+    async def test_missing_run_results_still_fails_closed_without_http_evidence(self):
         from app.core.superglue_client import verify_custom_provider_via_superglue
-        monkeypatch.delenv("SUPERGLUE_ARCHIVE_INGEST_TOKEN")
-        with patch("app.core.superglue_client.httpx.AsyncClient") as factory:
-            result = await verify_custom_provider_via_superglue(
-                "custom-provider", "tenant-test", "https://provider.example.test/health",
-                "bearer", {"api_key": "synthetic-provider-key"},
-            )
-        assert result["success"] is False
-        assert "archive is not configured" in result["error"]
-        factory.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_archive_unauthorized_fails_closed(self):
-        from app.core.superglue_client import verify_custom_provider_via_superglue
         create_response = MagicMock(status_code=201)
         run_response = MagicMock(status_code=200)
-        run_response.json.return_value = {"status": "success", "runId": "archive-run-unauthorized"}
-        unauthorized = MagicMock(status_code=401)
+        run_response.json.return_value = {
+            "status": "success",
+            "runId": "run-results-unavailable",
+            "stepResults": [{"stepId": "verify_provider", "success": True}],
+            "data": {"statusCode": None, "stepSuccess": True},
+        }
+        results_response = MagicMock(status_code=404)
         delete_response = MagicMock(status_code=204)
-        with patch("app.core.superglue_client.httpx.AsyncClient") as factory:
-            client = AsyncMock()
-            client.__aenter__ = AsyncMock(return_value=client)
-            client.__aexit__ = AsyncMock(return_value=False)
-            client.post = AsyncMock(side_effect=[create_response, run_response])
-            client.get = AsyncMock(return_value=unauthorized)
-            client.delete = AsyncMock(return_value=delete_response)
-            factory.return_value = client
-            result = await verify_custom_provider_via_superglue(
-                "custom-provider", "tenant-test", "https://provider.example.test/health",
-                "bearer", {"api_key": "synthetic-provider-key"},
-            )
-        assert result["success"] is False
-        assert result["result_storage_available"] is False
-        assert "test-archive-read-token" not in str(result)
 
-    @pytest.mark.asyncio
-    async def test_cleanup_failure_overrides_valid_archive_evidence(self):
-        from app.core.superglue_client import verify_custom_provider_via_superglue
-        create_response = MagicMock(status_code=201)
-        run_response = MagicMock(status_code=200)
-        run_response.json.return_value = {"status": "success", "runId": "archive-run-cleanup"}
-        delete_response = MagicMock(status_code=500)
-        with patch("app.core.superglue_client.httpx.AsyncClient") as factory:
+        with patch("app.core.superglue_client.httpx.AsyncClient") as client_factory:
             client = AsyncMock()
             client.__aenter__ = AsyncMock(return_value=client)
             client.__aexit__ = AsyncMock(return_value=False)
             client.post = AsyncMock(side_effect=[create_response, run_response])
+            client.get = AsyncMock(return_value=results_response)
             client.delete = AsyncMock(return_value=delete_response)
-            async def archive_get(url, **kwargs):
-                tool_id = client.post.call_args_list[0].kwargs["json"]["id"]
-                response = MagicMock(status_code=200)
-                response.json.return_value = _archive_record("archive-run-cleanup", tool_id)
-                return response
-            client.get = AsyncMock(side_effect=archive_get)
-            factory.return_value = client
+            client_factory.return_value = client
+
             result = await verify_custom_provider_via_superglue(
-                "custom-provider", "tenant-test", "https://provider.example.test/health",
-                "bearer", {"api_key": "synthetic-provider-key"},
+                system_id="custom-provider",
+                tenant_id="tenant-test",
+                test_url="https://provider.example.test/health",
+                auth_type="bearer",
+                credentials={"api_key": "synthetic-provider-key"},
             )
+
         assert result["success"] is False
-        assert "could not remove" in result["error"]
+        assert result["status_code"] is None
+        assert "Store run results" in result["message"]
+        client.get.assert_awaited_once()
