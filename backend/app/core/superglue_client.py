@@ -1620,47 +1620,55 @@ async def verify_custom_provider_via_superglue(
                     payload = poll_response.json()
                     run_status = str(payload.get("status") or "").lower()
 
-                archive_record = None
-                archive_status: Optional[int] = None
-                if isinstance(run_id, str) and run_id:
-                    for attempt in range(12):
-                        archive_response = await client.get(
-                            f"{archive_base}/{quote(run_id, safe='')}",
-                            headers=archive_headers,
-                            timeout=5.0,
-                        )
-                        archive_status = archive_response.status_code
-                        if archive_status == 200:
-                            archive_record = archive_response.json()
-                            break
-                        if archive_status not in {404, 429} and archive_status < 500:
-                            break
-                        if attempt < 11:
-                            await asyncio.sleep(1)
+                if run_status not in {"success", "completed"} and not run_id:
+                    result.update({
+                        "success": False,
+                        "status_code": None,
+                        "result_storage_available": False,
+                        "message": "Superglue provider verification run did not succeed",
+                    })
+                else:
+                    archive_record = None
+                    archive_status: Optional[int] = None
+                    if isinstance(run_id, str) and run_id:
+                        for attempt in range(12):
+                            archive_response = await client.get(
+                                f"{archive_base}/{quote(run_id, safe='')}",
+                                headers=archive_headers,
+                                timeout=5.0,
+                            )
+                            archive_status = archive_response.status_code
+                            if archive_status == 200:
+                                archive_record = archive_response.json()
+                                break
+                            if archive_status not in {404, 429} and archive_status < 500:
+                                break
+                            if attempt < 11:
+                                await asyncio.sleep(1)
 
-                result_storage_available = archive_status == 200
-                archived_evidence = _parse_superglue_archive_record(
-                    archive_record, str(run_id or ""), tool_id
-                )
-                status_code = archived_evidence.get("status_code")
-                archive_valid = archived_evidence.get("valid") is True
-                success = run_status in {"success", "completed"} and archive_valid
-                result.update({
-                    "success": success,
-                    "status_code": status_code,
-                    "result_storage_available": result_storage_available,
-                    "http_status_class": archived_evidence.get("http_status_class"),
-                    "evidence_source": archived_evidence.get("evidence_source"),
-                    "message": (
-                        "Provider authentication verified through archive-backed Superglue evidence"
-                        if success
-                        else (
-                            f"Provider returned HTTP {status_code}; authentication verification failed."
-                            if status_code is not None and not 200 <= status_code < 300
-                            else "The Superglue run-results archive did not return valid, matching provider evidence; the provider remains unverified."
-                        )
-                    ),
-                })
+                    result_storage_available = archive_status == 200
+                    archived_evidence = _parse_superglue_archive_record(
+                        archive_record, str(run_id or ""), tool_id
+                    )
+                    status_code = archived_evidence.get("status_code")
+                    archive_valid = archived_evidence.get("valid") is True
+                    success = run_status in {"success", "completed"} and archive_valid
+                    result.update({
+                        "success": success,
+                        "status_code": status_code,
+                        "result_storage_available": result_storage_available,
+                        "http_status_class": archived_evidence.get("http_status_class"),
+                        "evidence_source": archived_evidence.get("evidence_source"),
+                        "message": (
+                            "Provider authentication verified through archive-backed Superglue evidence"
+                            if success
+                            else (
+                                f"Provider returned HTTP {status_code}; authentication verification failed."
+                                if status_code is not None and not 200 <= status_code < 300
+                                else "The Superglue run-results archive did not return valid, matching provider evidence; the provider remains unverified."
+                            )
+                        ),
+                    })
             except Exception as exc:
                 logger.warning("superglue_provider_verification_failed error_type=%s", type(exc).__name__)
                 result["error"] = "Superglue could not complete the provider verification request"

@@ -8,6 +8,7 @@ on:
       - "backend/app/core/superglue_client.py"
       - "backend/app/tests/test_superglue_client.py"
       - "backend/tests/unit/test_superglue_provider_healthchecks.py"
+      - "backend/tests/unit/test_superglue_tenant_credential_isolation.py"
       - "backend/scripts/parwa_superglue_api_e2e.py"
       - ".github/workflows/integration-sandbox.yml"
       - "render.yaml"
