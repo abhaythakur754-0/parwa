@@ -137,6 +137,7 @@ export function IntegrationRequirementsChecklist({ onConnect, refreshKey }: Inte
                   <label key={document.id} className="flex items-center gap-2 text-xs text-zinc-300">
                     <input
                       type="checkbox"
+                      aria-label={`Link ${document.filename} to ${item.title}`}
                       checked={linkedDocumentIds.includes(document.id)}
                       disabled={savingId === item.id}
                       onChange={(event) => setDraftDocumentIds((current) => ({
