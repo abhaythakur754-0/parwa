@@ -44,6 +44,31 @@ test('new customer starts with CRM-only choices and does not see the wider catal
   await expect(page.getByRole('heading', { name: 'Connect your CRM first' })).toBeVisible();
 });
 
+test('an active but unverified CRM does not unlock recommendations or the wider catalogue', async ({ page, context }) => {
+  const { accessToken, user } = seedAuthenticatedUser(context);
+  await context.addCookies([{ name: 'parwa_at', value: accessToken, url: 'http://localhost:3000', httpOnly: true, sameSite: 'Lax' }]);
+  await page.addInitScript((profile) => window.localStorage.setItem('parwa_user', JSON.stringify(profile)), user);
+
+  await page.route('**/api/integrations', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: [{ id: 'hubspot-unverified', type: 'hubspot', name: 'HubSpot', status: 'active', is_verified: false, is_crm: true }],
+    });
+  });
+  await page.route('**/api/superglue/systems', async (route) => {
+    await route.fulfill({ status: 200, json: { systems: [] } });
+  });
+  await page.route('**/api/superglue/systems/catalog', async (route) => {
+    await route.fulfill({ status: 200, json: { systems: [] } });
+  });
+
+  await page.goto('/dashboard/integrations');
+  await expect(page.getByRole('heading', { name: 'Connect your CRM first' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recommendations from your CRM analysis' })).toHaveCount(0);
+  await page.getByPlaceholder('Search integrations...').fill('Shopify');
+  await expect(page.getByTestId('integration-card-shopify')).toHaveCount(0);
+});
+
 test('customer connects and verifies a CRM before CRM analysis reveals the wider catalogue', async ({ page, context }) => {
   const { accessToken, user } = seedAuthenticatedUser(context);
   await context.addCookies([{ name: 'parwa_at', value: accessToken, url: 'http://localhost:3000', httpOnly: true, sameSite: 'Lax' }]);
@@ -53,6 +78,8 @@ test('customer connects and verifies a CRM before CRM analysis reveals the wider
   let analyzerRequests = 0;
   let superglueCreateRequests = 0;
   let oauthPopups = 0;
+  let releaseAnalysis!: () => void;
+  const analysisGate = new Promise<void>((resolve) => { releaseAnalysis = resolve; });
 
   await page.route('**/api/integrations', async (route) => {
     const method = route.request().method();
@@ -60,7 +87,7 @@ test('customer connects and verifies a CRM before CRM analysis reveals the wider
       await route.fulfill({
         status: 200,
         json: crmConnected
-          ? [{ id: 'hubspot-e2e', type: 'hubspot', name: 'HubSpot E2E', status: 'active' }]
+          ? [{ id: 'hubspot-e2e', type: 'hubspot', name: 'HubSpot E2E', status: 'active', is_verified: true, is_crm: true }]
           : [],
       });
       return;
@@ -82,6 +109,7 @@ test('customer connects and verifies a CRM before CRM analysis reveals the wider
   });
   await page.route('**/api/integrations/analyze', async (route) => {
     if (route.request().method() === 'POST') analyzerRequests += 1;
+    await analysisGate;
     await route.fulfill({
       status: 200,
       json: {
@@ -115,10 +143,15 @@ test('customer connects and verifies a CRM before CRM analysis reveals the wider
   await apiKeyInput.fill('e2e-hubspot-token');
   await hubspotCard.getByRole('button', { name: 'Save & Verify' }).click();
 
+  await expect(page.getByRole('heading', { name: 'Analyzing Your Setup...' })).toBeVisible();
+  await expect.poll(() => analyzerRequests).toBe(1);
+  await expect(page.getByTestId('integration-card-shopify')).toBeHidden();
+
+  // The full catalogue stays hidden until the external Analyzer returns its final result.
+  releaseAnalysis();
   await expect(page.getByRole('heading', { name: 'Recommendations from your CRM analysis' })).toBeVisible();
   await expect(page.getByTestId('integration-card-shopify')).toBeVisible();
   await expect(page.getByText('CRM analysis completed for the connected test CRM.')).toBeVisible();
-  await expect.poll(() => analyzerRequests).toBe(1);
 
   const gmailCard = page.getByTestId('integration-card-gmail');
   await expect(gmailCard).toBeVisible();
