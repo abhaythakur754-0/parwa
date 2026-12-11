@@ -214,6 +214,40 @@ def test_postgres_sslmode_prevents_explicit_downgrade():
     assert _enforce_postgres_sslmode("sqlite:///./app.db") == "sqlite:///./app.db"
 
 
+def test_all_direct_postgres_connections_enforce_tls():
+    from pathlib import Path
+
+    backend = Path(__file__).resolve().parents[2]
+    checks = {
+        backend / "app/core/parwa_pipeline/graph_v2.py": (
+            "secure_db_url = _enforce_postgres_sslmode(db_url)",
+            "psycopg.connect(\n                secure_db_url",
+        ),
+        backend / "app/shared/knowledge_base/vector_search.py": (
+            "database_url = _enforce_postgres_sslmode(database_url)",
+            "engine = create_engine(database_url)",
+        ),
+        backend / "shared/knowledge_base/vector_search.py": (
+            "url = _enforce_postgres_sslmode(url)",
+            "self._engine = create_engine(url, pool_pre_ping=True)",
+        ),
+        backend / "app/tasks/analytics_tasks.py": (
+            "database_url = _enforce_postgres_sslmode(database_url)",
+            "engine = create_engine(database_url)",
+        ),
+        backend / "app/api/debug.py": (
+            'password=_SUPABASE_PASS, sslmode="require"',
+        ),
+    }
+
+    for path, required_fragments in checks.items():
+        source = path.read_text(encoding="utf-8")
+        for fragment in required_fragments:
+            assert fragment in source, (
+                f"TLS enforcement missing in {path.name}: {fragment}"
+            )
+
+
 def test_production_rejects_change_me_template_secrets(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     for validator, value in (

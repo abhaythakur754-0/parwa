@@ -67,7 +67,12 @@ def get_checkpointer():
             # PostgresSaver.from_conn_string is a context manager; we need a
             # long-lived instance. Use the underlying psycopg connection.
             import psycopg
-            _global_postgres_conn = psycopg.connect(db_url, autocommit=True)
+            from database.base import _enforce_postgres_sslmode
+
+            secure_db_url = _enforce_postgres_sslmode(db_url)
+            _global_postgres_conn = psycopg.connect(
+                secure_db_url, autocommit=True
+            )
             _global_checkpointer = PostgresSaver(conn=_global_postgres_conn)
             # Create the checkpoint tables (idempotent)
             _global_checkpointer.setup()

@@ -39,7 +39,9 @@ def _create_engine_with_rls(database_url: str):
     dialects.
     """
     from sqlalchemy import create_engine
+    from database.base import _enforce_postgres_sslmode
 
+    database_url = _enforce_postgres_sslmode(database_url)
     engine = create_engine(database_url)
     if engine.dialect.name == "postgresql":
         from app.core.db_rls import register_rls_hooks

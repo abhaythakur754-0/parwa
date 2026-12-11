@@ -564,6 +564,9 @@ class PgVectorStore(VectorStore):
                 )
 
             from sqlalchemy import create_engine  # type: ignore[import-untyped]
+            from database.base import _enforce_postgres_sslmode
+
+            url = _enforce_postgres_sslmode(url)
             self._engine = create_engine(url, pool_pre_ping=True)
             if self._engine.dialect.name == "postgresql":
                 from app.core.db_rls import register_rls_hooks

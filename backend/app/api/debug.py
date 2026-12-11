@@ -526,7 +526,7 @@ def _supabase_query(sql: str, params: tuple = ()) -> list:
     import psycopg2
     conn = psycopg2.connect(
         host=_SUPABASE_HOST, port=_SUPABASE_PORT, dbname=_SUPABASE_DB,
-        user=_SUPABASE_USER, password=_SUPABASE_PASS,
+        user=_SUPABASE_USER, password=_SUPABASE_PASS, sslmode="require",
     )
     conn.autocommit = True
     cur = conn.cursor()

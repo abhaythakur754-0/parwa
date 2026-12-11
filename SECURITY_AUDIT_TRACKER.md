@@ -432,3 +432,39 @@ The code-level RLS coverage repair, transaction-pinned tenant-context hook, ad-h
 5. effective Render-to-Supabase TLS, forwarded-proxy settings, debug endpoint disablement, monitoring and an external health probe are independently verified.
 
 No production DB role, Render environment secret, credential value, customer row, backup host, or infrastructure resource was changed as part of this work. Do not call the overall production security audit complete before these remaining gates are closed.
+
+## 2026-12-11 — current production-scope reconciliation and database TLS hardening
+
+### Reconciled current deployment (read-only)
+
+- Current `main` before this change: `4158fcd4315ac6fff6e223bb537eb54c6c3e15b8`; exact-SHA CI run [#2438](https://github.com/abhaythakur754-0/parwa/actions/runs/48621847344) passed backend, frontend, and source packaging jobs.
+- The original seven user-confirmed security checks remain closed; they were not repeated.
+- The connected Render workspace currently lists only the `parwa-backend` web service. No separate worker or cron service is deployed. The live `space_worker_heartbeat` table has zero rows. The optional Space worker is therefore recorded as **not deployed / outside the current production attack surface**; do not enable it until it has a tenant-safe queue-claim design.
+- The Render service's live `healthCheckPath` is blank even though `render.yaml` declares `/health`. No `/health` or `/ready` request entries were returned by the Render request-log query in the inspected seven-day window. The endpoint exists in source, but a live external probe and active Render HTTP health check are **not verified**.
+- Render's environment-variable key listing does not include `SENTRY_DSN`; application error monitoring is not configured in that service. No DSN was invented or added.
+- Live Supabase role metadata still shows `postgres` as `BYPASSRLS` and `variant_agent` as `NOBYPASSRLS`. The restricted worker role is not a drop-in replacement for the full application. No database role, credential, customer row, or production secret was changed.
+- The current Supabase security advisor response contains warnings for mutable function search paths and the `vector` extension in `public`. No mass function rewrite or extension relocation was performed without dependency analysis.
+
+### Source hardening in this commit
+
+- The raw LangGraph `psycopg` checkpointer connection now passes its URL through the existing `_enforce_postgres_sslmode` helper before connecting.
+- The two ad-hoc vector-search SQLAlchemy engine paths and the ROI analytics engine path now use the same TLS enforcement helper before creating PostgreSQL connections.
+- The debug-only direct Supabase `psycopg2` connections explicitly require TLS as well.
+- Added a guard to the existing required production-security test module so these direct connection paths cannot silently bypass TLS enforcement again.
+
+### Local verification for this source change
+
+- `python -m py_compile` passed for all five changed runtime modules and the changed security test module.
+- Focused local run (using `--noconftest` because this container does not include the complete repo dependency environment): **50 passed** across production-security config, Space-worker role guard, and backup-runner regression tests.
+- This container uses Python 3.13.5 and lacks `python-jose`, `structlog`, and LangGraph; the normal repository conftest/full backend suite was not run locally. The exact commit still requires GitHub Actions verification.
+
+### Remaining production sign-off gates (not closed by this source patch)
+
+1. **Main runtime DB role and checkpoint isolation:** the application still uses the existing privileged database path; `postgres` bypasses RLS. The raw LangGraph checkpointer still shares that privileged URL, and its checkpoint schema has no company key/RLS isolation. TLS is now enforced on that raw connection, but least-privilege runtime and checkpoint isolation are still open.
+2. **Queue-claim design:** the active backend's shared ticket queue uses a global claim query. It currently runs under the existing privileged backend connection. A restricted runtime switch requires a narrowly scoped, tested claim mechanism and a complete DB-privilege map first. The optional Space worker is not deployed and remains disabled/out of scope.
+3. **Legacy credentials:** the previously verified inventory of 25 non-Fernet records remains unmigrated. Do not run the production migration before the real backup and isolated restore gate.
+4. **Stage 7 recovery:** no real PostgreSQL 17 dump, private off-site upload/read-back, or isolated PostgreSQL 17 restore has been proved. No backup host/bucket/runner is configured in the connected Render workspace. Do not provision paid infrastructure or move customer data without an approved recovery destination.
+5. **Production operations:** live Render health-check path is blank; external health probe is unverified; `SENTRY_DSN` is absent; effective Render-to-Supabase TLS and trusted proxy-chain behavior are not independently proven from the runtime configuration. The code now forces TLS on the identified direct PostgreSQL paths, but this does not substitute for a live client-side verification.
+6. **Supabase advisor warnings:** review the remaining search-path and extension warnings individually; do not apply broad changes without checking dependencies and function definitions.
+
+**Sign-off remains OPEN.** This change closes a concrete code-level TLS gap but does not claim the full production security audit is complete. The earlier completed checks remain closed.
