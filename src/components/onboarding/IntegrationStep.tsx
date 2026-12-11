@@ -61,7 +61,7 @@ interface SuperglueCatalogSystem {
   unsupported_reason?: string | null;
 }
 
-const CRM_SYSTEM_KEYS = new Set(['hubspot', 'salesforce', 'pipedrive', 'zendesk', 'freshdesk', 'zoho']);
+const CRM_SYSTEM_KEYS = new Set(['hubspot', 'salesforce', 'pipedrive', 'zendesk', 'freshdesk', 'intercom', 'zoho']);
 
 function isKnownCrmSystem(systemId: string): boolean {
   return CRM_SYSTEM_KEYS.has(systemId.toLowerCase());
@@ -199,7 +199,7 @@ export function IntegrationStep({
   const filteredIntegrations = useMemo(() => {
     let list = INTEGRATION_CATALOG.filter((integration) =>
       integration.available !== false
-      && (!crmOnly || (integration.category === 'crm' && integration.authSchema.type !== 'oauth2'))
+      && (!crmOnly || (['crm', 'helpdesk'].includes(integration.category) && integration.authSchema.type !== 'oauth2'))
     );
     if (selectedCategory !== 'all') {
       list = list.filter(i => i.category === selectedCategory);
