@@ -65,6 +65,7 @@ interface Recommendation {
   superglue_supported?: boolean;
   superglue_operations?: string[];
   superglue_documentation?: string;
+  custom_provider_required?: boolean;
   icon_id?: string;
   color_gradient?: string;
   already_connected?: boolean;
@@ -552,7 +553,7 @@ function RecommendationCard({
             ) : (
               <>
                 <Plus className="h-3.5 w-3.5 mr-1" />
-                Connect
+                {recommendation.custom_provider_required ? 'Add custom provider' : 'Connect'}
               </>
             )}
           </Button>

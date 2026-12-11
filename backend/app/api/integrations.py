@@ -1645,6 +1645,17 @@ async def api_analyze_integrations(
         else:
             raw_name = str(item)
             raw_system_id = None
+        raw_category = str(item.get("category") or "").strip().lower() if isinstance(item, dict) else ""
+        generic_custom = (
+            not raw_name
+            and raw_category in {"custom", "custom_integration"}
+        )
+        if generic_custom:
+            # The analyser has identified a need for a custom source but has
+            # not identified a vendor. Route the customer to PARWA's existing
+            # Superglue custom-provider form instead of dropping the gap.
+            raw_name = "Custom integration"
+            raw_system_id = "custom"
         if not raw_name:
             continue
 
@@ -1686,7 +1697,14 @@ async def api_analyze_integrations(
                 and auth_type != "oauth"
                 and (not db_type or str(db_type).lower() in SUPPORTED_DATABASE_TYPES)
             )
-        connection_method = "native" if native_supported else "superglue" if superglue_supported else "unsupported"
+        connection_method = (
+            "superglue" if generic_custom
+            else "native" if native_supported
+            else "superglue" if superglue_supported
+            else "unsupported"
+        )
+        if generic_custom:
+            superglue_supported = True
         unsupported_reason = ""
         if connection_method == "unsupported":
             if auth_type == "oauth" or native_auth == "oauth2":
@@ -1722,7 +1740,8 @@ async def api_analyze_integrations(
             "connection_supported": connection_method != "unsupported",
             "unsupported_reason": unsupported_reason,
             "superglue_supported": superglue_supported,
-            "superglue_available": bool(superglue_catalog.get("available")),
+            "custom_provider_required": generic_custom,
+            "superglue_available": bool(superglue_catalog.get("available")) or generic_custom,
             "superglue_operations": superglue_catalog.get("operations", []),
             "superglue_documentation": superglue_catalog.get("documentation", ""),
         })

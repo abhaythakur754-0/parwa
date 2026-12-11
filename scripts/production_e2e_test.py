@@ -323,11 +323,26 @@ def phase2_crm() -> bool:
 
         required_fields = ("integration_key", "name", "category", "priority", "reason", "business_impact")
         malformed_recommendations = []
+        generic_custom_recommendations = 0
+        concrete_recommendations = 0
         for index, recommendation in enumerate(recommendations):
             if not isinstance(recommendation, dict):
                 malformed_recommendations.append({"index": index, "reason": "not_an_object"})
                 continue
-            missing = [name for name in required_fields if not str(recommendation.get(name, "")).strip()]
+            category = str(recommendation.get("category") or "").strip().lower()
+            has_identity = bool(
+                str(recommendation.get("integration_key") or recommendation.get("system_id") or "").strip()
+                or str(recommendation.get("name") or "").strip()
+            )
+            if category in {"custom", "custom_integration"} and not has_identity:
+                # A vendor-less custom recommendation is a valid capability gap:
+                # PARWA must route it to its existing custom-provider flow.
+                generic_custom_recommendations += 1
+                required_without_identity = ("category", "priority", "reason", "business_impact")
+                missing = [name for name in required_without_identity if not str(recommendation.get(name, "")).strip()]
+            else:
+                concrete_recommendations += 1
+                missing = [name for name in required_fields if not str(recommendation.get(name, "")).strip()]
             if missing:
                 malformed_recommendations.append({"index": index, "missing_fields": missing})
 
@@ -377,10 +392,10 @@ def phase2_crm() -> bool:
         recommendations_ok = (
             isinstance(work_order, dict)
             and not invalid_work_order_fields
-            and len(recommendations) > 0
+            and concrete_recommendations > 0
             and not malformed_recommendations
             and not missing_gap_categories
-            and len(work_order_integrations) > 0
+            and any(str(item).strip() for item in work_order_integrations)
         )
         catalog_ok = superglue_reachable is True and isinstance(catalog_count, int) and catalog_count > 0
         ok = recommendations_ok and catalog_ok and requirements_ok
@@ -418,6 +433,7 @@ def phase2_crm() -> bool:
             "covered_expected_gap_categories": sorted(covered_gap_categories),
             "missing_expected_gap_categories": missing_gap_categories,
             "malformed_recommendations": malformed_recommendations,
+            "generic_custom_recommendations": generic_custom_recommendations,
             "catalog_count": catalog_count,
             "superglue_reachable": superglue_reachable,
             "superglue_diagnostic": {

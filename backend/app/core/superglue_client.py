@@ -1455,6 +1455,16 @@ async def verify_custom_provider_via_superglue(
                     "captureHttpResponse": True,
                 },
             }],
+            # Return the HTTP status from the step envelope as the tool's public
+            # result too. Some deployed Superglue runtimes omit stepResults.http
+            # from the REST response even when captureHttpResponse is enabled.
+            "outputTransform": (
+                "(sourceData) => { "
+                "const step = sourceData.verify_provider || {}; "
+                "const http = step.http || {}; "
+                "return { statusCode: http.statusCode ?? null, stepSuccess: step.success === true }; "
+                "}"
+            ),
         }
 
         result: Dict[str, Any] = {"success": False, "status_code": None}
@@ -1536,14 +1546,30 @@ async def verify_custom_provider_via_superglue(
                             if isinstance(stored_step.get("http"), dict):
                                 step = stored_step
 
+                # Prefer explicit step metadata. The output transform is a
+                # compatibility path for deployed runtimes that omit http from
+                # stepResults but still return the transformed run data.
+                run_data = payload.get("data")
+                if not isinstance(run_data, dict):
+                    run_data = initial_payload.get("data")
+                if not isinstance(run_data, dict):
+                    run_data = {}
+
                 http_metadata = step.get("http") if isinstance(step.get("http"), dict) else {}
-                status_code = http_metadata.get("statusCode")
+                run_http_metadata = run_data.get("http") if isinstance(run_data.get("http"), dict) else {}
+                status_value = (
+                    http_metadata.get("statusCode")
+                    if http_metadata.get("statusCode") is not None
+                    else run_http_metadata.get("statusCode", run_data.get("statusCode"))
+                )
                 try:
-                    status_code = int(status_code) if status_code is not None else None
+                    status_code = int(status_value) if status_value is not None else None
                 except (TypeError, ValueError):
                     status_code = None
 
                 step_success = step.get("success") if step else None
+                if step_success is None and isinstance(run_data.get("stepSuccess"), bool):
+                    step_success = run_data["stepSuccess"]
                 # A successful Superglue step is not enough: require explicit
                 # HTTP evidence from the provider and accept only a real 2xx response.
                 http_status_valid = status_code is not None and 200 <= status_code < 300

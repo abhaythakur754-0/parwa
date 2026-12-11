@@ -392,3 +392,14 @@ async def test_crm_analyser_snapshot_uses_valid_utc_timestamp(monkeypatch):
     fetched_at = captured["snapshot"]["fetched_at"]
     assert fetched_at.endswith("Z")
     assert not fetched_at.endswith("+00:00Z")
+
+
+
+def test_generic_custom_analyser_recommendation_is_routed_to_superglue_custom_provider():
+    backend_root = Path(__file__).resolve().parents[2]
+    source = (backend_root / "app/api/integrations.py").read_text(encoding="utf-8")
+    assert 'raw_category in {"custom", "custom_integration"}' in source
+    assert 'raw_name = "Custom integration"' in source
+    assert 'raw_system_id = "custom"' in source
+    assert '"custom_provider_required": generic_custom' in source
+    assert '"superglue_available": bool(superglue_catalog.get("available")) or generic_custom' in source
