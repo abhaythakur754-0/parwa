@@ -1624,7 +1624,9 @@ async def api_analyze_integrations(
     popular_systems = {item["id"]: item for item in POPULAR_SYSTEMS}
     full_result = result.get("full_result") or {}
     analyser_recommendations = (
-        result.get("integrations_needed")
+        result.get("integration_recommendations")
+        or full_result.get("integration_recommendations")
+        or result.get("integrations_needed")
         or full_result.get("integrations_needed")
         or result.get("integrations", [])
     )

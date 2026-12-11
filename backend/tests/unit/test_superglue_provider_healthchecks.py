@@ -186,6 +186,7 @@ async def test_custom_superglue_provider_verification_captures_http_status(monke
                 captured["tool"] = json
                 return FakeResponse(201)
             if url.endswith("/run"):
+                captured["run"] = json
                 return FakeResponse(200, {
                     "status": "success",
                     "stepResults": [{
@@ -220,3 +221,4 @@ async def test_custom_superglue_provider_verification_captures_http_status(monke
 
     assert result["success"] is True
     assert captured["tool"]["steps"][0]["config"]["captureHttpResponse"] is True
+    assert captured["run"]["options"]["includeStepResultData"] is True

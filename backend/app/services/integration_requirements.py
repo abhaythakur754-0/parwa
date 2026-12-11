@@ -68,16 +68,21 @@ def _safe_systems(value: Any) -> list[dict[str, str]]:
     result = []
     for system in value[:12]:
         if isinstance(system, str):
-            key = _text(system, 100)
+            key = _name_key(system)
             if key:
                 result.append({"key": key, "name": key.replace("_", " ").title(), "category": "custom"})
             continue
         if not isinstance(system, dict):
             continue
-        key = _text(system.get("key") or system.get("integration_key") or system.get("system_id") or system.get("name"), 100)
+        key = _name_key(system.get("key") or system.get("integration_key") or system.get("system_id") or system.get("name"))
         name = _text(system.get("name") or key, 120)
         if key and name:
-            result.append({"key": key, "name": name, "category": _text(system.get("category") or "custom", 60)})
+            result.append({
+                "key": key,
+                "name": name,
+                "category": _text(system.get("category") or "custom", 60),
+                "source_kind": _text(system.get("source_kind") or system.get("kind"), 60),
+            })
     return result
 
 
@@ -185,19 +190,25 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
                     if isinstance(child, dict):
                         containers.append(child)
     raw_items = []
+    requirement_keys = (
+        "data_requirements", "information_requirements", "required_information",
+        "data_needs", "requirements", "information_needed",
+        "database_requirements", "knowledge_requirements",
+    )
     for container in containers:
-        for key in ("data_requirements", "information_requirements", "required_information", "data_needs", "requirements", "information_needed"):
+        for key in requirement_keys:
             value = container.get(key)
             if isinstance(value, list):
-                raw_items.extend(value)
+                kind = "database" if key == "database_requirements" else "knowledge" if key == "knowledge_requirements" else "data"
+                raw_items.extend((entry, kind) for entry in value)
     if isinstance(payload, list):
-        raw_items = payload
+        raw_items = [(entry, "data") for entry in payload]
 
     result, seen = [], set()
-    for index, item in enumerate(raw_items):
+    for index, (item, requirement_kind) in enumerate(raw_items):
         if not isinstance(item, dict):
             continue
-        title = _text(item.get("title") or item.get("name") or item.get("requirement"), 160)
+        title = _text(item.get("title") or item.get("name") or item.get("requirement") or item.get("db_key"), 160)
         description = _text(
             item.get("description") or item.get("details") or item.get("purpose")
             or item.get("what_is_needed"),
@@ -243,7 +254,13 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
                 item.get("why_needed") or item.get("reason") or item.get("business_impact"),
                 500,
             ),
-            "category": _text(item.get("category") or "general", 80),
+            "category": _text(item.get("category") or ("database" if requirement_kind == "database" else "knowledge" if requirement_kind == "knowledge" else "general"), 80),
+            "requirement_kind": _text(item.get("requirement_kind") or requirement_kind, 40),
+            "source_kind": _text(item.get("source_kind") or item.get("source_type") or ("database" if requirement_kind == "database" else "document" if requirement_kind == "knowledge" else "unknown"), 60),
+            "database_key": _text(item.get("db_key") or item.get("database_key"), 100),
+            "database_type": _text(item.get("suggested_type") or item.get("database_type") or item.get("db_type"), 60).lower(),
+            "related_ticket_types": _strings(item.get("related_ticket_types") or item.get("ticket_themes") or item.get("ticket_categories"), 20),
+            "alternatives": _strings(item.get("alternatives") or item.get("alternative_sources"), 20),
             "priority": _text(item.get("priority") or "medium", 30).lower(),
             "confidence": _text(item.get("confidence") or "unknown", 30).lower(),
             "evidence_classification": evidence_classification,
