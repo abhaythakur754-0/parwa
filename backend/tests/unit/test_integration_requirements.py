@@ -266,12 +266,21 @@ def test_knowledge_gap_is_not_satisfied_by_provider_or_linked_document_alone():
     assert connected["connection_state"] == "provider_verified_knowledge_unconfirmed"
     assert connected["connection_verified_by_parwa"] is False
 
+    # External Analyser output cannot inject PARWA-owned document links.
+    untrusted = normalize_requirements({"knowledge_gaps": [{
+        "id": "refund-policy",
+        "policy_name": "Refund policy",
+        "integration_keys": ["notion"],
+        "linked_document_ids": ["foreign-document"],
+    }]})
+    assert untrusted[0]["linked_document_ids"] == []
+
     linked_requirement = normalize_requirements({"knowledge_gaps": [{
         "id": "refund-policy",
         "policy_name": "Refund policy",
         "integration_keys": ["notion"],
         "linked_document_ids": ["document-1"],
-    }]})
+    }]}, allow_linked_documents=True)
     linked = enrich_requirements(linked_requirement, [provider], [])[0]
     assert linked["linked_document_ids"] == ["document-1"]
     assert linked["status"] == "not_sure"
