@@ -196,8 +196,12 @@ def integration_connection_state(integration: Any) -> str:
     return "not_connected"
 
 
-def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
-    """Accept current and future CRM Analyser requirement shapes without trusting its connection claims."""
+def normalize_requirements(
+    payload: Any,
+    *,
+    allow_linked_documents: bool = False,
+) -> list[dict[str, Any]]:
+    """Normalize Analyser data; only PARWA-owned persisted records may retain document links."""
     containers = []
     if isinstance(payload, dict):
         containers.append(payload)
@@ -314,7 +318,10 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
             "data_freshness": _text(item.get("data_freshness") or item.get("freshness_requirement") or item.get("freshness"), 80).lower() or "unknown",
             "dependencies": _strings(item.get("dependencies") or item.get("depends_on"), 20),
             "limitations": _strings(item.get("limitations") or item.get("analysis_limitations"), 12),
-            "linked_document_ids": _strings(item.get("linked_document_ids"), 20),
+            "linked_document_ids": (
+                _strings(item.get("linked_document_ids"), 20)
+                if allow_linked_documents else []
+            ),
             "customer_response": safe_response,
         })
     return result[:100]
