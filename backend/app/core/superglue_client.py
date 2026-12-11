@@ -1531,17 +1531,25 @@ async def verify_custom_provider_via_superglue(
                 final_step = _provider_step(_step_rows(payload))
                 step = initial_step if isinstance(initial_step.get("http"), dict) else final_step
                 result_storage_uri = payload.get("resultStorageUri") or initial_payload.get("resultStorageUri")
-                if not isinstance(step.get("http"), dict) and result_storage_uri and run_id:
+                stored_run_data: Dict[str, Any] = {}
+                results_lookup_status: Optional[int] = None
+                # Try the results endpoint even when resultStorageUri is omitted.
+                # Some Superglue deployments expose the run result by ID while
+                # omitting the URI from the synchronous run envelope.
+                if not isinstance(step.get("http"), dict) and run_id:
                     results_response = await client.get(
                         f"{base_url}/v1/runs/{quote(str(run_id), safe='')}/results",
                         headers=_system_headers(),
                     )
+                    results_lookup_status = results_response.status_code
                     if results_response.status_code == 200:
                         stored_results = results_response.json()
                         if isinstance(stored_results, dict):
                             nested_data = stored_results.get("data")
-                            if isinstance(nested_data, dict) and not isinstance(stored_results.get("stepResults"), list):
-                                stored_results = nested_data
+                            if isinstance(nested_data, dict):
+                                stored_run_data = nested_data
+                                if not isinstance(stored_results.get("stepResults"), list):
+                                    stored_results = nested_data
                             stored_step = _provider_step(_step_rows(stored_results))
                             if isinstance(stored_step.get("http"), dict):
                                 step = stored_step
@@ -1553,7 +1561,7 @@ async def verify_custom_provider_via_superglue(
                 if not isinstance(run_data, dict):
                     run_data = initial_payload.get("data")
                 if not isinstance(run_data, dict):
-                    run_data = {}
+                    run_data = stored_run_data
 
                 http_metadata = step.get("http") if isinstance(step.get("http"), dict) else {}
                 run_http_metadata = run_data.get("http") if isinstance(run_data.get("http"), dict) else {}
@@ -1601,7 +1609,9 @@ async def verify_custom_provider_via_superglue(
                     f"step_success={step_success}, "
                     f"run_http_status={run_response.status_code}, "
                     f"step_result_fields={','.join(sorted(step.keys())) if isinstance(step, dict) else 'none'}, "
-                    f"result_storage_available={bool(result_storage_uri)}"
+                    f"result_storage_available={bool(result_storage_uri)}, "
+                    f"results_lookup_status={results_lookup_status if results_lookup_status is not None else 'not_attempted'}, "
+                    f"run_payload_fields={','.join(sorted(payload.keys()))}"
                 )
                 if failure_detail:
                     diagnostic += f", detail={failure_detail[:140]}"

@@ -136,3 +136,27 @@ describe('IntegrationStep Superglue connection recovery', () => {
     expect(updateButton).toBeEnabled();
   });
 });
+
+
+describe('IntegrationStep generic custom-provider handoff', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('opens the existing Superglue custom-provider form for a vendor-less analyser recommendation', async () => {
+    const { fetchMock } = mockDashboard('verified');
+    global.fetch = fetchMock as unknown as typeof global.fetch;
+
+    render(
+      <IntegrationStep
+        focusKey="custom"
+        focusName="Custom integration"
+        focusCategory="custom"
+        focusGuidance="The analyser identified a required provider but could not identify its vendor."
+      />,
+    );
+
+    expect(await screen.findByText('Add another provider')).toBeInTheDocument();
+    expect(screen.getByText(/PARWA can help identify the provider's connection details/i)).toBeInTheDocument();
+  });
+});

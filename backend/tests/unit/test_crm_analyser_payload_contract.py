@@ -402,4 +402,4 @@ def test_generic_custom_analyser_recommendation_is_routed_to_superglue_custom_pr
     assert 'raw_name = "Custom integration"' in source
     assert 'raw_system_id = "custom"' in source
     assert '"custom_provider_required": generic_custom' in source
-    assert '"superglue_available": bool(superglue_catalog.get("available")) or generic_custom' in source
+    assert '"superglue_available": bool(superglue_catalog.get("available"))' in source

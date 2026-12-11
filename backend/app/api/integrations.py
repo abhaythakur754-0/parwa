@@ -1741,7 +1741,7 @@ async def api_analyze_integrations(
             "unsupported_reason": unsupported_reason,
             "superglue_supported": superglue_supported,
             "custom_provider_required": generic_custom,
-            "superglue_available": bool(superglue_catalog.get("available")) or generic_custom,
+            "superglue_available": bool(superglue_catalog.get("available")),
             "superglue_operations": superglue_catalog.get("operations", []),
             "superglue_documentation": superglue_catalog.get("documentation", ""),
         })

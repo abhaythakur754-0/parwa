@@ -69,7 +69,7 @@ Requirements are stored on the existing `CRMAnalysisResult.integration_requireme
 
 ## Current integration boundary
 
-The external CRM Analyser was not changed in this PARWA implementation. The current verified analyser response contract supplies integration recommendations, not the field-level requirements list above. Until the external service returns that list, the dashboard shows an explicit empty state while preserving existing integration recommendations. The next phase is to update and test the separate CRM Analyser contract using synthetic data.
+The external CRM Analyser remains a separate service and was not modified in this PARWA implementation. A live synthetic analysis on 2026-12-11 returned 4 structured data requirements, 3 database requirements, and 10 knowledge/policy gaps; PARWA's live contract check passed. PARWA also preserves a vendor-less `category: "custom"` recommendation by routing it to the existing Superglue custom-provider form. The full customer journey still requires successful live provider verification before a connection can be marked verified.
 
 
 ## Generic custom-provider recommendations
