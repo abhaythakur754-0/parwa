@@ -1335,3 +1335,33 @@ never bulk-run; ESLint broken (tsc used instead).
 - Provider-specific write-permission and data-freshness evidence remains outstanding; schema discovery and connection verification do not prove either.
 - The live integration workflow's current path filters still include frontend/E2E paths. UI-only changes can therefore trigger live external checks and consume Superglue credits; trigger-filter optimization remains deferred.
 - Do not declare the integration phase fully production-ready until live provider verification passes and the remaining capability requirements are resolved or explicitly scoped out.
+
+
+---
+
+## 2026-12-11 — Integration readiness verification and CRM-first helpdesk support
+
+**Branch and workflow**
+- Continued only on branch `two`; no changes to `main`, no additional branches, and no worktrees.
+- Re-read the current branch instructions, skills, state, worklog and architecture documentation. Applied Superpowers planning, execution, TDD, systematic debugging, test-quality, verification and self-review workflows. No parallel reviewer was used because the repository prohibits parallel agents.
+
+**Changes**
+- Added an explicit browser regression for CRM Analyser failure: the wider integration catalogue must appear as a fallback after analysis settles with an error.
+- Corrected the CRM-first catalogue so supported helpdesk providers (Zendesk, Freshdesk and Intercom) appear alongside supported CRM providers.
+- Added Intercom to the recognized CRM/support-source keys so a verified Intercom connection can unlock CRM Analyser.
+- Narrowed the live integration workflow path filters: dashboard-only and E2E-only changes no longer spend Superglue/CRM Analyser credits; backend integration and requirement API changes still trigger the live workflow.
+- Kept knowledge-document linking tenant-scoped and unverified; no automatic knowledge/policy satisfaction was introduced.
+
+**Verification**
+- Test-first browser run `48759103219` on test-only commit `9c2aca39ce8bc5b315ccbc1a41ae3a829864e477`: 6 passed, 2 failed as expected. The failures reproduced the missing helpdesk catalogue entries and Intercom source recognition.
+- Browser Backend E2E run `48759647281` on fix commit `6c2766f9d6ccaec51e724864f435406358325ff9`: PASS, 8/8 tests.
+- CI Pipeline run `48759647241`: PASS. SQLite and PostgreSQL migrations, Rust build, flake8, backend unit/security suites, Superglue client contracts, action-safety API tests, disconnect cleanup, Redis image smoke, frontend lint/type-check/build/unit tests and frontend browser smoke passed.
+- Live integration run `48758352536`: CRM Analyser contract/phase checks, Superglue credential preflight, system/tool/auth-method smoke, tenant namespace resolution and isolated service checks passed. The PARWA provider lifecycle check failed closed because the live Superglue run exposed no HTTP status and no stored results.
+- The live CRM Analyser synthetic report covered 7 tickets, 5 integration recommendations, 4 structured data requirements, 3 database requirements and 10 knowledge/policy gaps.
+- Superglue's OSS tenant probe passed namespace resolution for two synthetic tenants. It explicitly reports Enterprise service accounts as unavailable on the current runtime; this is not a claim of separate API-key principals.
+- Verified source archive produced by CI for commit `6c2766f9d6ccaec51e724864f435406358325ff9`; archive integrity checked successfully after download.
+
+**Remaining blocker / scope**
+- Organization admin action: enable **Store run results** in Superglue Settings → Runs or Settings → Organization, depending on deployed version. Only future runs are retained. If the option is absent on the OSS runtime, upgrade/configure the runtime to expose step HTTP response metadata; then rerun provider verification.
+- OAuth-only providers remain unsupported on the current runtime. Write permission and freshness evidence remain separate requirements and are not inferred from connection or schema checks.
+- Do not declare full production readiness until live provider verification succeeds and the remaining capability limitations are either implemented or explicitly excluded from the supported integration scope.

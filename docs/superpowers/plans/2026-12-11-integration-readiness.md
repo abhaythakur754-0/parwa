@@ -29,6 +29,7 @@
 3. A customer submits a document ID from another tenant, a failed document, or a document with no parsed chunks — the API must reject it without exposing the document.
 4. A CRM row is `active` or `connected` but `is_verified` is false — CRM Analyser and the wider catalogue must remain gated.
 5. CRM Analyser errors or returns no recommendations — the full catalogue must become available as a fallback after the request settles.
+6. Supported helpdesk sources (Zendesk, Freshdesk, Intercom) appear in CRM-first onboarding; a verified Intercom connection unlocks analysis.
 
 ---
 
@@ -47,7 +48,7 @@
 - [x] Add a regression test proving missing results still fail closed.
 - [x] Attempt `GET /v1/runs/{runId}/results` whenever a run ID exists and HTTP evidence is absent.
 - [x] Return actionable guidance for the Superglue 404/no-results condition.
-- [ ] Run the focused Superglue unit tests and full backend suite; record actual output.
+- [x] Run Superglue client contract tests, backend unit/security suites, and the full relevant CI backend checks; all passed in CI run `48759647241`.
 
 ### Task 2: CRM verification and catalogue sequencing
 
@@ -66,7 +67,8 @@
 - [x] Reveal the catalogue after analysis success or error so Superglue remains a fallback.
 - [x] Show unverified Superglue providers as requiring verification rather than verified.
 - [x] Add browser coverage for active-but-unverified CRM and delayed Analyzer completion.
-- [ ] Run the browser E2E suite and frontend lint/type-check/build; record actual output.
+- [x] Add browser coverage for CRM Analyser failure fallback and native helpdesk/Intercom onboarding.
+- [x] Run browser E2E and frontend lint/type-check/build; all passed in CI run `48759647241` and Browser Backend E2E run `48759647281`.
 
 ### Task 3: Knowledge document traceability
 
@@ -87,7 +89,7 @@
 - [x] Render document checkboxes for knowledge/policy requirements and label links as unverified.
 - [x] Add unit coverage for untrusted external document IDs and provider/document links not auto-satisfying a knowledge gap.
 - [x] Add browser coverage for linking a completed document.
-- [ ] Run backend and browser suites; record actual output and inspect tenant-isolation behavior.
+- [x] Run backend and browser suites; tenant document-link API checks, browser linking flow, and Superglue OSS tenant namespace probe passed. The OSS probe does not prove Enterprise service-account isolation.
 
 ### Task 4: Production-readiness verification and handoff
 
@@ -96,12 +98,12 @@
 - Update: `worklog.md`
 - Review: all files changed since base commit `b16d20509ad061dc01e75def2502d03fa7b6cd41`
 
-- [ ] Run backend unit/security tests, frontend lint/type-check/build/tests, Playwright browser E2E, and migration checks on the final code commit.
-- [ ] Run the live CRM Analyser and Superglue sandbox workflow; record each check separately.
+- [x] Run backend unit/security tests, frontend lint/type-check/build/tests, Playwright browser E2E, Rust build, and SQLite/PostgreSQL migration checks; all passed in CI run `48759647241` and browser run `48759647281`.
+- [x] Run the live CRM Analyser and Superglue sandbox workflow; all service/contract checks passed, while PARWA provider verification remained blocked by missing HTTP evidence (run `48758352536`).
 - [ ] Confirm provider verification with a fresh Superglue run after result storage is enabled or the runtime is upgraded.
-- [ ] Perform a whole-branch self-review because no subagent/reviewer tool is available.
-- [ ] Update `STATE.md` and append a dated worklog entry with exact pass/fail/blocked evidence.
-- [ ] Report remaining OAuth, write-permission, and freshness constraints without claiming unsupported capabilities.
+- [x] Perform a whole-branch self-review; no subagent reviewer was used because the repository prohibits parallel agents.
+- [x] Update `STATE.md` and append a dated worklog entry with exact pass/fail/blocked evidence.
+- [x] Report remaining OAuth, write-permission, and freshness constraints without claiming unsupported capabilities.
 
 ## Execution Notes
 

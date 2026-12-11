@@ -3,7 +3,7 @@
 **Workspace ruling:** The repository explicitly forbids Git worktrees and parallel agents. This ledger is committed under the plan directory instead of an ignored worktree workspace. All edits remain on branch `two`.
 
 **Base:** `b16d20509ad061dc01e75def2502d03fa7b6cd41`  
-**Current implementation head at ledger creation:** `1e33970e95121e5d0e8bede26fc41d11449204f1`
+**Verified implementation head:** `6c2766f9d6ccaec51e724864f435406358325ff9`
 
 ## Task 1: Superglue provider evidence
 
@@ -49,3 +49,17 @@
 4. Keep database access read-only and leave write/freshness requirements open without provider-specific evidence — expanding permissions without proof would create an unsafe capability claim.
 5. Keep OAuth disabled on the current runtime — it rejects managed OAuth endpoints; enabling the UI without runtime support would create a broken connection flow.
 6. Use a self-review rather than a subagent reviewer — no subagent tool is available and the repository prohibits parallel agents. This is weaker than an independent review.
+
+
+## Final verification continuation — 2026-12-11
+
+- CRM-first onboarding now includes the supported native helpdesk providers. Intercom is recognized as a verified support source. Test-first run `48759103219` reproduced both gaps (6 passed, 2 failed); post-fix browser run `48759647281` passed all 8 tests.
+- Added a CRM Analyser-error fallback browser case. It passed in run `48759647281`.
+- Optimized `.github/workflows/integration-sandbox.yml` path filters so dashboard-only/E2E-only changes do not invoke live Superglue/CRM Analyser checks. Backend integration/API changes still trigger live checks.
+- CI run `48759647241` passed backend/frontend checks, migrations, Rust build, security regressions, Superglue client contracts, action safety, disconnect cleanup, Redis smoke, and source packaging.
+- Live integration run `48758352536` passed credential preflight/config push, Superglue system/tool/auth smoke, OSS namespace resolution, CRM Analyser phase 0/2 and isolated service checks. Provider lifecycle remained blocked because Superglue omitted HTTP response evidence and did not provide stored run results.
+- CRM Analyser synthetic contract: 7 tickets; 5 integration recommendations; 4 structured data requirements; 3 database requirements; 10 knowledge/policy gaps.
+- Superglue OSS namespace isolation is limited to tenant-prefixed Systems/Tools and PARWA authorization; Enterprise service accounts are unavailable on the current runtime.
+- A verified source archive for `6c2766f9d6ccaec51e724864f435406358325ff9` was downloaded and ZIP integrity verified.
+- Remaining external dependency: organization admin enables **Store run results** under Settings → Runs or Settings → Organization, depending on deployed version. If unavailable, runtime upgrade/configuration is required. Only future runs are stored.
+- OAuth-only provider support, write-permission proof, and data-freshness proof remain explicitly out of scope/unverified; do not claim production readiness for those capabilities.

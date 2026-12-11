@@ -1,7 +1,7 @@
 # PARWA Integration Readiness Design
 
 **Date:** 2026-12-11  
-**Status:** Implementation in progress on branch `two`
+**Status:** Implementation and automated verification complete on branch `two`; live provider verification remains blocked by Superglue result evidence
 
 ## Intent
 
@@ -14,7 +14,8 @@ The user explicitly asked to continue implementation inline and complete the int
 - Retrieve Superglue run-result evidence when a run ID exists, even when the run response omits `resultStorageUri`.
 - Keep provider verification fail-closed when Superglue does not return an HTTP response status.
 - Give administrators a clear action when the deployed Superglue runtime does not retain run results.
-- Require PARWA verification evidence, not a generic `active` or `connected` label, before treating a CRM as connected.
+- Require PARWA verification evidence, not a generic `active` or `connected` label, before treating a CRM or helpdesk source as connected.
+- Include supported helpdesk providers in CRM-first onboarding and recognize verified Intercom as a support source.
 - Hold the wider integration catalogue until the verified CRM's CRM Analyser request has settled; expose the catalogue after success or error so users retain a fallback.
 - Let customers link completed, tenant-owned knowledge documents to knowledge/policy requirements.
 - Never allow external CRM Analyser output to inject PARWA-owned document links or mark linked document contents as verified.
@@ -68,4 +69,4 @@ The user explicitly asked to continue implementation inline and complete the int
 
 ## External Dependencies
 
-The deployed Superglue runtime currently returns `404` for `/v1/runs/{runId}/results` and omits HTTP response metadata. An organization administrator must enable **Store run results** in Superglue Settings → Organization, if available, or upgrade the runtime to one that exposes stored run results/step HTTP metadata. The setting applies only to runs created after it is enabled.
+The deployed Superglue runtime currently returns no stored run-result evidence and omits HTTP response metadata. Organization admins should look for **Store run results** under Settings → Runs or Settings → Organization, depending on deployed version. It is off by default and applies only to runs started after enabling. If the option is absent on the OSS runtime, upgrade/configure the runtime to expose stored run results or step HTTP metadata.
