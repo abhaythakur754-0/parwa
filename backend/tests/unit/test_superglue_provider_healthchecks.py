@@ -223,3 +223,88 @@ async def test_custom_superglue_provider_verification_captures_http_status(monke
     assert captured["tool"]["steps"][0]["config"]["captureHttpResponse"] is True
     assert captured["run"]["includeStepResultData"] is True
     assert "includeStepResultData" not in captured["run"]["options"]
+    assert captured["run"]["options"]["async"] is False
+
+
+@pytest.mark.asyncio
+async def test_custom_superglue_provider_verification_fetches_full_results_after_async_poll(monkeypatch):
+    from app.core import superglue_client
+
+    captured = {"get_urls": []}
+
+    class FakeResponse:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            if url.endswith("/v1/tools"):
+                return FakeResponse(201)
+            if url.endswith("/run"):
+                captured["run"] = json
+                return FakeResponse(202, {"status": "running", "runId": "run-123"})
+            raise AssertionError("Unexpected Superglue POST URL")
+
+        async def get(self, url, headers=None):
+            captured["get_urls"].append(url)
+            if url.endswith("/v1/runs/run-123"):
+                return FakeResponse(200, {
+                    "status": "success",
+                    "runId": "run-123",
+                    "resultStorageUri": "internal://stored-result",
+                    "stepResults": [{"stepId": "verify_provider", "success": True}],
+                })
+            if url.endswith("/v1/runs/run-123/results"):
+                return FakeResponse(200, {
+                    "stepResults": [{
+                        "stepId": "verify_provider",
+                        "success": True,
+                        "http": {"statusCode": 204, "headers": {}},
+                    }],
+                })
+            raise AssertionError("Unexpected Superglue GET URL")
+
+        async def delete(self, *_args, **_kwargs):
+            return FakeResponse(204)
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
+    monkeypatch.setattr(
+        superglue_client, "_get_config",
+        lambda: ("https://superglue.example", "test-token"),
+    )
+    monkeypatch.setattr(
+        superglue_client, "_system_headers",
+        lambda: {"Authorization": "Bearer test-token"},
+    )
+    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(superglue_client.asyncio, "sleep", no_sleep)
+
+    result = await superglue_client.verify_custom_provider_via_superglue(
+        system_id="custom-provider",
+        tenant_id="tenant-1",
+        test_url="https://provider.example/health",
+        auth_type="bearer",
+        credentials={"api_key": "synthetic-token"},
+    )
+
+    assert result["success"] is True
+    assert result["status_code"] == 204
+    assert captured["run"]["includeStepResultData"] is True
+    assert captured["run"]["options"]["async"] is False
+    assert any(url.endswith("/v1/runs/run-123/results") for url in captured["get_urls"])

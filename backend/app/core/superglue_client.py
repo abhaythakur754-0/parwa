@@ -1478,12 +1478,13 @@ async def verify_custom_provider_via_superglue(
                     # Superglue interprets timeout in milliseconds; 30 caused an immediate 30ms timeout.
                     # includeStepResultData is a top-level RunRequest field, not an options field.
                     # Without it, Superglue omits stepResults[].http from the synchronous result.
-                    json={"inputs": {}, "includeStepResultData": True, "options": {"timeout": 30000}},
+                    json={"inputs": {}, "includeStepResultData": True, "options": {"async": False, "timeout": 30000}},
                 )
                 if run_response.status_code not in (200, 202):
                     result["error"] = f"Superglue provider check could not run (HTTP {run_response.status_code})"
                     return result
-                payload = run_response.json()
+                initial_payload = run_response.json()
+                payload = initial_payload
                 run_status = str(payload.get("status") or "").lower()
                 run_id = payload.get("runId") or payload.get("run_id")
                 for _ in range(30):
@@ -1501,16 +1502,40 @@ async def verify_custom_provider_via_superglue(
                     payload = poll_response.json()
                     run_status = str(payload.get("status") or "").lower()
 
-                step_results = payload.get("stepResults")
-                if not isinstance(step_results, list):
-                    step_results = []
-                step = next(
-                    (
-                        item for item in step_results
-                        if isinstance(item, dict) and item.get("stepId") == "verify_provider"
-                    ),
-                    {},
-                )
+                def _step_rows(run_payload: Dict[str, Any]) -> list[dict[str, Any]]:
+                    rows = run_payload.get("stepResults")
+                    if not isinstance(rows, list):
+                        rows = run_payload.get("step_results")
+                    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+                def _provider_step(rows: list[dict[str, Any]]) -> Dict[str, Any]:
+                    return next(
+                        (row for row in rows if row.get("stepId") == "verify_provider"),
+                        {},
+                    )
+
+                # GET /runs/{id} returns a stored run record, which intentionally
+                # omits step data. Prefer the synchronous response; when an async
+                # run stores full results separately, retrieve /runs/{id}/results.
+                initial_step = _provider_step(_step_rows(initial_payload))
+                final_step = _provider_step(_step_rows(payload))
+                step = initial_step if isinstance(initial_step.get("http"), dict) else final_step
+                result_storage_uri = payload.get("resultStorageUri") or initial_payload.get("resultStorageUri")
+                if not isinstance(step.get("http"), dict) and result_storage_uri and run_id:
+                    results_response = await client.get(
+                        f"{base_url}/v1/runs/{quote(str(run_id), safe='')}/results",
+                        headers=_system_headers(),
+                    )
+                    if results_response.status_code == 200:
+                        stored_results = results_response.json()
+                        if isinstance(stored_results, dict):
+                            nested_data = stored_results.get("data")
+                            if isinstance(nested_data, dict) and not isinstance(stored_results.get("stepResults"), list):
+                                stored_results = nested_data
+                            stored_step = _provider_step(_step_rows(stored_results))
+                            if isinstance(stored_step.get("http"), dict):
+                                step = stored_step
+
                 http_metadata = step.get("http") if isinstance(step.get("http"), dict) else {}
                 status_code = http_metadata.get("statusCode")
                 try:
@@ -1547,7 +1572,10 @@ async def verify_custom_provider_via_superglue(
                 diagnostic = (
                     f"status={run_status or 'unknown'}, "
                     f"http_status={status_code if status_code is not None else 'unknown'}, "
-                    f"step_success={step_success}"
+                    f"step_success={step_success}, "
+                    f"run_http_status={run_response.status_code}, "
+                    f"step_result_fields={','.join(sorted(step.keys())) if isinstance(step, dict) else 'none'}, "
+                    f"result_storage_available={bool(result_storage_uri)}"
                 )
                 if failure_detail:
                     diagnostic += f", detail={failure_detail[:140]}"
