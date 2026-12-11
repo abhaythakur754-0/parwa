@@ -170,8 +170,7 @@ def test_worker_helpers_do_not_read_or_mutate_another_tenants_ticket():
         text=True,
         timeout=60,
     )
-    assert result.returncode == 0, f"SQLite tenant test failed:
-{result.stderr}"
+    assert result.returncode == 0, "SQLite tenant test failed: " + result.stderr
     data = json.loads(result.stdout.strip().splitlines()[-1])
     assert data["awareness"]["can_solve"] is False
     assert data["awareness"]["reason"] == "ticket not found"
