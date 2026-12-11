@@ -289,5 +289,5 @@ jobs:
             echo
             echo "Only the synthetic PARWA custom-provider lifecycle was run."
             echo "Previously completed CRM Analyser, Superglue catalogue, and tenant namespace checks were intentionally skipped."
-            echo "Inspect the provider lifecycle step above for its exact result."
+            echo "Inspect the archive credential preflight and provider lifecycle steps above; a failed preflight means the live provider check was skipped."
           } >> "$GITHUB_STEP_SUMMARY"

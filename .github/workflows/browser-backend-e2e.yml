@@ -4,6 +4,15 @@ on:
   push:
     branches:
       - two
+    paths-ignore:
+      - "backend/app/core/superglue_client.py"
+      - "backend/app/tests/test_superglue_client.py"
+      - "backend/tests/unit/test_superglue_provider_healthchecks.py"
+      - "backend/scripts/parwa_superglue_api_e2e.py"
+      - ".github/workflows/integration-sandbox.yml"
+      - "render.yaml"
+      - ".env.example"
+      - "backend/.env.example"
   workflow_dispatch:
 
 concurrency:

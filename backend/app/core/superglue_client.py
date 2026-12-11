@@ -1627,6 +1627,7 @@ async def verify_custom_provider_via_superglue(
                         archive_response = await client.get(
                             f"{archive_base}/{quote(run_id, safe='')}",
                             headers=archive_headers,
+                            timeout=5.0,
                         )
                         archive_status = archive_response.status_code
                         if archive_status == 200:

@@ -160,7 +160,7 @@ def main() -> None:
             "metadata": {
                 "custom_provider": True,
                 "auth_type": "bearer",
-                "test_url": "https://httpbin.org/headers",
+                "test_url": "https://httpbin.org/bearer",
                 "is_crm": False,
             },
         })
