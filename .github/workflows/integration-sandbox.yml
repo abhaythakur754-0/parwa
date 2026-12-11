@@ -1,4 +1,5 @@
 name: PARWA Integration Production Readiness
+# Manual archive-only retry marker (kept as workflow documentation).
 # Runs live integration checks when integration code changes on branch two,
 # or on manual dispatch. Builder Agent and customer data are never used.
 # Synthetic Superglue systems/tools are removed after read-only probes.
