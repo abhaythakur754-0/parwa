@@ -31,6 +31,15 @@
 
 ---
 
+
+## Execution result — 2026-12-11
+
+- Implementation commit: `dcb1e5a196b301ff2adfaf33e8ed646066a58042`; current branch head after test-fixture and workflow follow-ups: `0ae88b4b7f566834c8fbf4f4a374a22774b0ae78`.
+- CI run `48776418110`: PASS on the exact current head, including 618 backend unit tests, 114 security tests, 34 mocked Superglue client contract tests, 18 action-safety tests, 3 disconnect-cleanup tests, frontend checks, and verified source packaging.
+- Archive-only live workflow run `48774295281`: BLOCKED at preflight because GitHub Actions secrets `SUPERGLUE_ARCHIVE_INGEST_TOKEN` and `SUPERGLUE_ARCHIVE_READ_TOKEN` were empty. No Superglue run was made.
+- Remaining live acceptance: configure those two secret values in GitHub Actions and the backend runtime, then run the archive-only synthetic provider lifecycle once. Do not rerun the previously passed CRM Analyser, Superglue catalogue, or tenant namespace smoke checks.
+- Production-ready sign-off remains blocked until the live archive-backed provider verification passes.
+
 ### Task 1: Extend Superglue archive evidence retrieval
 
 **Files:**
@@ -42,12 +51,12 @@
 - Add private helpers only if needed for archive URL derivation, safe evidence parsing, and bounded polling.
 - Continue returning `success`, `status_code`, `result_storage_available`, and a safe human-readable message; add explicit evidence-source/status-class fields only if the caller needs them.
 
-- [ ] Add focused tests for archive success evidence, exact failure status, unauthorized/missing archive, malformed response, run/tool mismatch, and cleanup failure.
-- [ ] Confirm test expectations fail against the existing implementation where execution is available.
-- [ ] Add webhookUrl to the Superglue run request and retrieve the archive record by the returned run ID.
-- [ ] Validate run identity and temporary tool identity before trusting evidence.
-- [ ] Accept inferred 2xx only when run and provider step both succeeded and evidence source is exactly `step-success-implies-2xx`; keep numeric `status_code=None`.
-- [ ] Keep all failure paths fail-closed and redact sensitive values.
+- [x] Add focused tests for archive success evidence, exact failure status, unauthorized/missing archive, malformed response, run/tool mismatch, and cleanup failure.
+- [x] Updated stale provider-verification unit fixtures to the archive contract; CI confirmed the final focused and regression suites pass. (The first red run exposed the expected stale-contract failures.)
+- [x] Add webhookUrl to the Superglue run request and retrieve the archive record by the returned run ID.
+- [x] Validate run identity and temporary tool identity before trusting evidence.
+- [x] Accept inferred 2xx only when run and provider step both succeeded and evidence source is exactly `step-success-implies-2xx`; keep numeric `status_code=None`.
+- [x] Keep all failure paths fail-closed and redact sensitive values.
 
 ### Task 2: Wire secure configuration into the live integration workflow
 
@@ -55,10 +64,11 @@
 - Modify: `.github/workflows/integration-sandbox.yml`
 - Modify: `backend/app/tests/test_superglue_client.py` (configuration coverage)
 
-- [ ] Add the archive endpoint and its separate retrieval/ingest credentials as masked environment variables from GitHub Secrets.
-- [ ] Make preflight identify missing archive configuration by secret name only; never print values.
-- [ ] Keep the existing CRM Analyser and Superglue phases; add no Builder Agent or unrelated tests.
-- [ ] Confirm workflow still runs only on branch `two`.
+- [x] Add the archive endpoint and its separate retrieval/ingest credentials as masked environment variables from GitHub Secrets.
+- [x] Make preflight identify missing archive configuration by secret name only; never print values.
+- [x] Keep the existing CRM Analyser and Superglue phases; add no Builder Agent or unrelated tests; add an archive-only mode to avoid repeating those completed phases.
+- [x] Confirm workflow still runs only on branch `two`.
+- [ ] Run the archive-only live provider lifecycle once both archive credentials are available; do not repeat the completed CRM Analyser, Superglue catalogue, or tenant namespace checks.
 
 ### Task 3: Correct project status and record evidence
 
@@ -67,7 +77,7 @@
 - Modify: `worklog.md`
 - Optionally modify: `PARWA_Architecture_Design_Document.md` only if the archive changes an approved responsibility boundary.
 
-- [ ] Replace stale instructions to enable a nonexistent Store run results setting with the actual OSS archive path.
-- [ ] Record exact new focused test and live workflow outcomes, with run IDs and remaining blockers.
-- [ ] Review the final diff for scope, security, secret leakage, and consistency.
+- [x] Replace stale instructions to enable a nonexistent Store run results setting with the actual OSS archive path.
+- [x] Record exact new focused test and live workflow outcomes, with run IDs and remaining blockers.
+- [x] Review the final diff for scope, security, secret leakage, and consistency.
 - [ ] Do not declare the integration phase production-ready unless live archive-backed provider verification and the existing integration acceptance criteria are evidenced.

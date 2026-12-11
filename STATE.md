@@ -1,23 +1,23 @@
 # PARWA — Current State
 
-## Current verified work — CRM Analyser + Superglue integration readiness (2026-12-11)
+## Current verified work — archive-backed Superglue provider verification (2026-12-11)
 
-- Authorized working branch: `two`. All implementation changes were made on this branch; `main` was not modified, and no extra branch or worktree was created.
-- CRM Analyser remains a separate service and was not modified. The latest live synthetic contract check passed: 7 synthetic tickets analysed, 5 integration recommendations, 4 structured data requirements, 3 database requirements, and 10 knowledge/policy gaps. Expected integration categories were covered.
-- PARWA preserves CRM Analyser's structured requirements, evidence references, fields, access mode, freshness, dependencies, confidence, and limitations. Vendor-less custom recommendations continue to route to the existing Superglue custom-provider form.
-- CRM-first onboarding now includes supported CRM and helpdesk sources. HubSpot, Zendesk, Freshdesk, and Intercom are available in the first-step catalogue; a verified Intercom connection is recognized as a valid support-system source.
-- The wider catalogue remains gated until PARWA has explicit verification evidence for a CRM/support source and CRM Analyser has settled. An Analyzer failure reveals the wider catalogue as a fallback. A legacy `active` label alone never proves a connection.
-- Knowledge/policy requirements support linking completed, tenant-owned documents with parsed chunks. Cross-tenant, processing, and empty-chunk documents are rejected. A link is traceability only; it does not automatically satisfy the requirement or verify document contents.
-- Database requirements match only the requested database type and require all requested fields to coexist on the same entity. Schema discovery does not prove write permission or data freshness. Database connectors remain read-only.
-- CI run `48759647241` on implementation commit `6c2766f9d6ccaec51e724864f435406358325ff9`: PASS. Backend unit tests, security regression suite, SQLite/PostgreSQL migrations, Rust build, flake8, Superglue client contracts, action-safety API tests, disconnect cleanup, Redis image smoke, frontend lint/type-check/build/unit tests and browser smoke all passed. The general CI workflow skipped the unrelated full agent-pipeline and live API phases; the dedicated integration workflow below exercises CRM Analyser and Superglue.
-- Browser Backend E2E run `48759647281`: PASS, all 8 browser tests passed, including CRM-first gating, delayed analysis, Analyzer-error fallback, native helpdesk discovery/Intercom unlock, provider lifecycle, and knowledge-document linking.
-- Live integration readiness run `48758352536`: PARTIAL / BLOCKED. Credential preflight and CRM Analyser runtime configuration passed; Superglue system/tool/auth-method checks passed; OSS tenant namespace-resolution probe passed; isolated CRM Analyser/Superglue checks passed. CRM Analyser phase 0 and phase 2 passed.
-- The same live run's PARWA provider lifecycle check correctly remained blocked: Superglue completed the run but did not expose the provider step's HTTP status, and the run-results lookup returned no stored evidence. Do not relax the explicit-2xx verification guard.
-- Superglue's OSS namespace test proves tenant-prefixed system/tool resolution, not separate API-key principals or Enterprise service accounts. PARWA's own tenant authorization remains the application access-control boundary.
-- To unblock live provider verification, an organization admin must enable **Store run results** under Superglue Settings → Runs, or Settings → Organization on deployments exposing the older menu. It is off by default and only retains results for runs started after enabling it. If the OSS deployment has no such setting, upgrade/configure the runtime to return full step results or HTTP response metadata. Then rerun the live provider lifecycle workflow.
-- Runtime limitations remain explicit: OAuth-only providers are unavailable on the current OSS runtime and are blocked rather than falsely connected; provider-specific write permissions and data freshness remain unverified until separately evidenced.
-- The live integration workflow's path filters no longer run expensive Superglue/CRM checks for dashboard-only or E2E-test changes. Backend integration/API changes still trigger the external workflow.
+- Authorized branch: `two`; latest tested code commit: `0ae88b4b7f566834c8fbf4f4a374a22774b0ae78`. No `main` changes, extra branches, or worktrees.
+- CRM Analyser remains a separate service and was not modified. Historical live synthetic CRM Analyser contract checks passed; run `48733993653` analysed 7 synthetic tickets and returned 5 integration recommendations, 4 structured data requirements, 3 database requirements, and 10 knowledge/policy gaps.
+- Earlier live PARWA → Superglue provider lifecycle checks also passed on run `48733993653`, including custom provider creation, verification, tenant API isolation, invalid-credential rejection, reload/list, and disconnect. That run preceded the stricter archive-backed verifier and is not a substitute for the new archive proof.
+- Implemented the existing `sg-queue` archive contract in `verify_custom_provider_via_superglue`: pass the archive ingest URL in Superglue run options, retrieve `/sgq/run-results/<RUN_ID>` with a separate bearer token, and validate run identity, temporary tool identity, execution status, provider-step success, and HTTP evidence.
+- Exact numeric non-2xx statuses (including 401/404) remain failures and are preserved for diagnostics. Inferred 2xx is accepted only for the documented `step-success-implies-2xx` evidence source and a successful run/step. Missing, malformed, unauthorized, or mismatched archive evidence fails closed. Temporary-tool cleanup failure still overrides a successful provider result.
+- Added configuration references for `SUPERGLUE_ARCHIVE_INGEST_TOKEN` and `SUPERGLUE_ARCHIVE_READ_TOKEN` to the backend environment examples, Render blueprint, and GitHub Actions workflow. The archive-only live workflow mode skips previously passed CRM Analyser, Superglue catalogue, and tenant namespace smoke checks.
+- The synthetic live provider check now uses httpbin's bearer-authenticated endpoint rather than an endpoint that would return 200 without validating the Authorization header.
+- CI run `48776418110` on exact commit `0ae88b4b7f566834c8fbf4f4a374a22774b0ae78`: **PASS**. Backend and frontend jobs passed; the verified source snapshot was packaged successfully. Evidence includes 618 backend unit tests, 114 security regression tests, 34 mocked Superglue client contract tests (including archive cases), 18 Superglue action-safety API tests, 3 disconnect-cleanup tests, and frontend lint/type/build/unit/browser smoke checks.
+- Browser Backend E2E run `48774295304`: **PASS** (8 browser tests). The final CI run also passed its frontend browser smoke. Backend-only follow-up changes are now excluded from the separate Browser Backend E2E workflow.
+- Archive-only live integration run `48774295281`: **BLOCKED at credential preflight**. GitHub Actions reported both `SUPERGLUE_ARCHIVE_INGEST_TOKEN` and `SUPERGLUE_ARCHIVE_READ_TOKEN` empty. The provider lifecycle step was skipped; no Superglue call or archive lookup was made in that run.
+- Required external configuration: set those two values as GitHub Actions repository secrets and as backend runtime environment variables (Render backend). The values must not be committed or pasted into chat. The archive is already provisioned separately; PARWA must use its existing contract.
+- The old recommendation to enable Superglue **Store run results** is obsolete; PARWA now uses the separate `sg-queue` archive path.
+- Runtime/product limitations remain explicit: OAuth-only providers are unavailable on the current OSS runtime and are blocked rather than falsely connected; provider-specific write permissions, live data freshness, and actual customer database access still require separate evidence. Schema discovery alone does not prove write permission or freshness.
 - No Builder Agent credits, customer records, payments, or live messages were used. No separate LLM API key was required.
+
+**Current acceptance status:** archive implementation and mocked CI verification are complete; live archive-backed provider verification is still blocked on the two external secret values. Do not label the integration phase production-ready until the archive-only synthetic provider lifecycle passes and the remaining supported-scope checks are evidenced.
 
 Older entries below are historical snapshots; this section is the current integration-work status.
 
@@ -142,7 +142,9 @@ Older entries below are historical snapshots; this section is the current integr
 - NEXT: live test with a real CRM sandbox ticket (webhook → wiki upgrade
   → AI resolves the repeat from memory).
 
-## Integration readiness update (2026-12-11) — CODE AND CI VERIFIED; LIVE PROVIDER BLOCKED
+> Historical snapshot (2026-12-11, before the sg-queue archive integration). Superseded by the current verified-work section at the top of this file.
+
+## Integration readiness update (2026-12-11) — CODE AND CI VERIFIED; LIVE PROVIDER BLOCKED — SUPERSEDED
 - Work is on branch `two` only. No `main` changes, new branches, or worktrees.
 - Implemented CRM Analyser-first catalogue gating: only a PARWA-verified CRM unlocks the wider catalogue, and analysis must settle before the wider choices appear.
 - Implemented tenant-scoped knowledge-document linking for knowledge/policy requirements. Only completed documents with parsed chunks owned by the current tenant can be linked. A link remains unverified and does not satisfy the requirement by itself.
@@ -158,7 +160,7 @@ Older entries below are historical snapshots; this section is the current integr
 - No customer records, payments, or messages were used. No Builder Agent credits or separate LLM API key were used.
 
 **Remaining external/product blockers**
-- Enable Superglue **Store run results** in Settings → Organization if the deployed runtime supports it, or upgrade the runtime so it returns full step results/HTTP metadata. Then rerun the live provider lifecycle workflow.
+- The old **Store run results** recommendation is obsolete. The current archive-only live workflow is blocked because the two GitHub Actions archive secrets are not set under the configured names; see the current section at the top.
 - OAuth-only providers remain safely disabled on the current runtime; they need runtime support or a provider-specific OAuth implementation and credentials.
 - Write permissions and data freshness remain unverified until provider-specific evidence exists. A verified connection or schema discovery alone does not prove either.
 - The integration phase must not be labelled fully production-ready until the live provider verification passes and the remaining provider-specific capability requirements are resolved or explicitly scoped out.
