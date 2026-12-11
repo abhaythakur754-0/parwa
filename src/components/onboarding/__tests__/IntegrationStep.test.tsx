@@ -160,3 +160,21 @@ describe('IntegrationStep generic custom-provider handoff', () => {
     expect(screen.getByText(/PARWA can help identify the provider's connection details/i)).toBeInTheDocument();
   });
 });
+
+
+describe('IntegrationStep verification evidence', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('does not treat a legacy active connection as verified without PARWA health evidence', async () => {
+    const { fetchMock } = mockDashboard('active');
+    global.fetch = fetchMock as unknown as typeof global.fetch;
+
+    render(<IntegrationStep />);
+
+    const card = await screen.findByTestId('integration-card-sendgrid');
+    expect(await within(card).findByText('Pending verification')).toBeInTheDocument();
+    expect(within(card).queryByText('Verified')).not.toBeInTheDocument();
+  });
+});

@@ -311,6 +311,8 @@ async def list_systems(
         Integration.company_id == tenant_id,
     ).order_by(Integration.created_at.asc()).all()
 
+    from app.services.integration_requirements import is_integration_verified
+
     systems = []
     for row in rows:
         is_shared = row.integration_type in shared_ids
@@ -323,6 +325,7 @@ async def list_systems(
         # PARWA's stored connection state is independent of Superglue API availability.
         # A temporary Superglue outage must not erase a verified local connection.
         metadata["local_status"] = row.status
+        metadata["local_verified"] = is_integration_verified(row)
         metadata["superglue_status"] = "connected" if result.get("success") else "unavailable"
         if not result.get("success"):
             metadata["superglue_error"] = result.get("error", "Superglue system is unavailable")

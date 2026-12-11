@@ -325,7 +325,13 @@ def api_list_integrations(
         status=status,
     )
 
-    return [IntegrationResponse(**i) for i in integrations]
+    return [
+        IntegrationResponse(**{
+            **integration,
+            "is_verified": is_integration_verified(integration),
+        })
+        for integration in integrations
+    ]
 
 
 @router.patch(
@@ -451,7 +457,11 @@ def api_industry_change_impact(
 
     # Get currently connected integrations
     service = IntegrationService(db)
-    connected = service.get_integrations(company_id=user.company_id, active_only=True)
+    connected = [
+        integration
+        for integration in service.get_integrations(company_id=user.company_id, active_only=True)
+        if is_integration_verified(integration)
+    ]
     connected_keys = {i["type"] for i in connected}
 
     # Categorize
@@ -571,7 +581,7 @@ def api_integration_health(
             "type": intg_type,
             "name": integration.get("name", ""),
             "status": integration.get("status", "unknown"),
-            "connected": integration.get("status") in ("active", "verified"),
+            "connected": is_integration_verified(integration),
             "last_test_at": integration.get("last_test_at"),
             "last_test_result": integration.get("last_test_result"),
         }

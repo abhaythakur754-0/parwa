@@ -30,6 +30,22 @@ def _provider_key(value: Any) -> str:
     return aliases.get(key, key)
 
 
+def _database_type_key(value: Any) -> str:
+    key = _name_key(value)
+    aliases = {
+        "postgresql": "postgres",
+        "postgres_db": "postgres",
+        "postgresql_db": "postgres",
+        "mariadb": "mysql",
+        "mongo": "mongodb",
+        "mongo_db": "mongodb",
+        "sql_server": "mssql",
+        "sqlserver": "mssql",
+        "microsoft_sql_server": "mssql",
+    }
+    return aliases.get(key, key)
+
+
 def _strings(value: Any, limit: int = 20) -> list[str]:
     if isinstance(value, str):
         value = [value]
@@ -144,12 +160,16 @@ def is_integration_verified(integration: Any) -> bool:
     """Accept verified rows or legacy active rows with recorded successful health-check evidence."""
     if not integration:
         return False
-    status = _text(getattr(integration, "status", "")).lower()
+    if isinstance(integration, dict):
+        status = _text(integration.get("status")).lower()
+        settings = integration.get("settings")
+    else:
+        status = _text(getattr(integration, "status", "")).lower()
+        settings = getattr(integration, "settings", None)
     if status == "verified":
         return True
     if status != "active":
         return False
-    settings = getattr(integration, "settings", None)
     if isinstance(settings, str):
         try:
             settings = json.loads(settings)
@@ -388,11 +408,21 @@ def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[A
     unverified_keys = {_provider_key(getattr(row, "integration_type", "")) for row in integrations if integration_connection_state(row) == "unverified" and getattr(row, "integration_type", None)}
     pending_keys = {_provider_key(getattr(row, "integration_type", "")) for row in integrations if integration_connection_state(row) == "pending" and getattr(row, "integration_type", None)}
     error_keys = {_provider_key(getattr(row, "integration_type", "")) for row in integrations if integration_connection_state(row) == "error" and getattr(row, "integration_type", None)}
-    schemas = [getattr(row, "schema_analysis", None) for row in database_connections if getattr(row, "status", None) == "verified" and getattr(row, "schema_analysis", None)]
+    verified_database_connections = [
+        row for row in database_connections
+        if getattr(row, "status", None) == "verified" and getattr(row, "schema_analysis", None)
+    ]
 
     enriched = []
     for original in requirements:
         item = dict(original)
+        requested_database_type = _database_type_key(item.get("database_type"))
+        matching_database_connections = [
+            row for row in verified_database_connections
+            if not requested_database_type
+            or _database_type_key(getattr(row, "db_type", "")) == requested_database_type
+        ]
+        schemas = [getattr(row, "schema_analysis", None) for row in matching_database_connections]
         customer_status = (item.get("customer_response") or {}).get("status")
         candidates = {_provider_key(key) for key in (item.get("integration_keys") or []) if _provider_key(key)}
         candidates.update(_provider_key(system.get("key")) for system in (item.get("suggested_systems") or []) if isinstance(system, dict) and _provider_key(system.get("key")))

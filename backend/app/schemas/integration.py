@@ -97,7 +97,8 @@ class IntegrationResponse(BaseModel):
     integration_type: str
     name: Optional[str] = None
     status: Optional[str] = None
-    settings: Optional[str] = None
+    settings: Optional[Any] = None
+    is_verified: bool = False
     last_sync: Optional[datetime] = None
     error_message: Optional[str] = None
     created_at: Optional[datetime] = None

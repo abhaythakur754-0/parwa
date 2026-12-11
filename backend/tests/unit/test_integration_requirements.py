@@ -173,3 +173,30 @@ def test_verified_provider_does_not_claim_unverified_fields_or_write_permissions
     assert result["orders-fields"]["connection_state"] == "provider_verified_data_unconfirmed"
     assert result["refund-write"]["status"] == "not_sure"
     assert result["refund-write"]["connection_state"] == "provider_verified_permissions_unconfirmed"
+
+
+
+def test_database_requirement_only_matches_a_verified_connection_of_the_requested_type():
+    requirements = normalize_requirements({"database_requirements": [{
+        "id": "orders-db", "title": "Orders database", "database_type": "mysql",
+        "data_entities": ["orders"], "required_fields": ["order_id"],
+    }]})
+    postgres = SimpleNamespace(
+        status="verified", db_type="postgresql",
+        schema_analysis='{"tables":[{"name":"orders","columns":[{"name":"order_id"}]}]}',
+    )
+    mysql = SimpleNamespace(
+        status="verified", db_type="mysql",
+        schema_analysis='{"tables":[{"name":"orders","columns":[{"name":"order_id"}]}]}',
+    )
+    assert enrich_requirements(requirements, [], [postgres])[0]["status"] == "not_sure"
+    assert enrich_requirements(requirements, [], [mysql])[0]["status"] == "already_connected"
+
+
+def test_is_integration_verified_accepts_serialized_or_dict_tenant_rows():
+    from app.services.integration_requirements import is_integration_verified
+    assert is_integration_verified({"status": "active", "settings": {}}) is False
+    assert is_integration_verified({
+        "status": "active",
+        "settings": {"health_check": {"success": True, "tested_at": "2026-12-11T00:00:00Z"}},
+    }) is True

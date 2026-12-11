@@ -75,3 +75,8 @@ The external CRM Analyser remains a separate service and was not modified in thi
 ## Generic custom-provider recommendations
 
 If the analyser identifies a needed capability but cannot name the vendor, it may return a recommendation with `category: "custom"`, a useful `reason` and `business_impact`, and no `name` or `integration_key`. PARWA preserves this as **Custom integration** and opens the existing Superglue custom-provider form. It does not invent a vendor or mark the connection as verified. The customer still supplies the provider URL and credentials, and PARWA verifies the provider before updating connection status.
+
+
+## Connection evidence consistency
+
+PARWA now returns an explicit `is_verified` value for native integration rows and `metadata.local_verified` for Superglue-managed rows. The dashboard uses that PARWA-owned evidence rather than treating every legacy `active` status as verified. A legacy active row counts as verified only when its stored health check records `success: true` and a test timestamp. Database schema evidence is also matched only against a verified connection of the requested database type when the analyser specifies one.

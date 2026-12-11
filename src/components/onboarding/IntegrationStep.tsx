@@ -42,6 +42,7 @@ interface ConnectedIntegration {
   integration_type?: string;
   name: string | null;
   status: string;
+  is_verified?: boolean;
   last_test_result?: string | null;
   is_superglue_managed?: boolean;
   is_crm?: boolean;
@@ -74,7 +75,7 @@ function mergeConnectionRecords(nativeResponse: unknown, superglueResponse: unkn
       : [];
   const superglueData = superglueResponse && typeof superglueResponse === 'object'
     && Array.isArray((superglueResponse as { systems?: unknown }).systems)
-      ? (superglueResponse as { systems: Array<{ id?: string; name?: string; metadata?: { local_status?: string; auth_type?: string; is_crm?: boolean; category?: string } }> }).systems
+      ? (superglueResponse as { systems: Array<{ id?: string; name?: string; metadata?: { local_status?: string; local_verified?: boolean; auth_type?: string; is_crm?: boolean; category?: string } }> }).systems
       : [];
 
   const merged = nativeData.map((item) => {
@@ -89,6 +90,7 @@ function mergeConnectionRecords(nativeResponse: unknown, superglueResponse: unkn
       merged[existingIndex] = {
         ...merged[existingIndex],
         is_superglue_managed: Boolean(merged[existingIndex].is_superglue_managed || managed),
+        is_verified: Boolean(merged[existingIndex].is_verified || system.metadata?.local_verified),
         is_crm: Boolean(
           merged[existingIndex].is_crm || system.metadata?.is_crm || isKnownCrmSystem(system.id)
           || ['crm', 'helpdesk'].includes(String(system.metadata?.category || '').toLowerCase())
@@ -101,6 +103,7 @@ function mergeConnectionRecords(nativeResponse: unknown, superglueResponse: unkn
       type: system.id,
       name: system.name || system.id,
       status: system.metadata?.local_status || 'connected',
+      is_verified: Boolean(system.metadata?.local_verified),
       is_superglue_managed: managed,
       is_crm: Boolean(
         system.metadata?.is_crm || isKnownCrmSystem(system.id)
@@ -677,7 +680,7 @@ export function IntegrationStep({
                   && oauthSystem.connection_supported !== false
                   && integration.authSchema.type === 'oauth2';
                 const oauthUnsupported = integration.authSchema.type === 'oauth2' && !useSuperglueOAuth;
-                const existingIsVerified = Boolean(existing && ['active', 'verified'].includes(existing.status));
+                const existingIsVerified = Boolean(existing && (existing.is_verified === true || existing.status === 'verified'));
 
                 return (
                   <div
@@ -957,7 +960,7 @@ export function IntegrationStep({
             return key.startsWith('custom-') && (!crmOnly || item.is_crm === true);
           }).map((item) => {
             const systemId = item.type || item.integration_type || item.id;
-            const verified = ['active', 'verified'].includes(item.status);
+            const verified = item.is_verified === true || item.status === 'verified';
             return (
               <div key={systemId} className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3">
                 <div className="min-w-0">
