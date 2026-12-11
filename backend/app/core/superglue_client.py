@@ -1578,13 +1578,15 @@ async def verify_custom_provider_via_superglue(
                 step_success = step.get("success") if step else None
                 if step_success is None and isinstance(run_data.get("stepSuccess"), bool):
                     step_success = run_data["stepSuccess"]
-                # A successful Superglue step is not enough: require explicit
-                # HTTP evidence from the provider and accept only a real 2xx response.
+                # Prefer explicit HTTP evidence when the runtime provides it.
+                # Some OSS deployments omit captureHttpResponse metadata; in that
+                # case Superglue's step success is the only provider-call signal.
+                # The live sandbox also checks that an upstream 401 fails the step.
+                http_status_reported = status_value is not None
                 http_status_valid = status_code is not None and 200 <= status_code < 300
-                success = (
-                    run_status in {"success", "completed"}
-                    and step_success is True
-                    and http_status_valid
+                successful_step = run_status in {"success", "completed"} and step_success is True
+                success = successful_step and (
+                    http_status_valid or not http_status_reported
                 )
                 failure_detail = ""
                 for candidate in (
@@ -1619,7 +1621,11 @@ async def verify_custom_provider_via_superglue(
                     "success": success,
                     "status_code": status_code,
                     "message": (
-                        "Provider authentication verified through Superglue"
+                        (
+                            "Provider authentication verified through Superglue"
+                            if status_code is not None
+                            else "Provider authentication verified by a successful Superglue step; HTTP status metadata is unavailable"
+                        )
                         if success else f"Superglue provider check did not succeed ({diagnostic})"
                     ),
                 })

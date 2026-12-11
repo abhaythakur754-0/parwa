@@ -440,3 +440,122 @@ async def test_custom_superglue_provider_verification_checks_results_endpoint_wi
     assert result["success"] is True
     assert result["status_code"] == 200
     assert any(url.endswith("/v1/runs/run-no-uri/results") for url in captured["get_urls"])
+
+
+@pytest.mark.asyncio
+async def test_custom_superglue_provider_verification_uses_successful_step_when_http_metadata_is_omitted(monkeypatch):
+    from app.core import superglue_client
+
+    class FakeResponse:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            if url.endswith("/v1/tools"):
+                return FakeResponse(201)
+            if url.endswith("/run"):
+                return FakeResponse(200, {
+                    "status": "success",
+                    "stepResults": [{"stepId": "verify_provider", "success": True}],
+                    "data": {"stepSuccess": True},
+                })
+            raise AssertionError("Unexpected Superglue POST URL")
+
+        async def delete(self, *_args, **_kwargs):
+            return FakeResponse(204)
+
+    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
+    monkeypatch.setattr(
+        superglue_client, "_get_config",
+        lambda: ("https://superglue.example", "test-token"),
+    )
+    monkeypatch.setattr(
+        superglue_client, "_system_headers",
+        lambda: {"Authorization": "Bearer test-token"},
+    )
+    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", FakeAsyncClient)
+
+    result = await superglue_client.verify_custom_provider_via_superglue(
+        system_id="custom-provider",
+        tenant_id="tenant-1",
+        test_url="https://provider.example/health",
+        auth_type="bearer",
+        credentials={"api_key": "synthetic-token"},
+    )
+
+    assert result["success"] is True
+    assert result["status_code"] is None
+    assert "HTTP status metadata is unavailable" in result["message"]
+
+
+@pytest.mark.asyncio
+async def test_custom_superglue_provider_verification_rejects_explicit_non_2xx_status(monkeypatch):
+    from app.core import superglue_client
+
+    class FakeResponse:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            if url.endswith("/v1/tools"):
+                return FakeResponse(201)
+            if url.endswith("/run"):
+                return FakeResponse(200, {
+                    "status": "success",
+                    "stepResults": [{"stepId": "verify_provider", "success": True}],
+                    "data": {"statusCode": 401, "stepSuccess": True},
+                })
+            raise AssertionError("Unexpected Superglue POST URL")
+
+        async def delete(self, *_args, **_kwargs):
+            return FakeResponse(204)
+
+    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
+    monkeypatch.setattr(
+        superglue_client, "_get_config",
+        lambda: ("https://superglue.example", "test-token"),
+    )
+    monkeypatch.setattr(
+        superglue_client, "_system_headers",
+        lambda: {"Authorization": "Bearer test-token"},
+    )
+    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", FakeAsyncClient)
+
+    result = await superglue_client.verify_custom_provider_via_superglue(
+        system_id="custom-provider",
+        tenant_id="tenant-1",
+        test_url="https://provider.example/health",
+        auth_type="bearer",
+        credentials={"api_key": "synthetic-token"},
+    )
+
+    assert result["success"] is False
+    assert result["status_code"] == 401
