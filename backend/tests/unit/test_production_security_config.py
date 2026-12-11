@@ -270,6 +270,7 @@ def test_repository_diagnostic_scripts_do_not_embed_database_credentials():
 
     repo = Path(__file__).resolve().parents[3]
     scripts = repo / "scripts"
+    backend = repo / "backend"
     credentialed_uri = re.compile(
         r"postgresql(?:\\+\\w+)?://[^/\\s\\\"']+:[^@\\s\\\"']+@"
     )

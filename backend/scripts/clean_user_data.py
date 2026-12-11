@@ -25,12 +25,14 @@ from sqlalchemy.orm import sessionmaker
 
 
 def get_database_url() -> str:
-    """Get DATABASE_URL from env or fall back to alembic.ini default."""
-    url = os.environ.get("DATABASE_URL")
-    if url:
-        return url
-    # Default from alembic.ini
-    return "postgresql://parwa:parwa@localhost:5432/parwa"
+    """Require an explicit database URL before the destructive cleanup runs."""
+    url = os.environ.get("PARWA_DATABASE_URL") or os.environ.get("DATABASE_URL")
+    if not url:
+        raise RuntimeError(
+            "Set PARWA_DATABASE_URL or DATABASE_URL before cleaning user data"
+        )
+    return url
+
 
 
 # Tables to PRESERVE (account structure + system config)

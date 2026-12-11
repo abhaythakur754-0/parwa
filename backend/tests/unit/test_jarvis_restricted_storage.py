@@ -86,14 +86,14 @@ def test_database_url_requires_tls_and_postgres():
 
 def test_restricted_url_derives_session_pooler_from_existing_database_url():
     derived = jarvis_storage._derive_restricted_url(
-        "postgresql://postgres.fmpibdauppnzfisodkhp:p%40ss@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres?sslmode=require",
+        "postgresql://postgres.testprojectref:test-only-master-password@aws-1-test-region.pooler.supabase.com:6543/postgres?sslmode=require",
         "separate p@ssword/with symbols",
     )
     from urllib.parse import urlsplit, unquote
     parsed = urlsplit(derived)
-    assert parsed.hostname == "aws-1-ap-northeast-1.pooler.supabase.com"
+    assert parsed.hostname == "aws-1-test-region.pooler.supabase.com"
     assert parsed.port == 5432
-    assert unquote(parsed.username or "") == "jarvis_storage_login.fmpibdauppnzfisodkhp"
+    assert unquote(parsed.username or "") == "jarvis_storage_login.testprojectref"
     assert unquote(parsed.password or "") == "separate p@ssword/with symbols"
     assert "sslmode=require" in parsed.query
 
@@ -117,8 +117,8 @@ def test_restricted_url_uses_domain_separated_hmac_when_no_override_is_supplied(
 
     master = "the-existing-database-secret"
     derived = jarvis_storage._derive_restricted_url(
-        "postgresql://postgres.fmpibdauppnzfisodkhp:the-existing-database-secret@"
-        "aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres"
+        "postgresql://postgres.testprojectref:the-existing-database-secret@"
+        "aws-1-test-region.pooler.supabase.com:6543/postgres"
     )
     parsed = urlsplit(derived)
     expected = hmac.new(
@@ -144,7 +144,7 @@ def test_restricted_url_derives_local_database_login_without_pooler_suffix():
 def test_restricted_url_rejects_pooler_username_without_project_ref():
     with pytest.raises(RuntimeError, match="PROJECT_REF"):
         jarvis_storage._derive_restricted_url(
-            "postgresql://postgres:password@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres",
+            "postgresql://postgres:password@aws-1-test-region.pooler.supabase.com:6543/postgres",
             "restricted-password",
         )
 
@@ -325,12 +325,12 @@ def test_jarvis_adapter_uses_shared_derived_restricted_database_url(monkeypatch)
         "_get_config",
         lambda: (
             "postgresql+psycopg://jarvis_storage_login.project:secret@"
-            "aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require",
+            "aws-1-test-region.pooler.supabase.com:5432/postgres?sslmode=require",
             True,
         ),
     )
     assert jarvis_db._get_storage_config() == (
         "postgresql+psycopg://jarvis_storage_login.project:secret@"
-        "aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require",
+        "aws-1-test-region.pooler.supabase.com:5432/postgres?sslmode=require",
         True,
     )

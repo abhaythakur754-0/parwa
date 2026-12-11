@@ -500,3 +500,9 @@ No production DB role, Render environment secret, credential value, customer row
 - Extended the required credential-regression test to scan `worklog.md` as well as the diagnostic scripts.
 - The source scrub does **not** rotate or revoke the database password stored in Git history. Treat the value as compromised and rotate after verified backup and isolated restore.
 
+### 2026-12-11 — final repository sweep: remove production DB URL from test fixture
+
+- The exact source archive was scanned across 2,236 text/source files. This found an additional Jarvis restricted-storage unit-test fixture that copied the production Supabase pooler URL and project reference. Replaced it with a synthetic pooler hostname, synthetic project reference and test-only password; the test continues to exercise session-pooler URL derivation without a production credential.
+- Removed the hard-coded local PostgreSQL fallback from destructive `clean_user_data.py`. It now requires an explicit `PARWA_DATABASE_URL` or `DATABASE_URL` and fails closed when neither is set.
+- Changed the Alembic ini fallback to a local SQLite database, not a username/password default. Production migrations continue to take their explicit environment URL through the central TLS guard.
+- The real database password remains present in prior public Git history and still requires a coordinated rotation after verified backup/restore. Source scrubbing is not credential revocation.
