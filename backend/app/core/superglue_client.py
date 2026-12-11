@@ -1536,7 +1536,7 @@ async def verify_custom_provider_via_superglue(
                 # Try the results endpoint even when resultStorageUri is omitted.
                 # Some Superglue deployments expose the run result by ID while
                 # omitting the URI from the synchronous run envelope.
-                if not isinstance(step.get("http"), dict) and result_storage_uri and run_id:
+                if not isinstance(step.get("http"), dict) and run_id:
                     results_response = await client.get(
                         f"{base_url}/v1/runs/{quote(str(run_id), safe='')}/results",
                         headers=_system_headers(),
