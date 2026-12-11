@@ -18,6 +18,18 @@ def _name_key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "_", _text(value, 160).lower()).strip("_")
 
 
+def _provider_key(value: Any) -> str:
+    key = _name_key(value)
+    aliases = {
+        "google_mail": "gmail",
+        "google_workspace_mail": "gmail",
+        "postgresql": "postgres",
+        "postgres_db": "postgres",
+        "mongo_db": "mongodb",
+    }
+    return aliases.get(key, key)
+
+
 def _strings(value: Any, limit: int = 20) -> list[str]:
     if isinstance(value, str):
         value = [value]
@@ -186,7 +198,11 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         title = _text(item.get("title") or item.get("name") or item.get("requirement"), 160)
-        description = _text(item.get("description") or item.get("details"), 600)
+        description = _text(
+            item.get("description") or item.get("details") or item.get("purpose")
+            or item.get("what_is_needed"),
+            600,
+        )
         if not title and not description:
             continue
         requirement_id = _text(item.get("id") or item.get("requirement_id"), 100) or re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:80] or f"requirement-{index + 1}"
@@ -194,8 +210,16 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
             continue
         seen.add(requirement_id)
 
-        suggested = _safe_systems(item.get("suggested_systems") or item.get("potential_sources") or item.get("source_options") or item.get("systems"))
-        integration_keys = _strings(item.get("integration_keys") or item.get("suggested_integrations") or item.get("source_systems") or item.get("integrations"), 20)
+        suggested = _safe_systems(
+            item.get("suggested_systems") or item.get("potential_sources")
+            or item.get("source_options") or item.get("systems") or item.get("platforms")
+        )
+        integration_keys = _strings(
+            item.get("integration_keys") or item.get("suggested_integrations")
+            or item.get("source_systems") or item.get("integrations")
+            or item.get("required_integrations"),
+            20,
+        )
         integration_keys.extend(system["key"] for system in suggested if system["key"] not in integration_keys)
 
         response = item.get("customer_response")
@@ -215,16 +239,26 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
             "id": requirement_id,
             "title": title or description[:160],
             "description": description,
-            "why_needed": _text(item.get("why_needed") or item.get("reason"), 500),
+            "why_needed": _text(
+                item.get("why_needed") or item.get("reason") or item.get("business_impact"),
+                500,
+            ),
             "category": _text(item.get("category") or "general", 80),
             "priority": _text(item.get("priority") or "medium", 30).lower(),
             "confidence": _text(item.get("confidence") or "unknown", 30).lower(),
             "evidence_classification": evidence_classification,
-            "evidence": _strings(item.get("evidence") or item.get("supporting_evidence"), 12),
+            "evidence": _strings(
+                item.get("evidence") or item.get("supporting_evidence") or item.get("signals"),
+                12,
+            ),
             "evidence_references": _strings(item.get("evidence_references") or item.get("source_references") or item.get("ticket_ids") or item.get("evidence_refs"), 30),
             "suggested_systems": suggested,
             "integration_keys": integration_keys,
-            "data_entities": _strings(item.get("data_entities") or item.get("entities") or item.get("required_entities"), 30),
+            "data_entities": _strings(
+                item.get("data_entities") or item.get("entities")
+                or item.get("required_entities") or item.get("required_data"),
+                30,
+            ),
             "required_fields": _field_names(item.get("required_fields") or item.get("data_fields") or item.get("fields") or item.get("required_attributes")),
             "access_mode": access_mode,
             "data_freshness": _text(item.get("data_freshness") or item.get("freshness_requirement") or item.get("freshness"), 80).lower() or "unknown",
@@ -237,18 +271,18 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
 
 def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[Any], database_connections: list[Any]) -> list[dict[str, Any]]:
     """Compute connection evidence from this tenant's own verified provider/schema records."""
-    verified_keys = {_name_key(getattr(row, "integration_type", "")) for row in integrations if is_integration_verified(row) and getattr(row, "integration_type", None)}
-    unverified_keys = {_name_key(getattr(row, "integration_type", "")) for row in integrations if integration_connection_state(row) == "unverified" and getattr(row, "integration_type", None)}
-    pending_keys = {_name_key(getattr(row, "integration_type", "")) for row in integrations if integration_connection_state(row) == "pending" and getattr(row, "integration_type", None)}
-    error_keys = {_name_key(getattr(row, "integration_type", "")) for row in integrations if integration_connection_state(row) == "error" and getattr(row, "integration_type", None)}
+    verified_keys = {_provider_key(getattr(row, "integration_type", "")) for row in integrations if is_integration_verified(row) and getattr(row, "integration_type", None)}
+    unverified_keys = {_provider_key(getattr(row, "integration_type", "")) for row in integrations if integration_connection_state(row) == "unverified" and getattr(row, "integration_type", None)}
+    pending_keys = {_provider_key(getattr(row, "integration_type", "")) for row in integrations if integration_connection_state(row) == "pending" and getattr(row, "integration_type", None)}
+    error_keys = {_provider_key(getattr(row, "integration_type", "")) for row in integrations if integration_connection_state(row) == "error" and getattr(row, "integration_type", None)}
     schemas = [getattr(row, "schema_analysis", None) for row in database_connections if getattr(row, "status", None) == "verified" and getattr(row, "schema_analysis", None)]
 
     enriched = []
     for original in requirements:
         item = dict(original)
         customer_status = (item.get("customer_response") or {}).get("status")
-        candidates = {_name_key(key) for key in (item.get("integration_keys") or []) if _name_key(key)}
-        candidates.update(_name_key(system.get("key")) for system in (item.get("suggested_systems") or []) if isinstance(system, dict) and _name_key(system.get("key")))
+        candidates = {_provider_key(key) for key in (item.get("integration_keys") or []) if _provider_key(key)}
+        candidates.update(_provider_key(system.get("key")) for system in (item.get("suggested_systems") or []) if isinstance(system, dict) and _provider_key(system.get("key")))
         entities, fields = item.get("data_entities") or [], item.get("required_fields") or []
         entity_match = bool(entities) and all(any(_schema_contains_entities(schema, [entity]) for schema in schemas) for entity in entities)
         field_match = bool(fields) and all(any(_schema_contains_fields(schema, [field]) for schema in schemas) for field in fields)

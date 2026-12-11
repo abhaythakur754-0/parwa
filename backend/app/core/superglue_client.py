@@ -1451,6 +1451,8 @@ async def verify_custom_provider_via_superglue(
                     "method": "GET",
                     "url": target_url,
                     "headers": headers,
+                    # Superglue only returns stepResults[].http when captureHttpResponse is enabled.
+                    "captureHttpResponse": True,
                 },
             }],
         }

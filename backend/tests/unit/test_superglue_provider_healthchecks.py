@@ -155,3 +155,68 @@ def test_smtp_requires_tls():
         outbound_url.verify_public_smtp_login(
             "smtp.example.com", 587, "mailbox@example.com", "secret", use_tls=False
         )
+
+
+@pytest.mark.asyncio
+async def test_custom_superglue_provider_verification_captures_http_status(monkeypatch):
+    from app.core import superglue_client
+
+    captured = {}
+
+    class FakeResponse:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            if url.endswith("/v1/tools"):
+                captured["tool"] = json
+                return FakeResponse(201)
+            if url.endswith("/run"):
+                return FakeResponse(200, {
+                    "status": "success",
+                    "stepResults": [{
+                        "stepId": "verify_provider",
+                        "success": True,
+                        "http": {"statusCode": 200},
+                    }],
+                })
+            raise AssertionError("Unexpected Superglue POST URL")
+
+        async def delete(self, *_args, **_kwargs):
+            return FakeResponse(204)
+
+    monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
+    monkeypatch.setattr(
+        superglue_client, "_get_config",
+        lambda: ("https://superglue.example", "test-token"),
+    )
+    monkeypatch.setattr(
+        superglue_client, "_system_headers",
+        lambda: {"Authorization": "Bearer test-token"},
+    )
+    monkeypatch.setattr(superglue_client.httpx, "AsyncClient", FakeAsyncClient)
+
+    result = await superglue_client.verify_custom_provider_via_superglue(
+        system_id="custom-provider",
+        tenant_id="tenant-1",
+        test_url="https://provider.example/health",
+        auth_type="bearer",
+        credentials={"api_key": "synthetic-token"},
+    )
+
+    assert result["success"] is True
+    assert captured["tool"]["steps"][0]["config"]["captureHttpResponse"] is True
