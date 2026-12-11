@@ -553,6 +553,7 @@ jobs:
             tests/unit/test_vector_search_rls_registration.py \
             tests/unit/test_space_worker_db_role_guard.py \
             tests/unit/test_pipeline_tenant_context_propagation.py \
+            tests/test_pipeline_dispatcher_tenant_scoping.py \
             tests/test_tenant_kb_isolation.py \
             -v --tb=short
           # Backup and restore controls are part of the required security gate.

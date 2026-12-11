@@ -309,7 +309,8 @@ def _start_pipeline_workers():
                                     db = SessionLocal()
                                     try:
                                         ticket = db.query(Ticket).filter(
-                                            Ticket.id == ticket_id
+                                            Ticket.id == ticket_id,
+                                            Ticket.company_id == company_id,
                                         ).first()
                                         if ticket and ticket.status == "processing":
                                             # Get current retry count from metadata
@@ -1468,7 +1469,10 @@ def _push_to_crm_outbound(
     ai_cant_reason = ""
     esc_ask: Dict[str, Any] = {}
     try:
-        _t = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+        _t = db.query(Ticket).filter(
+            Ticket.id == ticket_id,
+            Ticket.company_id == company_id,
+        ).first()
         if _t and _t.metadata_json:
             _m = json.loads(_t.metadata_json)
             if isinstance(_m, dict):
@@ -1509,6 +1513,7 @@ def _push_to_crm_outbound(
             _persist_crm_status_to_metadata(
                 db=db,
                 ticket_id=ticket_id,
+                company_id=company_id,
                 crm_provider=crm_provider,
                 crm_ticket_id=existing_crm_ticket_id,
                 crm_create_status="returned_to_crm",
@@ -1556,6 +1561,7 @@ def _push_to_crm_outbound(
         _persist_crm_status_to_metadata(
             db=db,
             ticket_id=ticket_id,
+            company_id=company_id,
             crm_provider=crm_provider,
             crm_ticket_id=None,
             crm_create_status="failed",
@@ -1622,6 +1628,7 @@ def _push_to_crm_outbound(
     _persist_crm_status_to_metadata(
         db=db,
         ticket_id=ticket_id,
+        company_id=company_id,
         crm_provider=crm_provider,
         crm_ticket_id=crm_ticket_id,
         crm_create_status="success",
@@ -1641,6 +1648,7 @@ def _push_to_crm_outbound(
 def _persist_crm_status_to_metadata(
     db,
     ticket_id: str,
+    company_id: str,
     crm_provider: Optional[str],
     crm_ticket_id: Optional[str],
     crm_create_status: str,
@@ -1655,7 +1663,10 @@ def _persist_crm_status_to_metadata(
     """
     try:
         from database.models.tickets import Ticket
-        ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+        ticket = db.query(Ticket).filter(
+            Ticket.id == ticket_id,
+            Ticket.company_id == company_id,
+        ).first()
         if not ticket:
             return
 
@@ -1726,7 +1737,10 @@ def _check_tenant_awareness(ticket_id: str, company_id: str) -> dict:
         db = SessionLocal()
         try:
             # Get the ticket to see what kind of ticket it is
-            ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+            ticket = db.query(Ticket).filter(
+                Ticket.id == ticket_id,
+                Ticket.company_id == company_id,
+            ).first()
             if not ticket:
                 return {"can_solve": False, "reason": "ticket not found",
                         "agent_count": 0, "tool_count": 0, "has_kb": False}
@@ -1799,7 +1813,10 @@ def _mark_ticket_for_review(ticket_id: str, company_id: str, reason: str) -> Non
 
         db = SessionLocal()
         try:
-            ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+            ticket = db.query(Ticket).filter(
+                Ticket.id == ticket_id,
+                Ticket.company_id == company_id,
+            ).first()
             if ticket:
                 ticket.status = "review_needed"
                 # Add reason to metadata so admin sees why
