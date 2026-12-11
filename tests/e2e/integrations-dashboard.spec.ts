@@ -252,3 +252,92 @@ test('customer can connect, verify, reload, and disconnect a catalogue provider 
   await reloadedCard.getByRole('button', { name: 'Disconnect' }).click();
   await expect(reloadedCard.getByRole('button', { name: 'Connect & Verify' })).toBeVisible();
 });
+
+test('customer can link a completed knowledge document without falsely verifying its contents', async ({ page, context }) => {
+  const { accessToken, user } = seedAuthenticatedUser(context);
+  await context.addCookies([{ name: 'parwa_at', value: accessToken, url: 'http://localhost:3000', httpOnly: true, sameSite: 'Lax' }]);
+  await page.addInitScript((profile) => window.localStorage.setItem('parwa_user', JSON.stringify(profile)), user);
+
+  const requirement = {
+    id: 'refund-policy',
+    title: 'Refund policy',
+    description: 'The approved refund window and exceptions.',
+    requirement_kind: 'knowledge',
+    source_kind: 'document',
+    status: 'not_sure',
+    connection_verified_by_parwa: false,
+    connection_state: 'not_connected',
+    linked_document_ids: [],
+    linked_documents: [],
+    customer_response: { status: 'not_sure', source_system: '', notes: '' },
+  };
+  let savedPayload: Record<string, unknown> | null = null;
+
+  await page.route('**/api/integrations', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    await route.fulfill({
+      status: 200,
+      json: [{ id: 'hubspot-verified', type: 'hubspot', name: 'HubSpot', status: 'verified', is_verified: true, is_crm: true }],
+    });
+  });
+  await page.route('**/api/superglue/systems', async (route) => {
+    await route.fulfill({ status: 200, json: { systems: [] } });
+  });
+  await page.route('**/api/superglue/systems/catalog', async (route) => {
+    await route.fulfill({ status: 200, json: { systems: [] } });
+  });
+  await page.route('**/api/integrations/analyze/stored', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        company_id: user.company_id,
+        analyzed_at: '2026-12-11T00:00:00Z',
+        connected_integrations: [{ type: 'hubspot', name: 'HubSpot', status: 'verified' }],
+        data_profile: { total_tickets: 4 },
+        detected_gaps: [],
+        recommendations: [],
+        analysis_summary: 'The connected CRM analysis is complete.',
+      },
+    });
+  });
+  await page.route('**/api/integrations/requirements**', async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'GET' && pathname === '/api/integrations/requirements') {
+      await route.fulfill({
+        status: 200,
+        json: {
+          requirements: [requirement],
+          available_documents: [{ id: 'doc-1', filename: 'Refund Policy.pdf', file_type: 'pdf' }],
+        },
+      });
+      return;
+    }
+    if (route.request().method() === 'PATCH') {
+      savedPayload = route.request().postDataJSON() as Record<string, unknown>;
+      await route.fulfill({
+        status: 200,
+        json: {
+          saved: true,
+          requirement: {
+            ...requirement,
+            linked_document_ids: ['doc-1'],
+            linked_documents: [{ id: 'doc-1', filename: 'Refund Policy.pdf' }],
+            connection_state: 'knowledge_documents_linked_unverified',
+          },
+        },
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto('/dashboard/integrations');
+  await expect(page.getByRole('heading', { name: 'Information your support team needs' })).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Link Refund Policy.pdf to Refund policy' }).check();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+
+  await expect.poll(() => savedPayload).toMatchObject({ document_ids: ['doc-1'] });
+  await expect(page.getByText('Documents linked — content not verified')).toBeVisible();
+  await expect(page.getByText('Linking a document does not automatically verify that its contents satisfy this requirement.')).toBeVisible();
+});
