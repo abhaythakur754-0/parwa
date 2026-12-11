@@ -1524,19 +1524,32 @@ async def verify_custom_provider_via_superglue(
                         {},
                     )
 
+                def _coerce_http_status(value: Any) -> Optional[int]:
+                    try:
+                        status = int(value) if value is not None else None
+                    except (TypeError, ValueError):
+                        return None
+                    return status if status is not None and 100 <= status <= 599 else None
+
+                def _step_http_status(step_result: Dict[str, Any]) -> Optional[int]:
+                    http_metadata = step_result.get("http")
+                    if not isinstance(http_metadata, dict):
+                        return None
+                    return _coerce_http_status(http_metadata.get("statusCode"))
+
                 # GET /runs/{id} returns a stored run record, which intentionally
-                # omits step data. Prefer the synchronous response; when an async
-                # run stores full results separately, retrieve /runs/{id}/results.
+                # omits step data. Prefer the latest step with a valid HTTP status;
+                # otherwise retain the initial step's success/error metadata.
                 initial_step = _provider_step(_step_rows(initial_payload))
                 final_step = _provider_step(_step_rows(payload))
-                step = initial_step if isinstance(initial_step.get("http"), dict) else final_step
+                step = final_step if _step_http_status(final_step) is not None else initial_step
                 result_storage_uri = payload.get("resultStorageUri") or initial_payload.get("resultStorageUri")
                 stored_run_data: Dict[str, Any] = {}
                 results_lookup_status: Optional[int] = None
                 # Try the results endpoint even when resultStorageUri is omitted.
                 # Some Superglue deployments expose the run result by ID while
                 # omitting the URI from the synchronous run envelope.
-                if not isinstance(step.get("http"), dict) and run_id:
+                if _step_http_status(step) is None and run_id:
                     results_response = await client.get(
                         f"{base_url}/v1/runs/{quote(str(run_id), safe='')}/results",
                         headers=_system_headers(),
@@ -1551,8 +1564,8 @@ async def verify_custom_provider_via_superglue(
                                 if not isinstance(stored_results.get("stepResults"), list):
                                     stored_results = nested_data
                             stored_step = _provider_step(_step_rows(stored_results))
-                            if isinstance(stored_step.get("http"), dict):
-                                step = stored_step
+                            if stored_step:
+                                step = {**step, **stored_step}
 
                 # Prefer explicit step metadata. The output transform is a
                 # compatibility path for deployed runtimes that omit http from
@@ -1570,10 +1583,7 @@ async def verify_custom_provider_via_superglue(
                     if http_metadata.get("statusCode") is not None
                     else run_http_metadata.get("statusCode", run_data.get("statusCode"))
                 )
-                try:
-                    status_code = int(status_value) if status_value is not None else None
-                except (TypeError, ValueError):
-                    status_code = None
+                status_code = _coerce_http_status(status_value)
 
                 step_success = step.get("success") if step else None
                 if step_success is None and isinstance(run_data.get("stepSuccess"), bool):
@@ -1604,13 +1614,16 @@ async def verify_custom_provider_via_superglue(
                     failure_detail,
                 )
                 failure_detail = re.sub(r"(?i)Bearer\s+[^,\s}]+", "Bearer [REDACTED]", failure_detail)
+                result_storage_available = bool(result_storage_uri)
+                if results_lookup_status is not None:
+                    result_storage_available = results_lookup_status == 200
                 diagnostic = (
                     f"status={run_status or 'unknown'}, "
                     f"http_status={status_code if status_code is not None else 'unknown'}, "
                     f"step_success={step_success}, "
                     f"run_http_status={run_response.status_code}, "
                     f"step_result_fields={','.join(sorted(step.keys())) if isinstance(step, dict) else 'none'}, "
-                    f"result_storage_available={bool(result_storage_uri)}, "
+                    f"result_storage_available={result_storage_available}, "
                     f"results_lookup_status={results_lookup_status if results_lookup_status is not None else 'not_attempted'}, "
                     f"run_payload_fields={','.join(sorted(payload.keys()))}"
                 )
@@ -1619,6 +1632,7 @@ async def verify_custom_provider_via_superglue(
                 result.update({
                     "success": success,
                     "status_code": status_code,
+                    "result_storage_available": result_storage_available,
                     "message": (
                         "Provider authentication verified through Superglue"
                         if success
