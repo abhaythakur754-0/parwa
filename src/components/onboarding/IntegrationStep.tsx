@@ -897,7 +897,7 @@ export function IntegrationStep({
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      {existing && <span className="text-[10px] text-emerald-400">{['active', 'verified'].includes(existing.status) ? 'Verified' : existing.status === 'connected' ? 'Connected' : 'Needs attention'}</span>}
+                      {existing && <span className={`text-[10px] ${existing.is_verified === true ? 'text-emerald-400' : 'text-amber-400'}`}>{existing.is_verified === true ? 'Verified' : existing.status === 'error' ? 'Needs attention' : existing.status === 'disconnected' ? 'Disconnected' : 'Connected — verify'}</span>}
                       {isExpanded ? <ChevronUp className="w-4 h-4 text-zinc-500" /> : <ChevronDown className="w-4 h-4 text-zinc-500" />}
                     </div>
                   </button>
