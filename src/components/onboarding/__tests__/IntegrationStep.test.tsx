@@ -21,7 +21,7 @@ const catalog = {
   ],
 };
 
-function mockDashboard(status: string) {
+function mockDashboard(status: string, testWorks = true) {
   let currentStatus = status;
   let savedPayload: Record<string, unknown> | null = null;
 
@@ -168,7 +168,7 @@ describe('IntegrationStep verification evidence', () => {
   });
 
   it('does not treat a legacy active connection as verified without PARWA health evidence', async () => {
-    const { fetchMock } = mockDashboard('active');
+    const { fetchMock } = mockDashboard('active', false);
     global.fetch = fetchMock as unknown as typeof global.fetch;
 
     render(<IntegrationStep />);
