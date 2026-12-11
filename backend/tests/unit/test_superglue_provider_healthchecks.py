@@ -409,7 +409,7 @@ async def test_custom_superglue_provider_verification_fails_closed_without_resul
 
         async def get(self, url, headers=None):
             captured["get_urls"].append(url)
-            raise AssertionError("Results must not be fetched when Superglue supplies no resultStorageUri")
+            return FakeResponse(404)
 
         async def delete(self, *_args, **_kwargs):
             return FakeResponse(204)
@@ -435,7 +435,10 @@ async def test_custom_superglue_provider_verification_fails_closed_without_resul
 
     assert result["success"] is False
     assert result["status_code"] is None
-    assert captured["get_urls"] == []
+    assert captured["get_urls"] == [
+        "https://superglue.example/v1/runs/run-no-uri/results"
+    ]
+    assert "Store run results" in result["message"]
 
 
 @pytest.mark.asyncio
