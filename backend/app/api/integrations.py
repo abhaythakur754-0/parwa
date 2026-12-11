@@ -1972,6 +1972,20 @@ def api_get_integration_requirements(
         KnowledgeDocument.chunk_count > 0,
     ).order_by(KnowledgeDocument.created_at.desc()).limit(100).all()
     documents_by_id = {str(document.id): document for document in documents}
+    linked_ids = list({
+        document_id
+        for requirement in requirements
+        for document_id in requirement.get("linked_document_ids", [])
+    })
+    if linked_ids:
+        linked_documents = db.query(KnowledgeDocument).filter(
+            KnowledgeDocument.company_id == str(user.company_id),
+            KnowledgeDocument.id.in_(linked_ids),
+            KnowledgeDocument.status == "completed",
+            KnowledgeDocument.chunk_count > 0,
+        ).all()
+        documents_by_id.update({str(document.id): document for document in linked_documents})
+    documents = list(documents_by_id.values())
     enriched = enrich_requirements(requirements, integrations, database_connections)
     for item in enriched:
         item["linked_documents"] = [
