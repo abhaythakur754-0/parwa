@@ -253,3 +253,27 @@ def test_schema_discovery_does_not_satisfy_near_real_time_data_freshness():
     assert result["status"] == "not_sure"
     assert result["data_fields_verified"] is True
     assert result["connection_state"] == "schema_discovered_freshness_unconfirmed"
+
+def test_knowledge_gap_is_not_satisfied_by_provider_or_linked_document_alone():
+    provider = SimpleNamespace(integration_type="notion", status="verified")
+    requirement = normalize_requirements({"knowledge_gaps": [{
+        "id": "refund-policy",
+        "policy_name": "Refund policy",
+        "integration_keys": ["notion"],
+    }]})
+    connected = enrich_requirements(requirement, [provider], [])[0]
+    assert connected["status"] == "not_sure"
+    assert connected["connection_state"] == "provider_verified_knowledge_unconfirmed"
+    assert connected["connection_verified_by_parwa"] is False
+
+    linked_requirement = normalize_requirements({"knowledge_gaps": [{
+        "id": "refund-policy",
+        "policy_name": "Refund policy",
+        "integration_keys": ["notion"],
+        "linked_document_ids": ["document-1"],
+    }]})
+    linked = enrich_requirements(linked_requirement, [provider], [])[0]
+    assert linked["linked_document_ids"] == ["document-1"]
+    assert linked["status"] == "not_sure"
+    assert linked["connection_state"] == "knowledge_documents_linked_unverified"
+    assert linked["connection_verified_by_parwa"] is False
