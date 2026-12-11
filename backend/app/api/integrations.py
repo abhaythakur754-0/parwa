@@ -1938,6 +1938,7 @@ class IntegrationRequirementAnswerRequest(BaseModel):
     ]
     source_system: Optional[str] = Field(default=None, max_length=160)
     notes: Optional[str] = Field(default=None, max_length=1000)
+    document_ids: Optional[List[str]] = Field(default=None, description="Completed tenant knowledge documents linked to a knowledge requirement")
 
 
 @router.get("/requirements", response_model=Dict[str, Any])
@@ -1964,8 +1965,31 @@ def api_get_integration_requirements(
     database_connections = db.query(DBConnection).filter(
         DBConnection.company_id == str(user.company_id)
     ).all()
+    from database.models.onboarding import KnowledgeDocument
+    documents = db.query(KnowledgeDocument).filter(
+        KnowledgeDocument.company_id == str(user.company_id),
+        KnowledgeDocument.status == "completed",
+        KnowledgeDocument.chunk_count > 0,
+    ).order_by(KnowledgeDocument.created_at.desc()).limit(100).all()
+    documents_by_id = {str(document.id): document for document in documents}
+    enriched = enrich_requirements(requirements, integrations, database_connections)
+    for item in enriched:
+        item["linked_documents"] = [
+            {"id": document_id, "filename": documents_by_id[document_id].filename}
+            for document_id in item.get("linked_document_ids", [])
+            if document_id in documents_by_id
+        ]
     return {
-        "requirements": enrich_requirements(requirements, integrations, database_connections),
+        "requirements": enriched,
+        "available_documents": [
+            {
+                "id": str(document.id),
+                "filename": document.filename,
+                "file_type": document.file_type,
+                "created_at": document.created_at.isoformat() if document.created_at else None,
+            }
+            for document in documents
+        ],
         "analysis_id": str(analysis.id),
         "analyzed_at": analysis.analyzed_at.isoformat() if analysis.analyzed_at else None,
     }
@@ -2005,6 +2029,28 @@ def api_answer_integration_requirement(
     if current["status"] == "already_connected":
         raise HTTPException(status_code=409, detail="PARWA has already verified a connected source for this requirement.")
 
+    if body.document_ids is not None:
+        document_ids = list(dict.fromkeys(body.document_ids))
+        if len(document_ids) > 20:
+            raise HTTPException(status_code=422, detail="A requirement can link at most 20 knowledge documents.")
+        knowledge_requirement = (
+            target.get("requirement_kind") in {"knowledge", "document", "policy"}
+            or target.get("source_kind") in {"knowledge", "document", "policy"}
+        )
+        if document_ids and not knowledge_requirement:
+            raise HTTPException(status_code=422, detail="Knowledge documents can only be linked to knowledge or policy requirements.")
+        if document_ids:
+            from database.models.onboarding import KnowledgeDocument
+            owned_documents = db.query(KnowledgeDocument).filter(
+                KnowledgeDocument.company_id == str(user.company_id),
+                KnowledgeDocument.id.in_(document_ids),
+                KnowledgeDocument.status == "completed",
+                KnowledgeDocument.chunk_count > 0,
+            ).all()
+            if len({str(document.id) for document in owned_documents}) != len(document_ids):
+                raise HTTPException(status_code=422, detail="One or more selected documents are unavailable or not ready.")
+        target["linked_document_ids"] = document_ids
+
     target["customer_response"] = {
         "status": body.status,
         "source_system": (body.source_system or "").strip()[:160],
@@ -2015,4 +2061,15 @@ def api_answer_integration_requirement(
     db.commit()
     db.refresh(analysis)
     updated = enrich_requirements([target], integrations, database_connections)[0]
+    from database.models.onboarding import KnowledgeDocument
+    linked_ids = updated.get("linked_document_ids") or []
+    linked_documents = db.query(KnowledgeDocument).filter(
+        KnowledgeDocument.company_id == str(user.company_id),
+        KnowledgeDocument.id.in_(linked_ids),
+        KnowledgeDocument.status == "completed",
+    ).all() if linked_ids else []
+    updated["linked_documents"] = [
+        {"id": str(document.id), "filename": document.filename}
+        for document in linked_documents
+    ]
     return {"requirement": updated, "saved": True}
