@@ -298,6 +298,10 @@ def test_repository_diagnostic_scripts_do_not_embed_database_credentials():
         assert not credentialed_uri.search(source), filename
         assert "get_database_url()" in source, filename
 
+    worklog = (repo / "worklog.md").read_text(encoding="utf-8")
+    assert not credentialed_uri.search(worklog), "worklog.md"
+    assert not password_assignment.search(worklog), "worklog.md"
+
     rls_source = (scripts / "fix-supabase-rls.py").read_text(encoding="utf-8")
     assert "secure_database_url(raw_url)" in rls_source
     assert 'sslmode="require"' in rls_source

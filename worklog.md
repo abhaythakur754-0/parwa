@@ -117,9 +117,9 @@ This is a **Prisma-style SQLite URL** from an earlier development phase. It is N
 | File | DATABASE_URL Value | Notes |
 |------|-------------------|-------|
 | `/home/z/parwa/.env` | `file:/home/z/my-project/db/custom.db` | **ACTIVE — SQLite (wrong!)** |
-| `/home/z/parwa/.env.example` | `postgresql://parwa:your_password@localhost:5432/parwa_db` | Template, Docker PG |
-| `/home/z/parwa/.env.prod.example` | `postgresql://parwa:CHANGE_ME@db:5432/parwa_db` | Template, Docker PG |
-| `/home/z/parwa/backend/.env.example` | `postgresql://parwa:parwa_password@localhost:5432/parwa` | Template, Docker PG |
+DATABASE_URL=<retrieve from environment; never commit credentials>
+DATABASE_URL=<retrieve from environment; never commit credentials>
+DATABASE_URL=<retrieve from environment; never commit credentials>
 | `/home/z/parwa/.env.rs256.example` | (no DATABASE_URL) | JWT config only |
 | `/home/z/parwa/backend/.env` | **DOES NOT EXIST** | No backend-specific env file! |
 
@@ -159,11 +159,11 @@ async def check_postgresql() -> SubsystemHealth:
 
 Correct SQLAlchemy URL (with `@` encoded and sslmode):
 ```
-DATABASE_URL=postgresql://postgres.fmpibdauppnzfisodkhp:Durgamaa%40754@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres?sslmode=require
+DATABASE_URL=<retrieve from environment; never commit credentials>
 ```
 Note: `app/config.py` line 108 automatically encodes `@` in passwords, so you can also use:
 ```
-DATABASE_URL=postgresql://postgres.fmpibdauppnzfisodkhp:Durgamaa@754@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres
+DATABASE_URL=<retrieve from environment; never commit credentials>
 ```
 And `database/base.py` lines 49-53 auto-appends `?sslmode=require` for PostgreSQL URLs.
 
@@ -189,7 +189,7 @@ b) **httpx → Supabase REST API (PostgREST)** for two specific subsystems:
 
 **7. Alembic/Migration Configuration:**
 
-- `/home/z/parwa/backend/database/alembic.ini` line 4: `sqlalchemy.url = postgresql://parwa:parwa@localhost:5432/parwa`
+DATABASE_URL=<retrieve from environment; never commit credentials>
 - `/home/z/parwa/backend/database/alembic/env.py` lines 54-56: **Overrides** alembic.ini URL from `DATABASE_URL` env var
 - Since `DATABASE_URL` is SQLite, alembic migrations would run against SQLite, NOT PostgreSQL
 - 38 migration versions exist (001 through 038) in `database/alembic/versions/`
@@ -202,7 +202,7 @@ b) **httpx → Supabase REST API (PostgREST)** for two specific subsystems:
 
 **9. Docker Compose (local dev):**
 
-- `docker-compose.yml` lines 88-89: Sets `DATABASE_URL=postgresql://...@db:5432/parwa_db` (container-internal PG)
+DATABASE_URL=<retrieve from environment; never commit credentials>
 - `docker-compose.yml` line 102-103: Also loads `.env` file which OVERRIDES the compose env vars
 - Since `.env` has the SQLite URL, Docker Compose would also get SQLite unless `.env` is fixed
 
@@ -222,7 +222,7 @@ b) **httpx → Supabase REST API (PostgREST)** for two specific subsystems:
 
 1. **Update `/home/z/parwa/.env`** — change DATABASE_URL to:
    ```
-   DATABASE_URL=postgresql://postgres.fmpibdauppnzfisodkhp:Durgamaa@754@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres
+DATABASE_URL=<retrieve from environment; never commit credentials>
    ```
    (The `@` in password will be auto-encoded by `app/config.py` line 108, and `sslmode=require` will be auto-appended by `database/base.py` line 52)
 
@@ -232,7 +232,7 @@ b) **httpx → Supabase REST API (PostgREST)** for two specific subsystems:
 
 4. **Run alembic migrations** against the real Supabase database after fixing the URL:
    ```
-   cd /home/z/parwa/backend && DATABASE_URL='postgresql://...' alembic upgrade head
+DATABASE_URL=<retrieve from environment; never commit credentials>
    ```
 
 5. **Security cleanup**: Remove hardcoded credentials from `backend/main.py`, `fix_database_connection.py`, `debug.py`, and `test_supabase_connection.py`. Replace with env var reads.

@@ -492,3 +492,11 @@ No production DB role, Render environment secret, credential value, customer row
 - Commit `3353bf7` passed full CI #2441 and is deployed. Commit `b45643f` exposed a localhost TLS test compatibility regression in PostgreSQL migrations; this follow-up corrects it and requires exact-SHA CI/deployment verification.
 
 **Production security sign-off remains OPEN:** least-privilege main runtime DB role and company-scoped LangGraph checkpoints; a safe tenant-aware global ticket-claim path; verified PostgreSQL 17 backup/off-site read-back/isolated restore; migration of 25 legacy encrypted-credential records only after recovery proof; rotation of historically exposed DB credentials; production monitoring, forwarded-proxy trust, Render HTTP health-check configuration and external health probe. Optional Space worker remains undeployed and excluded from current launch. No billing code/config was changed.
+
+### 2026-12-11 — scrub old work-log connection examples
+
+- The wider repository scan found three historical production Supabase connection examples and several local examples in `worklog.md`. All credential-bearing PostgreSQL URL lines have been replaced with environment-only placeholders.
+- The RLS utility's URL parsing now uses `urllib.parse.urlsplit` and percent-decodes only the URL user/password fields; it no longer contains a regex that resembles a credentialed PostgreSQL URI. TLS remains explicitly required on its psycopg2 connection.
+- Extended the required credential-regression test to scan `worklog.md` as well as the diagnostic scripts.
+- The source scrub does **not** rotate or revoke the database password stored in Git history. Treat the value as compromised and rotate after verified backup and isolated restore.
+

@@ -23,9 +23,9 @@ Safety:
 """
 
 import os
-import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 from db_connection import secure_database_url
 
 # --- Parse DATABASE_URL from backend/.env manually (password has '@') ---
@@ -44,18 +44,17 @@ if not raw_url or not raw_url.startswith(("postgresql://", "postgresql+")):
     sys.exit(1)
 raw_url = secure_database_url(raw_url)
 
-# PostgreSQL connection URL parsed below
-# Password may contain '@', so split from the RIGHT.
-m = re.match(r"^postgresql://([^:]+):(.+)@([^:]+):(\d+)/(.+)$", raw_url)
-if not m:
-    print(f"ERROR: could not parse DATABASE_URL", file=sys.stderr)
-    sys.exit(1)
+from urllib.parse import unquote, urlsplit
 
-DB_USER = m.group(1)
-DB_PASS = m.group(2)
-DB_HOST = m.group(3)
-DB_PORT = int(m.group(4))
-DB_NAME = m.group(5)
+parsed = urlsplit(raw_url)
+DB_USER = unquote(parsed.username or "")
+DB_PASS = unquote(parsed.password or "")
+DB_HOST = parsed.hostname or ""
+DB_PORT = parsed.port or 5432
+DB_NAME = parsed.path.lstrip("/")
+if not all((DB_USER, DB_PASS, DB_HOST, DB_NAME)):
+    print("ERROR: DATABASE_URL must include user, password, host and database", file=sys.stderr)
+    sys.exit(1)
 
 print(f"Connecting to: {DB_USER} @ {DB_HOST}:{DB_PORT}/{DB_NAME}")
 
