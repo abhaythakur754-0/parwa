@@ -402,7 +402,7 @@ class TestCustomProviderVerificationResults:
         run_response.json.return_value = {
             "status": "success",
             "runId": "run-without-storage-uri",
-            "stepResults": [{"stepId": "verify_provider", "success": True}],
+            "stepResults": [{"stepId": "verify_provider", "success": True, "http": {}}],
             "data": {"statusCode": None, "stepSuccess": True},
         }
         results_response = MagicMock(status_code=200)
@@ -434,6 +434,7 @@ class TestCustomProviderVerificationResults:
 
         assert result["success"] is True
         assert result["status_code"] == 200
+        assert result["result_storage_available"] is True
         client.get.assert_awaited_once()
         assert client.get.await_args.args[0].endswith(
             "/v1/runs/run-without-storage-uri/results"
