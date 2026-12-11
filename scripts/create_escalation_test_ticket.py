@@ -4,20 +4,12 @@ Create Real Test Ticket + Escalation for "Discuss with Jarvis" Flow Test
 """
 
 import psycopg2
+from db_connection import get_database_url
 import json
 import uuid
 from datetime import datetime, timezone, timedelta
-from urllib.parse import quote_plus
-
 # Database connection
-DB_USER = "postgres.fmpibdauppnzfisodkhp"
-DB_PASSWORD = "Durgamaa@754"
-DB_HOST = "aws-1-ap-northeast-1.pooler.supabase.com"
-DB_PORT = "6543"
-DB_NAME = "postgres"
-
-encoded_password = quote_plus(DB_PASSWORD)
-conn_str = f"postgresql://{DB_USER}:{encoded_password}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+conn_str = get_database_url()
 
 print("=" * 80)
 print("CREATING REAL TEST TICKET FOR ESCALATION FLOW DEMO")

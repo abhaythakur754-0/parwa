@@ -26,25 +26,25 @@ import os
 import re
 import sys
 from pathlib import Path
+from db_connection import secure_database_url
 
 # --- Parse DATABASE_URL from backend/.env manually (password has '@') ---
-BACKEND_ENV = Path("/home/z/my-project/download/parwa/backend/.env")
-if not BACKEND_ENV.exists():
-    print("ERROR: backend/.env not found", file=sys.stderr)
+raw_url = os.environ.get("PARWA_DATABASE_URL") or os.environ.get("DATABASE_URL")
+if not raw_url:
+    backend_env = Path(__file__).resolve().parents[1] / "backend" / ".env"
+    if backend_env.exists():
+        for line in backend_env.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("DATABASE_URL="):
+                raw_url = line[len("DATABASE_URL="):].strip().strip('"').strip("'")
+                break
+
+if not raw_url or not raw_url.startswith(("postgresql://", "postgresql+")):
+    print("ERROR: Set a valid PostgreSQL DATABASE_URL", file=sys.stderr)
     sys.exit(1)
+raw_url = secure_database_url(raw_url)
 
-raw_url = None
-for line in BACKEND_ENV.read_text().splitlines():
-    line = line.strip()
-    if line.startswith("DATABASE_URL="):
-        raw_url = line[len("DATABASE_URL="):].strip().strip('"').strip("'")
-        break
-
-if not raw_url or not raw_url.startswith("postgresql://"):
-    print(f"ERROR: DATABASE_URL not found or invalid in {BACKEND_ENV}", file=sys.stderr)
-    sys.exit(1)
-
-# postgresql://USER:PASSWORD@HOST:PORT/DBNAME
+# PostgreSQL connection URL parsed below
 # Password may contain '@', so split from the RIGHT.
 m = re.match(r"^postgresql://([^:]+):(.+)@([^:]+):(\d+)/(.+)$", raw_url)
 if not m:
@@ -67,6 +67,7 @@ conn = psycopg2.connect(
     user=DB_USER,
     password=DB_PASS,
     dbname=DB_NAME,
+    sslmode="require",
     connect_timeout=20,
 )
 conn.autocommit = False

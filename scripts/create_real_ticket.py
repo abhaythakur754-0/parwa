@@ -6,19 +6,12 @@ This proves AI variants can WRITE (not just read) external data
 """
 
 import psycopg2
+from db_connection import get_database_url
 import json
 import uuid
 from datetime import datetime, timezone
-from urllib.parse import quote_plus
-
 # Database connection
-DB_USER = "postgres.fmpibdauppnzfisodkhp"
-DB_PASSWORD = "Durgamaa@754"
-DB_HOST = "aws-1-ap-northeast-1.pooler.supabase.com"
-DB_PORT = "6543"
-DB_NAME = "postgres"
-
-DATABASE_URL = f"postgresql://{quote_plus(DB_USER)}:{quote_plus(DB_PASSWORD)}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+DATABASE_URL = get_database_url()
 
 def create_real_ticket():
     """Create an actual ticket in the database"""
@@ -198,7 +191,7 @@ def create_real_ticket():
     print("=" * 70)
     
     print(f"\n✅ WHAT HAPPENED:")
-    print(f"   📍 Connected to: {DB_HOST}")
+    print("   📍 Connected to configured database")
     print(f"   📝 Created Ticket: {ticket_data['id'][:8]}...")
     print(f"   👤 For Customer: {customer_name}")
     print(f"   💬 Added Message: YES")

@@ -4,21 +4,13 @@ Supabase Connection Test Script - Fixed for special characters
 """
 
 import psycopg2
+from db_connection import get_database_url
 import json
-from urllib.parse import quote_plus
-
 # Database connection components (password needs URL encoding)
-DB_USER = "postgres.fmpibdauppnzfisodkhp"
-DB_PASSWORD = "Durgamaa@754"  # Contains @ symbol - need to encode
-DB_HOST = "aws-1-ap-northeast-1.pooler.supabase.com"
-DB_PORT = "6543"
-DB_NAME = "postgres"
+DATABASE_URL = get_database_url()
 
-# Build proper connection string with encoded password
-DATABASE_URL = f"postgresql://{quote_plus(DB_USER)}:{quote_plus(DB_PASSWORD)}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
-
-print(f"Connecting to: {DB_HOST}...")
-print(f"User: {DB_USER}")
+print("Connecting to configured PostgreSQL database...")
+print("Database credentials loaded from environment")
 
 def test_connection():
     """Test database connection and list tables"""

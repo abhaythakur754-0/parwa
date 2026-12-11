@@ -5,11 +5,11 @@ Tests connection to user's Supabase database and lists available tables/data
 """
 
 import psycopg2
+from db_connection import get_database_url
 import json
 
 # Database connection string from user
-DATABASE_URL = "postgresql://postgres.fmpibdauppnzfisodkhp:Durgamaa@754@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres"
-
+DATABASE_URL = get_database_url()
 def test_connection():
     """Test database connection and list tables"""
     print("=" * 60)

@@ -48,11 +48,11 @@ def _get_engine_and_models():
         from sqlalchemy import create_engine  # noqa: E402
         from database.models.superglue_action_safety import SuperglueActionSafety  # noqa: E402
         from database.models.variant_engine import AIAgentAssignment  # noqa: E402
-        from database.base import Base  # noqa: E402
+        from database.base import Base, _enforce_postgres_sslmode  # noqa: E402
     except Exception as e:  # noqa: BLE001
         return None, None, None, f"import failed: {e}"
     try:
-        eng = create_engine(url, pool_pre_ping=True, future=True)
+        eng = create_engine(_enforce_postgres_sslmode(url), pool_pre_ping=True, future=True)
         # best-effort: ensure tables exist (no-op when they already do)
         Base.metadata.create_all(
             eng,

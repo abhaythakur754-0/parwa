@@ -211,6 +211,8 @@ def test_postgres_sslmode_prevents_explicit_downgrade():
     assert _enforce_postgres_sslmode("postgresql://db/app?sslmode=disable").endswith("sslmode=require")
     assert _enforce_postgres_sslmode("postgresql://db/app?sslmode=prefer").endswith("sslmode=require")
     assert _enforce_postgres_sslmode("postgresql://db/app?sslmode=verify-full").endswith("sslmode=verify-full")
+    assert _enforce_postgres_sslmode("postgresql://localhost/app") == "postgresql://localhost/app"
+    assert _enforce_postgres_sslmode("postgresql://127.0.0.1/app?sslmode=disable").endswith("sslmode=disable")
     assert _enforce_postgres_sslmode("sqlite:///./app.db") == "sqlite:///./app.db"
 
 
@@ -259,6 +261,52 @@ def test_all_direct_postgres_connections_enforce_tls():
             assert fragment in source, (
                 f"TLS enforcement missing in {path.name}: {fragment}"
             )
+
+
+
+def test_repository_diagnostic_scripts_do_not_embed_database_credentials():
+    import re
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[3]
+    scripts = repo / "scripts"
+    credentialed_uri = re.compile(
+        r"postgresql(?:\\+\\w+)?://[^/\\s\\\"']+:[^@\\s\\\"']+@"
+    )
+    password_assignment = re.compile(
+        r"(?im)^\\s*(?:DB_PASSWORD|SUPABASE_PASSWORD|POSTGRES_PASSWORD|PW)\\s*="
+    )
+    env_backed_scripts = (
+        "verify_ticket.py",
+        "full_integration_test.py",
+        "show_real_data.py",
+        "create_real_ticket.py",
+        "create_escalation_test_ticket.py",
+        "comprehensive_verification.py",
+        "test_supabase_v2.py",
+        "check_columns.py",
+        "test_supabase_connection.py",
+        "solve_ticket.py",
+        "variant_supabase_demo.py",
+        "check_schema.py",
+        "end_to_end_three_source_test.py",
+    )
+
+    for filename in env_backed_scripts:
+        source = (scripts / filename).read_text(encoding="utf-8")
+        assert not password_assignment.search(source), filename
+        assert not credentialed_uri.search(source), filename
+        assert "get_database_url()" in source, filename
+
+    rls_source = (scripts / "fix-supabase-rls.py").read_text(encoding="utf-8")
+    assert "secure_database_url(raw_url)" in rls_source
+    assert 'sslmode="require"' in rls_source
+
+    registry_source = (scripts / "tool_registry_db.py").read_text(encoding="utf-8")
+    assert "_enforce_postgres_sslmode(url)" in registry_source
+
+    connection_helper = (scripts / "db_connection.py").read_text(encoding="utf-8")
+    assert "_enforce_postgres_sslmode" in connection_helper
 
 
 def test_production_rejects_change_me_template_secrets(monkeypatch):

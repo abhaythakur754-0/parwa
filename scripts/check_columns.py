@@ -1,8 +1,7 @@
-import urllib.parse, psycopg2
+import psycopg2
+from db_connection import get_database_url
 
-PW = "Durgamaa@754"
-PW_ENC = urllib.parse.quote(PW)
-CONN = f"postgresql://postgres.fmpibdauppnzfisodkhp:{PW_ENC}@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres"
+CONN = get_database_url()
 
 conn = psycopg2.connect(CONN)
 cur = conn.cursor()

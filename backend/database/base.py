@@ -34,6 +34,13 @@ def _enforce_postgres_sslmode(url: str) -> str:
 
     parsed = urlsplit(url)
     query = parse_qsl(parsed.query, keep_blank_values=True)
+    host = (parsed.hostname or "").lower()
+    local_hosts = {"localhost", "127.0.0.1", "::1"}
+    # Local CI/test databases often run without TLS. Never extend this
+    # exception to remote hosts; production Supabase URLs always require TLS.
+    if host in local_hosts:
+        return urlunsplit(parsed._replace(query=urlencode(query)))
+
     ssl_modes = [value.lower() for key, value in query if key.lower() == "sslmode"]
     secure_modes = {"require", "verify-ca", "verify-full"}
     if not ssl_modes or any(mode not in secure_modes for mode in ssl_modes):

@@ -17,22 +17,14 @@ Using ACTUAL database schema from Supabase:
 """
 
 import psycopg2
+from db_connection import get_database_url
 import json
 import uuid
 from datetime import datetime, timezone, timedelta
-from urllib.parse import quote_plus
-
 # =============================================================================
 # DATABASE CONNECTION
 # =============================================================================
-DB_USER = "postgres.fmpibdauppnzfisodkhp"
-DB_PASSWORD = "Durgamaa@754"
-DB_HOST = "aws-1-ap-northeast-1.pooler.supabase.com"
-DB_PORT = "6543"
-DB_NAME = "postgres"
-
-encoded_password = quote_plus(DB_PASSWORD)
-CONNECTION_STRING = f"postgresql://{DB_USER}:{encoded_password}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+CONNECTION_STRING = get_database_url()
 
 print("=" * 80)
 print("PARWA AI VARIANTS - 3-SOURCE END-TO-END INTEGRATION TEST v2")
