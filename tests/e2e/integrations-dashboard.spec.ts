@@ -162,6 +162,41 @@ test('customer connects and verifies a CRM before CRM analysis reveals the wider
   expect(oauthPopups).toBe(0);
 });
 
+test('CRM Analyser failure reveals the wider catalogue as a fallback', async ({ page, context }) => {
+  const { accessToken, user } = seedAuthenticatedUser(context);
+  await context.addCookies([{ name: 'parwa_at', value: accessToken, url: 'http://localhost:3000', httpOnly: true, sameSite: 'Lax' }]);
+  await page.addInitScript((profile) => window.localStorage.setItem('parwa_user', JSON.stringify(profile)), user);
+
+  await page.route('**/api/integrations', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: [{ id: 'hubspot-verified', type: 'hubspot', name: 'HubSpot', status: 'verified', is_verified: true, is_crm: true }],
+    });
+  });
+  await page.route('**/api/integrations/analyze/stored', async (route) => {
+    await route.fulfill({ status: 200, json: { success: false, recommendations: [] } });
+  });
+  await page.route('**/api/integrations/analyze', async (route) => {
+    if (route.request().method() === 'POST') {
+      await route.fulfill({ status: 503, json: { detail: 'CRM Analyser is temporarily unavailable' } });
+      return;
+    }
+    await route.continue();
+  });
+  await page.route('**/api/superglue/systems', async (route) => {
+    await route.fulfill({ status: 200, json: { systems: [] } });
+  });
+  await page.route('**/api/superglue/systems/catalog', async (route) => {
+    await route.fulfill({ status: 200, json: { systems: [] } });
+  });
+
+  await page.goto('/dashboard/integrations');
+  await expect(page.getByRole('heading', { name: 'Recommendations from your CRM analysis' })).toBeVisible();
+  await expect(page.getByText('Analysis failed: Service Unavailable')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Your integrations' })).toBeVisible();
+  await expect(page.getByTestId('integration-card-shopify')).toBeVisible();
+});
+
 test('customer can connect, verify, reload, and disconnect a catalogue provider in the dashboard', async ({ page, context }) => {
   const { accessToken, user } = seedAuthenticatedUser(context);
   await context.addCookies([{ name: 'parwa_at', value: accessToken, url: 'http://localhost:3000', httpOnly: true, sameSite: 'Lax' }]);
