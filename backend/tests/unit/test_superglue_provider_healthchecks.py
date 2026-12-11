@@ -293,8 +293,10 @@ async def test_custom_superglue_provider_verification_fetches_full_results_after
         superglue_client, "_system_headers",
         lambda: {"Authorization": "Bearer test-token"},
     )
+    import asyncio
+
     monkeypatch.setattr(superglue_client.httpx, "AsyncClient", FakeAsyncClient)
-    monkeypatch.setattr(superglue_client.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
 
     result = await superglue_client.verify_custom_provider_via_superglue(
         system_id="custom-provider",
