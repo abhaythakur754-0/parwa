@@ -80,3 +80,6 @@ If the analyser identifies a needed capability but cannot name the vendor, it ma
 ## Connection evidence consistency
 
 PARWA now returns an explicit `is_verified` value for native integration rows and `metadata.local_verified` for Superglue-managed rows. The dashboard uses that PARWA-owned evidence rather than treating every legacy `active` status as verified. A legacy active row counts as verified only when its stored health check records `success: true` and a test timestamp. Database schema evidence is also matched only against a verified connection of the requested database type when the analyser specifies one.
+
+
+A schema match alone does not satisfy a requirement that specifies near-real-time or other explicit freshness. Field-only requirements are satisfied only when all requested fields coexist on one table/collection; fields scattered across unrelated entities do not count as a match. PARWA keeps these cases open until the relevant freshness or entity-level evidence is available.

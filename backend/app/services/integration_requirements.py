@@ -398,7 +398,19 @@ def _schema_requirement_flags(
         elif isinstance(columns, list):
             available_fields.update(_field_names(columns))
             available_fields.update(_name_key(column) for column in columns if isinstance(column, str) and _name_key(column))
-    field_ok = not fields or all(_name_key(field) in available_fields for field in fields)
+    # A field-only requirement is satisfied only when all requested fields
+    # coexist on one entity; finding them scattered across unrelated tables
+    # is not enough to prove PARWA can answer the customer's question.
+    field_ok = not fields or any(
+        all(_name_key(field) in {
+            _name_key(name) for name in (
+                (obj.get("columns") or obj.get("fields") or {}).keys()
+                if isinstance(obj.get("columns") or obj.get("fields") or [], dict)
+                else _field_names(obj.get("columns") or obj.get("fields") or [])
+            )
+        } for field in fields)
+        for obj in field_objects
+    )
     return entity_ok, field_ok
 
 
@@ -438,9 +450,18 @@ def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[A
         structural_match = bool(entities or fields) and any(
             entity_ok and field_ok for entity_ok, field_ok in schema_flags
         )
-        # A schema proves structure, not write permissions. Write/read-write
-        # requirements need an operation-level provider check before satisfaction.
-        schema_match = structural_match and access_mode not in {"write", "both"}
+        # A schema proves structure, not write permissions or freshness.
+        # Write/read-write and near-real-time requirements need operation/data
+        # freshness evidence before PARWA can mark them satisfied.
+        freshness = _text(item.get("data_freshness"), 80).lower()
+        freshness_required = freshness not in {
+            "", "unknown", "unspecified", "not_specified", "none", "n/a",
+        }
+        schema_match = (
+            structural_match
+            and access_mode not in {"write", "both"}
+            and not freshness_required
+        )
 
         provider_match = bool(candidates & verified_keys)
         exact_capability_requested = bool(entities or fields) or access_mode in {"write", "both"}
@@ -463,6 +484,8 @@ def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[A
                 item["connection_state"] = "pending"
             elif candidates & error_keys:
                 item["connection_state"] = "error"
+            elif structural_match and freshness_required:
+                item["connection_state"] = "schema_discovered_freshness_unconfirmed"
             elif entity_match or field_match:
                 item["connection_state"] = "partial_schema"
             else:

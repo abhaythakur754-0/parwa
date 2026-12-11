@@ -83,6 +83,7 @@ export function IntegrationRequirementsChecklist({ onConnect, refreshKey }: Inte
             unverified: 'Connected — verification needed',
             pending: 'Connection pending verification',
             error: 'Connection test failed',
+            schema_discovered_freshness_unconfirmed: 'Schema found — data freshness not verified',
             partial_schema: 'Some required data was found',
             provider_verified_data_unconfirmed: 'Provider connected — required data not verified',
             provider_verified_permissions_unconfirmed: 'Provider connected — required permissions not verified',

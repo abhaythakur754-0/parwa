@@ -217,3 +217,39 @@ def test_integration_api_response_exposes_parwa_verification_evidence():
         created_at="2026-12-11T00:00:00Z",
     )
     assert response.is_verified is True
+
+
+
+def test_field_only_requirement_requires_all_fields_on_one_entity():
+    requirements = normalize_requirements([{
+        "id": "refund-lookup", "title": "Refund lookup",
+        "required_fields": ["order_id", "payment_status"],
+    }])
+    split = SimpleNamespace(status="verified", schema_analysis=(
+        '{"tables":['
+        '{"name":"orders","columns":[{"name":"order_id"}]},'
+        '{"name":"payments","columns":[{"name":"payment_status"}]}'
+        ']}'
+    ))
+    together = SimpleNamespace(status="verified", schema_analysis=(
+        '{"tables":[{"name":"orders","columns":['
+        '{"name":"order_id"},{"name":"payment_status"}]}]}'
+    ))
+    assert enrich_requirements(requirements, [], [split])[0]["status"] == "not_sure"
+    assert enrich_requirements(requirements, [], [together])[0]["status"] == "already_connected"
+
+
+def test_schema_discovery_does_not_satisfy_near_real_time_data_freshness():
+    requirements = normalize_requirements([{
+        "id": "order-tracking", "title": "Live order tracking",
+        "required_fields": ["order_id", "tracking_number"],
+        "data_freshness": "near_real_time",
+    }])
+    schema = SimpleNamespace(status="verified", schema_analysis=(
+        '{"tables":[{"name":"orders","columns":['
+        '{"name":"order_id"},{"name":"tracking_number"}]}]}'
+    ))
+    result = enrich_requirements(requirements, [], [schema])[0]
+    assert result["status"] == "not_sure"
+    assert result["data_fields_verified"] is True
+    assert result["connection_state"] == "schema_discovered_freshness_unconfirmed"
