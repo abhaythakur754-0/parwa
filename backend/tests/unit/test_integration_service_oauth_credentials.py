@@ -323,3 +323,31 @@ def test_credential_probe_rejects_private_dns_destination(monkeypatch):
     assert result["success"] is False
     assert "public IP" in result["message"]
 
+
+
+def test_initial_successful_credential_validation_persists_health_evidence(monkeypatch):
+    from app.services import integration_service as service_module
+    from app.services.integration_requirements import is_integration_verified
+    db = _DB()
+    service = IntegrationService(db)
+    monkeypatch.setattr(
+        service_module, "get_integration_by_key",
+        lambda key: SimpleNamespace(auth_schema=SimpleNamespace(fields=[])),
+    )
+    monkeypatch.setattr(service_module, "encrypt_token", lambda value: "fernet:opaque-ciphertext")
+    monkeypatch.setattr(service, "_test_credentials", lambda *_args: {
+        "success": True, "message": "Provider credentials accepted",
+    })
+    monkeypatch.setattr(
+        IntegrationService, "_to_dict",
+        lambda self, integration, mask_credentials=False: {
+            "status": integration.status, "settings": integration.settings,
+        },
+    )
+    result = service.create_integration(
+        company_id="tenant-1", integration_type="hubspot", name="HubSpot",
+        config={"api_key": "synthetic-test-token"}, validate=True,
+    )
+    assert result["status"] == "active"
+    assert is_integration_verified(db.added) is True
+    assert json.loads(db.added.settings)["health_check"]["success"] is True

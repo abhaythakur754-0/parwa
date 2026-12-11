@@ -320,7 +320,9 @@ async def list_systems(
         )
         data = result.get("data", {}) if result.get("success") else {}
         metadata = dict(data.get("metadata") or {})
-        metadata["local_status"] = row.status if result.get("success") else "error"
+        # PARWA's stored connection state is independent of Superglue API availability.
+        # A temporary Superglue outage must not erase a verified local connection.
+        metadata["local_status"] = row.status
         metadata["superglue_status"] = "connected" if result.get("success") else "unavailable"
         if not result.get("success"):
             metadata["superglue_error"] = result.get("error", "Superglue system is unavailable")
@@ -793,9 +795,8 @@ async def verify_system(
         ).first()
         provider_verified = bool(db_conn and db_conn.status == "verified" and db_conn.schema_analysis)
     else:
-        provider_verified = bool(
-            integration and integration.status in ("active", "verified")
-        )
+        from app.services.integration_requirements import is_integration_verified
+        provider_verified = is_integration_verified(integration)
 
     is_crm = system_id in CRM_SYSTEM_IDS
     mcp_registered = False

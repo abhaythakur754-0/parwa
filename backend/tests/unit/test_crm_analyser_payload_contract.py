@@ -96,7 +96,8 @@ def test_integrations_endpoint_keeps_connection_status_on_the_parwa_side():
     client_source = (backend_root / "app/core/crm_analyser_client.py").read_text(encoding="utf-8")
     assert "connected_integrations=connected_keys" not in endpoint_source
     assert '"connected_integrations": []' in client_source
-    assert 'Integration.status.in_(["active", "verified"])' in endpoint_source
+    assert "is_integration_verified(connection)" in endpoint_source
+    assert 'Integration.status.in_(["active", "verified"])' not in endpoint_source
     assert '"connected_integrations": connected_list' not in client_source
 
 
@@ -232,8 +233,9 @@ def test_stored_analyzer_recommendations_refresh_parwa_connection_status():
     backend_root = Path(__file__).resolve().parents[2]
     source = (backend_root / "app/api/integrations.py").read_text(encoding="utf-8")
     stored_endpoint = source.split('async def api_get_stored_analysis', 1)[1]
-    assert 'Integration.status.in_(["active", "verified"])' in stored_endpoint
-    assert 'recommendation["already_connected"] = bool(connection)' in stored_endpoint
+    assert "is_integration_verified(connection)" in stored_endpoint
+    assert 'recommendation["already_connected"] = verified' in stored_endpoint
+    assert 'Integration.status.in_(["active", "verified"])' not in stored_endpoint
     assert '"connected_integrations": [' in stored_endpoint
 
 

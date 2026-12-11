@@ -115,6 +115,7 @@ class IntegrationService:
             # Keep the integration pending until an explicit provider test succeeds.
             status = STATUS_PENDING
 
+        created_at = datetime.now(timezone.utc)
         integration = Integration(
             company_id=company_id,
             integration_type=integration_type,
@@ -123,9 +124,18 @@ class IntegrationService:
             credentials_encrypted=encrypt_token(json.dumps(config)),
             settings="{}",
             error_message=test_result.get("message") if test_result and not test_result.get("success") else None,
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
+            created_at=created_at,
+            updated_at=created_at,
         )
+        if test_result is not None:
+            # Preserve evidence from the initial credential check. A legacy
+            # active row without this health-check record remains unverified.
+            self.record_test_result(
+                integration,
+                bool(test_result.get("success")),
+                str(test_result.get("message") or "Credential check completed"),
+                created_at,
+            )
 
         # Schema lifecycle is owned by Alembic; never perform DDL or commit
         # unrelated caller work from a service method.

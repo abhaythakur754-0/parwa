@@ -30,7 +30,7 @@ from app.services.integration_service import IntegrationService
 from database.base import get_db
 from database.models.core import User
 from database.models.integration import DBConnection, Integration
-from app.services.integration_requirements import normalize_requirements, enrich_requirements
+from app.services.integration_requirements import (normalize_requirements, enrich_requirements, is_integration_verified, integration_connection_state)
 
 router = APIRouter(prefix="/api/integrations", tags=["Integrations"])
 
@@ -1573,9 +1573,8 @@ async def api_analyze_integrations(
     from database.models.integration import Integration
 
     try:
-        connected_rows = db.query(Integration).filter(
+        integration_rows = db.query(Integration).filter(
             Integration.company_id == str(user.company_id),
-            Integration.status.in_(["active", "verified"]),
         ).all()
     except Exception as exc:
         import logging
@@ -1583,7 +1582,7 @@ async def api_analyze_integrations(
             "Failed to load PARWA integration status after CRM analysis: %s",
             str(exc)[:200],
         )
-        connected_rows = []
+        integration_rows = []
 
     def _system_id(name: str) -> str:
         slug = re.sub(r"[^a-z0-9]+", "-", str(name).strip().lower()).strip("-")
@@ -1599,7 +1598,7 @@ async def api_analyze_integrations(
 
     connected_by_key = {
         _system_id(row.integration_type): row
-        for row in connected_rows
+        for row in integration_rows
         if row.integration_type
     }
 
@@ -1621,7 +1620,7 @@ async def api_analyze_integrations(
         }
         return aliases.get(normalized, normalized)
 
-    from app.api.superglue_systems import POPULAR_SYSTEMS
+    from app.api.superglue_systems import POPULAR_SYSTEMS, SUPPORTED_DATABASE_TYPES
     popular_systems = {item["id"]: item for item in POPULAR_SYSTEMS}
     full_result = result.get("full_result") or {}
     analyser_recommendations = (
@@ -1653,7 +1652,8 @@ async def api_analyze_integrations(
         superglue_entry = popular_systems.get(system_id) or popular_systems.get(superglue_key, {})
         superglue_catalog = superglue_catalogs.get(system_id) or superglue_catalogs.get(superglue_key, {})
         connection = connected_by_key.get(system_id)
-        is_connected = bool(connection and connection.status in {"active", "verified"})
+        is_connected = is_integration_verified(connection)
+        connection_state = integration_connection_state(connection)
 
         display_name = (
             catalog_entry.name if catalog_entry
@@ -1664,24 +1664,45 @@ async def api_analyze_integrations(
             item.get("category") if isinstance(item, dict) else None,
             catalog_entry.category.value if catalog_entry else superglue_entry.get("category", "custom"),
         )
-        # A curated login template is not proof that Superglue can execute
-        # the provider operations needed by this recommendation. Trust only
-        # the Analyzer's provider-specific catalog availability result.
-        superglue_supported = superglue_catalog.get("available") is True
+        db_type = superglue_entry.get("db_type") or {
+            "postgres": "postgresql", "supabase-db": "postgresql", "mysql": "mysql",
+            "mongodb": "mongodb", "snowflake": "snowflake", "bigquery": "bigquery",
+        }.get(system_id)
+        auth_type = str(superglue_entry.get("auth_type") or superglue_catalog.get("auth_type") or "").lower()
+        native_auth = getattr(getattr(getattr(catalog_entry, "auth_schema", None), "auth_type", None), "value", "")
+        native_supported = bool(catalog_entry and native_auth != "oauth2")
+        if superglue_entry:
+            superglue_supported = (
+                auth_type != "oauth"
+                and (auth_type != "database" or str(db_type or "").lower() in SUPPORTED_DATABASE_TYPES)
+            )
+        else:
+            # Unknown providers use the custom REST path only when the Analyser
+            # catalogue confirms availability and the auth mode is supported.
+            superglue_supported = (
+                superglue_catalog.get("available") is True
+                and auth_type != "oauth"
+                and (not db_type or str(db_type).lower() in SUPPORTED_DATABASE_TYPES)
+            )
+        connection_method = "native" if native_supported else "superglue" if superglue_supported else "unsupported"
+        unsupported_reason = ""
+        if connection_method == "unsupported":
+            if auth_type == "oauth" or native_auth == "oauth2":
+                unsupported_reason = (
+                    "This provider requires OAuth. The connected Superglue OSS runtime does not currently "
+                    "support managed OAuth; use a provider API token/custom REST connection if available."
+                )
+            elif db_type and str(db_type).lower() not in SUPPORTED_DATABASE_TYPES:
+                unsupported_reason = f"Automatic {db_type} schema discovery is not supported by this Superglue runtime yet."
+            else:
+                unsupported_reason = superglue_catalog.get("unsupported_reason") or "No supported connection method is configured for this provider yet."
         recommendations.append({
             "integration_key": system_id,
             "name": display_name,
             "system_id": system_id,
             "category": category,
-            "db_type": superglue_entry.get("db_type") or {
-                "postgres": "postgresql",
-                "supabase-db": "postgresql",
-                "mysql": "mysql",
-                "mongodb": "mongodb",
-                "snowflake": "snowflake",
-                "bigquery": "bigquery",
-            }.get(system_id),
-            "auth_type": superglue_entry.get("auth_type"),
+            "db_type": db_type,
+            "auth_type": superglue_entry.get("auth_type") or auth_type,
             "auth_schema": superglue_entry.get("auth_schema", []),
             "url_hint": superglue_entry.get("url_hint", ""),
             "icon": superglue_entry.get("icon", "🔌"),
@@ -1692,8 +1713,12 @@ async def api_analyze_integrations(
             # This status is calculated by PARWA after analysis. It is never
             # sent to or used by the independent CRM Analyzer.
             "already_connected": is_connected,
+            "connection_verified_by_parwa": is_connected,
             "connection_status": connection.status if connection else "not_connected",
-            "connection_method": "native" if catalog_entry else "superglue" if superglue_supported else "unsupported",
+            "connection_state": connection_state,
+            "connection_method": connection_method,
+            "connection_supported": connection_method != "unsupported",
+            "unsupported_reason": unsupported_reason,
             "superglue_supported": superglue_supported,
             "superglue_available": bool(superglue_catalog.get("available")),
             "superglue_operations": superglue_catalog.get("operations", []),
@@ -1731,8 +1756,9 @@ async def api_analyze_integrations(
 
     # Return PARWA's own verified connections separately from Analyzer output.
     connected_list = [
-        {"type": r.integration_type, "name": r.name, "status": r.status}
-        for r in connected_rows
+        {"type": row.integration_type, "name": row.name, "status": row.status}
+        for row in integration_rows
+        if is_integration_verified(row)
     ]
 
     data_profile = {
@@ -1814,9 +1840,8 @@ async def api_get_stored_analysis(
     # after analysis. Refresh that display-only state from PARWA's own records.
     from database.models.integration import Integration
 
-    connected_rows = db.query(Integration).filter(
+    integration_rows = db.query(Integration).filter(
         Integration.company_id == str(user.company_id),
-        Integration.status.in_(["active", "verified"]),
     ).all()
 
     def _provider_key(value: Any) -> str:
@@ -1826,7 +1851,7 @@ async def api_get_stored_analysis(
 
     connected_by_key = {
         _provider_key(row.integration_type): row
-        for row in connected_rows
+        for row in integration_rows
         if row.integration_type
     }
     recommendations = []
@@ -1841,8 +1866,11 @@ async def api_get_stored_analysis(
             or recommendation.get("name")
         )
         connection = connected_by_key.get(key)
-        recommendation["already_connected"] = bool(connection)
+        verified = is_integration_verified(connection)
+        recommendation["already_connected"] = verified
+        recommendation["connection_verified_by_parwa"] = verified
         recommendation["connection_status"] = connection.status if connection else "not_connected"
+        recommendation["connection_state"] = integration_connection_state(connection)
         recommendations.append(recommendation)
 
     return {
@@ -1851,7 +1879,8 @@ async def api_get_stored_analysis(
         "recommendations": recommendations,
         "connected_integrations": [
             {"type": row.integration_type, "name": row.name, "status": row.status}
-            for row in connected_rows
+            for row in integration_rows
+            if is_integration_verified(row)
         ],
     }
 
