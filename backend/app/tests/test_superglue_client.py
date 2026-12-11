@@ -473,4 +473,5 @@ class TestCustomProviderVerificationResults:
 
         assert result["success"] is False
         assert result["status_code"] is None
+        assert "Store run results" in result["message"]
         client.get.assert_awaited_once()
