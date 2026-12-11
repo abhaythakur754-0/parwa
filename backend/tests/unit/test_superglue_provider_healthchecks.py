@@ -373,7 +373,7 @@ async def test_custom_superglue_provider_verification_reads_http_status_from_out
 
 
 @pytest.mark.asyncio
-async def test_custom_superglue_provider_verification_checks_results_endpoint_without_storage_uri(monkeypatch):
+async def test_custom_superglue_provider_verification_fails_closed_without_result_storage_uri(monkeypatch):
     from app.core import superglue_client
 
     captured = {"get_urls": []}
@@ -409,11 +409,7 @@ async def test_custom_superglue_provider_verification_checks_results_endpoint_wi
 
         async def get(self, url, headers=None):
             captured["get_urls"].append(url)
-            if url.endswith("/v1/runs/run-no-uri/results"):
-                return FakeResponse(200, {
-                    "data": {"statusCode": 200, "stepSuccess": True},
-                })
-            raise AssertionError("Unexpected Superglue GET URL")
+            raise AssertionError("Results must not be fetched when Superglue supplies no resultStorageUri")
 
         async def delete(self, *_args, **_kwargs):
             return FakeResponse(204)
@@ -437,9 +433,9 @@ async def test_custom_superglue_provider_verification_checks_results_endpoint_wi
         credentials={"api_key": "synthetic-token"},
     )
 
-    assert result["success"] is True
-    assert result["status_code"] == 200
-    assert any(url.endswith("/v1/runs/run-no-uri/results") for url in captured["get_urls"])
+    assert result["success"] is False
+    assert result["status_code"] is None
+    assert captured["get_urls"] == []
 
 
 @pytest.mark.asyncio
