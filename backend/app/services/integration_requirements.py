@@ -314,6 +314,7 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
             "data_freshness": _text(item.get("data_freshness") or item.get("freshness_requirement") or item.get("freshness"), 80).lower() or "unknown",
             "dependencies": _strings(item.get("dependencies") or item.get("depends_on"), 20),
             "limitations": _strings(item.get("limitations") or item.get("analysis_limitations"), 12),
+            "linked_document_ids": _strings(item.get("linked_document_ids"), 20),
             "customer_response": safe_response,
         })
     return result[:100]
@@ -431,6 +432,10 @@ def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[A
         candidates.update(_provider_key(system.get("key")) for system in (item.get("suggested_systems") or []) if isinstance(system, dict) and _provider_key(system.get("key")))
         entities, fields = item.get("data_entities") or [], item.get("required_fields") or []
         access_mode = item.get("access_mode") or "unknown"
+        knowledge_requirement = (
+            item.get("requirement_kind") in {"knowledge", "document", "policy"}
+            or item.get("source_kind") in {"knowledge", "document", "policy"}
+        )
 
         schema_flags = [_schema_requirement_flags(schema, entities, fields) for schema in schemas]
         entity_match = bool(entities) and any(entity_ok for entity_ok, _ in schema_flags)
@@ -450,13 +455,16 @@ def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[A
         }
         schema_match = (
             structural_match
+            and not knowledge_requirement
             and access_mode not in {"write", "both"}
             and not freshness_required
         )
 
         provider_match = bool(candidates & verified_keys)
         exact_capability_requested = bool(entities or fields) or access_mode in {"write", "both"}
-        integration_match = provider_match and not exact_capability_requested
+        # A connected provider does not prove that a required policy or
+        # knowledge document exists or contains the required information.
+        integration_match = provider_match and not exact_capability_requested and not knowledge_requirement
         verified = integration_match or schema_match
 
         if verified:
@@ -465,7 +473,11 @@ def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[A
             item["connection_evidence"] = "verified_integration" if integration_match else "schema_discovered"
         else:
             item["status"] = customer_status if customer_status in ANSWER_STATUSES else "not_sure"
-            if provider_match and access_mode in {"write", "both"}:
+            if knowledge_requirement and item.get("linked_document_ids"):
+                item["connection_state"] = "knowledge_documents_linked_unverified"
+            elif knowledge_requirement and provider_match:
+                item["connection_state"] = "provider_verified_knowledge_unconfirmed"
+            elif provider_match and access_mode in {"write", "both"}:
                 item["connection_state"] = "provider_verified_permissions_unconfirmed"
             elif provider_match and exact_capability_requested:
                 item["connection_state"] = "provider_verified_data_unconfirmed"
