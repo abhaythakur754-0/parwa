@@ -390,25 +390,16 @@ def _schema_requirement_flags(
         for entity in entities
     )
     field_objects = matching_objects if entities else objects
-    available_fields: set[str] = set()
-    for obj in field_objects:
+    def object_field_names(obj: dict[str, Any]) -> set[str]:
         columns = obj.get("columns") or obj.get("fields") or []
-        if isinstance(columns, dict):
-            available_fields.update(_name_key(name) for name in columns if _name_key(name))
-        elif isinstance(columns, list):
-            available_fields.update(_field_names(columns))
-            available_fields.update(_name_key(column) for column in columns if isinstance(column, str) and _name_key(column))
+        names = columns.keys() if isinstance(columns, dict) else _field_names(columns)
+        return {_name_key(name) for name in names if _name_key(name)}
+
     # A field-only requirement is satisfied only when all requested fields
     # coexist on one entity; finding them scattered across unrelated tables
     # is not enough to prove PARWA can answer the customer's question.
     field_ok = not fields or any(
-        all(_name_key(field) in {
-            _name_key(name) for name in (
-                (obj.get("columns") or obj.get("fields") or {}).keys()
-                if isinstance(obj.get("columns") or obj.get("fields") or [], dict)
-                else _field_names(obj.get("columns") or obj.get("fields") or [])
-            )
-        } for field in fields)
+        all(_name_key(field) in object_field_names(obj) for field in fields)
         for obj in field_objects
     )
     return entity_ok, field_ok
