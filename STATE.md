@@ -136,3 +136,24 @@ Older entries below are historical snapshots; this section is the current integr
 - Gap #10 closed; lesson #9 (snapshot before upsert); day #4 logged.
 - NEXT: live test with a real CRM sandbox ticket (webhook → wiki upgrade
   → AI resolves the repeat from memory).
+
+## Integration readiness update (2026-12-11) — CODE AND CI VERIFIED; LIVE PROVIDER BLOCKED
+- Work is on branch `two` only. No `main` changes, new branches, or worktrees.
+- Implemented CRM Analyser-first catalogue gating: only a PARWA-verified CRM unlocks the wider catalogue, and analysis must settle before the wider choices appear.
+- Implemented tenant-scoped knowledge-document linking for knowledge/policy requirements. Only completed documents with parsed chunks owned by the current tenant can be linked. A link remains unverified and does not satisfy the requirement by itself.
+- Hardened Superglue provider verification: when step HTTP metadata is absent or has no valid status, PARWA looks up stored run results by run ID; a successful orchestration status alone never verifies credentials. The response now reports result-storage availability.
+- Browser E2E fixtures were aligned with the verified-CRM gate and the actual rendered text semantics.
+- Added backend API tenant/ready-state coverage for knowledge-document linking and a Superglue empty-HTTP-metadata regression test.
+
+**Verification**
+- CI run `48756476235` on the Superglue hardening commit: backend and frontend test jobs passed, including SQLite/PostgreSQL migration checks, Rust build, flake8, backend unit/security suites, Superglue client contracts, action-safety API tests, disconnect cleanup, Redis image smoke, frontend lint/type-check/build/unit tests and browser smoke. Verified source-snapshot upload was still completing when this status was recorded.
+- Browser Backend E2E run `48756476281`: PASS. CRM-first catalogue, provider lifecycle UI, reload/disconnect, and knowledge-document linking flow passed.
+- Live integration run `48756476413`: Superglue credential preflight, systems/tools/auth-method checks, tenant isolation, CRM Analyser contract, and isolated service checks passed. Provider lifecycle verification remains BLOCKED because the deployed Superglue runtime completed the run but supplied no provider HTTP status or stored result evidence.
+- CRM Analyser contract returned 4 structured data requirements, 3 database requirements, and 10 knowledge/policy gaps from synthetic test data.
+- No customer records, payments, or messages were used. No Builder Agent credits or separate LLM API key were used.
+
+**Remaining external/product blockers**
+- Enable Superglue **Store run results** in Settings → Organization if the deployed runtime supports it, or upgrade the runtime so it returns full step results/HTTP metadata. Then rerun the live provider lifecycle workflow.
+- OAuth-only providers remain safely disabled on the current runtime; they need runtime support or a provider-specific OAuth implementation and credentials.
+- Write permissions and data freshness remain unverified until provider-specific evidence exists. A verified connection or schema discovery alone does not prove either.
+- The integration phase must not be labelled fully production-ready until the live provider verification passes and the remaining provider-specific capability requirements are resolved or explicitly scoped out.
