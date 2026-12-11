@@ -14,10 +14,13 @@ interface Requirement {
   data_entities?: string[]; required_fields?: string[]; access_mode?: string; data_freshness?: string;
   dependencies?: string[]; limitations?: string[];
   suggested_systems?: Array<{ key?: string; name: string; category?: string }>;
+  linked_document_ids?: string[];
+  linked_documents?: Array<{ id: string; filename: string }>;
   status: AnswerStatus | 'already_connected'; connection_verified_by_parwa: boolean;
   connection_state?: string; connection_evidence?: 'verified_integration' | 'schema_discovered' | null;
   customer_response?: { status?: AnswerStatus; source_system?: string; notes?: string };
 }
+interface KnowledgeDocument { id: string; filename: string; file_type?: string; created_at?: string | null; }
 const ANSWERS: Array<{ value: AnswerStatus; label: string }> = [
   { value: 'already_provided_elsewhere', label: 'Already provided elsewhere' },
   { value: 'available_not_connected', label: 'Available, but not connected' },
@@ -31,9 +34,11 @@ interface IntegrationRequirementsChecklistProps {
 }
 export function IntegrationRequirementsChecklist({ onConnect, refreshKey }: IntegrationRequirementsChecklistProps) {
   const [requirements, setRequirements] = useState<Requirement[]>([]);
+  const [availableDocuments, setAvailableDocuments] = useState<KnowledgeDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [draftStatuses, setDraftStatuses] = useState<Record<string, AnswerStatus>>({});
+  const [draftDocumentIds, setDraftDocumentIds] = useState<Record<string, string[]>>({});
   const [error, setError] = useState('');
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -42,6 +47,7 @@ export function IntegrationRequirementsChecklist({ onConnect, refreshKey }: Inte
       if (!response.ok) throw new Error('Could not load information requirements (' + response.status + ').');
       const data = await response.json();
       setRequirements(Array.isArray(data.requirements) ? data.requirements : []);
+      setAvailableDocuments(Array.isArray(data.available_documents) ? data.available_documents : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load requirements.');
     } finally { setLoading(false); }
@@ -52,14 +58,23 @@ export function IntegrationRequirementsChecklist({ onConnect, refreshKey }: Inte
     const source = document.getElementById('requirement-source-' + item.id) as HTMLInputElement | null;
     const notes = document.getElementById('requirement-notes-' + item.id) as HTMLInputElement | null;
     try {
+      const isKnowledgeRequirement = ['knowledge', 'document', 'policy'].includes(item.requirement_kind || '')
+        || ['knowledge', 'document', 'policy'].includes(item.source_kind || '');
+      const documentIds = draftDocumentIds[item.id] ?? item.linked_document_ids ?? [];
       const response = await fetch('/api/integrations/requirements/' + encodeURIComponent(item.id), {
         method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, source_system: source?.value || '', notes: notes?.value || '' }),
+        body: JSON.stringify({
+          status,
+          source_system: source?.value || '',
+          notes: notes?.value || '',
+          ...(isKnowledgeRequirement ? { document_ids: documentIds } : {}),
+        }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.detail || 'Could not save your answer (' + response.status + ').');
       setRequirements((current) => current.map((row) => row.id === item.id ? data.requirement : row));
       setDraftStatuses((current) => { const next = { ...current }; delete next[item.id]; return next; });
+      setDraftDocumentIds((current) => { const next = { ...current }; delete next[item.id]; return next; });
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save your answer.');
@@ -78,6 +93,9 @@ export function IntegrationRequirementsChecklist({ onConnect, refreshKey }: Inte
         : requirements.length === 0 ? <p className="rounded-lg border border-dashed border-zinc-700 p-4 text-sm text-zinc-400">This analysis has not supplied field-level information requirements yet. Your integration recommendations remain available above. The checklist appears when the Analyzer returns these details.</p>
         : requirements.map((item) => {
           const answer = draftStatuses[item.id] || item.customer_response?.status || 'not_sure';
+          const linkedDocumentIds = draftDocumentIds[item.id] ?? item.linked_document_ids ?? [];
+          const isKnowledgeRequirement = ['knowledge', 'document', 'policy'].includes(item.requirement_kind || '')
+            || ['knowledge', 'document', 'policy'].includes(item.source_kind || '');
           const connected = item.status === 'already_connected';
           const connectionLabels: Record<string, string> = {
             unverified: 'Connected — verification needed',
@@ -87,6 +105,8 @@ export function IntegrationRequirementsChecklist({ onConnect, refreshKey }: Inte
             partial_schema: 'Some required data was found',
             provider_verified_data_unconfirmed: 'Provider connected — required data not verified',
             provider_verified_permissions_unconfirmed: 'Provider connected — required permissions not verified',
+            provider_verified_knowledge_unconfirmed: 'Provider connected — knowledge content not verified',
+            knowledge_documents_linked_unverified: 'Documents linked — content not verified',
           };
           const statusLabel = connected
             ? (item.connection_evidence === 'schema_discovered' ? 'Matching data structure found' : 'Verified by PARWA')
@@ -110,6 +130,35 @@ export function IntegrationRequirementsChecklist({ onConnect, refreshKey }: Inte
             {item.alternatives?.length ? <p className="text-xs text-zinc-500">Alternative sources: {item.alternatives.join(', ')}</p> : null}
             {item.limitations?.length ? <p className="text-xs text-amber-400">Analysis limitations: {item.limitations.join(' · ')}</p> : null}
             {item.suggested_systems?.length ? <p className="text-xs text-zinc-500">Possible sources: {item.suggested_systems.map((system) => system.name).join(', ')}</p> : null}
+            {isKnowledgeRequirement && !connected && (
+              <div className="space-y-2 rounded-md border border-zinc-800 bg-zinc-900/40 p-3">
+                <p className="text-xs font-medium text-zinc-300">Link uploaded knowledge documents (optional)</p>
+                {availableDocuments.length > 0 ? availableDocuments.map((document) => (
+                  <label key={document.id} className="flex items-center gap-2 text-xs text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={linkedDocumentIds.includes(document.id)}
+                      disabled={savingId === item.id}
+                      onChange={(event) => setDraftDocumentIds((current) => ({
+                        ...current,
+                        [item.id]: event.target.checked
+                          ? [...linkedDocumentIds, document.id]
+                          : linkedDocumentIds.filter((id) => id !== document.id),
+                      }))}
+                    />
+                    <span>{document.filename}</span>
+                  </label>
+                )) : (
+                  <p className="text-xs text-zinc-500">
+                    No completed knowledge documents are available. Upload documents in the <a href="/dashboard/knowledge" className="text-orange-300 underline">Knowledge Base</a> first.
+                  </p>
+                )}
+                {item.linked_documents?.length ? (
+                  <p className="text-xs text-zinc-500">Currently linked: {item.linked_documents.map((document) => document.filename).join(', ')}</p>
+                ) : null}
+                <p className="text-[11px] text-amber-400">Linking a document does not automatically verify that its contents satisfy this requirement.</p>
+              </div>
+            )}
             {answer === 'available_not_connected' && onConnect && (
               <Button variant="outline" size="sm" onClick={async () => {
                 const source = item.suggested_systems?.[0];
