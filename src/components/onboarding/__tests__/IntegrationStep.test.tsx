@@ -53,10 +53,13 @@ function mockDashboard(status: string, testWorks = true) {
     }
 
     if (url === '/api/superglue/systems/sendgrid/test' && options?.method === 'POST') {
-      currentStatus = 'verified';
+      if (testWorks) currentStatus = 'verified';
       return Promise.resolve({
         ok: true,
-        json: async () => ({ works: true, message: 'Updated credentials verified' }),
+        json: async () => ({
+          works: testWorks,
+          message: testWorks ? 'Updated credentials verified' : 'Provider verification failed',
+        }),
       });
     }
 
