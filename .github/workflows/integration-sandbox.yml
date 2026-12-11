@@ -9,6 +9,8 @@ on:
     paths:
       - ".github/workflows/integration-sandbox.yml"
       - "backend/app/api/superglue_systems.py"
+      - "backend/app/api/integrations.py"
+      - "backend/app/services/integration_requirements.py"
       - "backend/app/core/superglue_client.py"
       - "backend/app/core/schema_metadata.py"
       - "backend/app/core/integration_catalog.py"
@@ -21,9 +23,6 @@ on:
       - "scripts/tool_factory.py"
       - "scripts/self_extension_loop.py"
       - "scripts/production_e2e_test.py"
-      - "src/app/dashboard/integrations/page.tsx"
-      - "src/components/onboarding/IntegrationStep.tsx"
-      - "tests/e2e/integrations-dashboard.spec.ts"
       - "backend/scripts/parwa_superglue_api_e2e.py"
   workflow_dispatch:
 
