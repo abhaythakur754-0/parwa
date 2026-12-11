@@ -83,3 +83,12 @@ PARWA now returns an explicit `is_verified` value for native integration rows an
 
 
 A schema match alone does not satisfy a requirement that specifies near-real-time or other explicit freshness. Field-only requirements are satisfied only when all requested fields coexist on one table/collection; fields scattered across unrelated entities do not count as a match. PARWA keeps these cases open until the relevant freshness or entity-level evidence is available.
+
+
+## Live verification status — 2026-12-11
+
+The latest CI run `48737264999` and Browser Backend E2E run `48737264908` passed on commit `384c747de05b7dcfcc5325f79687d2c4cc88f7ff`. The live CRM Analyser contract and Superglue system/tool/auth-method/tenant-isolation smoke checks also passed.
+
+The live provider-verification stage remains blocked by the deployed Superglue runtime. PARWA received `status=success` and `stepSuccess=true`, but no `stepResults[].http` status and no `resultStorageUri`; the results endpoint therefore cannot supply explicit HTTP evidence. PARWA deliberately fails closed and does not mark this connection verified. Superglue documents stored run results as off by default; enable **Store run results** in Settings → Organization if the deployed runtime exposes that setting, or upgrade the runtime to one that returns full step results. Rerun the live provider lifecycle after that change.
+
+The current runtime also does not provide managed OAuth for OAuth-only providers. The catalogue blocks those providers instead of claiming they are connected. Knowledge/policy requirements are preserved and displayed, but automatic linkage between a requirement and an uploaded knowledge-base document remains future work. Write permissions and data freshness are not inferred from a schema match.

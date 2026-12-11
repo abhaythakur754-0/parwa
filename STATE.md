@@ -1,17 +1,18 @@
 # PARWA — Current State
 
-## Current verified work — integration requirements checklist (2026-12-10)
+## Current verified work — CRM Analyser + Superglue integration readiness (2026-12-11)
 
-- Authorized working branch: `two`. The `main` branch was not modified.
-- Integration checklist implementation: code commit `eed5ead81d204eb53b64293b7afeeb4bddff4fbd`.
-- The existing CRM analysis record now stores a tenant-scoped `integration_requirements` JSON list; migration `051_integration_requirements` adds the field.
-- PARWA exposes owner/admin GET and PATCH endpoints at `/api/integrations/requirements` and `/api/integrations/requirements/{requirement_id}`.
-- Dashboard: `CRMAnalyzerCard` now renders the customer-answerable requirements checklist. Choosing “Available, but not connected” offers a route into the existing provider catalogue/Superglue fallback.
-- Status safety: customer answers cannot set `already_connected`. Only a verified integration or a matching verified database schema can do so. An `active`/ `connected` but not verified provider is shown as needing verification. Schema evidence means the matching structure was discovered; it is not a promise that every read/write capability is currently healthy.
-- Focused tests cover Analyzer payload normalization, tenant-source evidence rules, customer answer restrictions, and complete entity matching.
-- Verification evidence: CI run `48616317782` passed backend and frontend jobs plus source-snapshot packaging on commit `5557d4c1868e9df58fbab954178806f33f5155be`. Browser Backend E2E run `48617059568` passed on implementation commit `eed5ead81d204eb53b64293b7afeeb4bddff4fbd`. CI for the exact `eed5ead` commit was pending at the time of this state update.
-- Scope boundary: the external CRM Analyser was not changed. Its currently verified output contract provides integration recommendations, not field-level information requirements; the new checklist intentionally displays an empty state until those requirements are returned. No customer records, provider credentials, or LLM API keys were added to this work.
-- Next phase: update and verify the external CRM Analyser's field-level requirements output, then test the complete synthetic flow from analyser result → checklist → customer answer → connector handoff → PARWA verification.
+- Authorized working branch: `two`. This work was committed only to `two`; `main` was not modified and no additional branch/worktree was created.
+- CRM Analyser remains a separate service and was not modified. The latest live synthetic contract check passed with 4 structured data requirements, 3 database requirements, 10 knowledge/policy gaps, and a vendor-less custom-provider recommendation.
+- PARWA preserves and displays the CRM requirements, evidence, field names, access mode, freshness, dependencies, confidence, and analysis limitations. A generic custom recommendation routes to the existing Superglue custom-provider form; it does not invent a vendor.
+- Connection verification now uses explicit PARWA evidence consistently for native and Superglue-managed integrations. A legacy `active` status alone is not enough. Database schema matches are restricted to the requested database type; all required fields must coexist on one entity; schema discovery does not prove write permission or freshness.
+- Customer checklist saves the customer's answer before opening the connector and refreshes when a newer CRM analysis is saved. The existing ticket-solving and Jarvis agents were not changed; no third agent was added.
+- Latest CI run `48737264999` on commit `384c747de05b7dcfcc5325f79687d2c4cc88f7ff`: PASS (backend unit tests, security regression suite, SQLite/PostgreSQL migrations, Rust build, lint, frontend lint/type-check/build/unit tests, Superglue mock contracts, and integration disconnect tests).
+- Browser Backend E2E run `48737264908` on the same commit: PASS.
+- Live CRM/Superglue readiness run `48737264919`: PARTIAL / BLOCKED. CRM Analyser contract, Superglue system/tool/auth-method smoke checks, and tenant isolation passed. PARWA's live provider verification correctly failed closed because Superglue returned a successful run but omitted HTTP status evidence; no `resultStorageUri` was returned and full stored results were unavailable.
+- Do not relax the explicit-2xx verification guard. Superglue documentation says stored run results are off by default; enable **Store run results** in Superglue Settings → Organization (if available on the deployed runtime), or upgrade the OSS runtime to one that returns the step HTTP response. Then rerun the live provider lifecycle workflow.
+- Current runtime limitations: managed OAuth is unavailable for OAuth-only providers; the catalogue blocks those providers instead of showing them as verified. Knowledge/policy gaps are captured and shown, but uploaded knowledge-base documents are not yet automatically linked to individual analyser requirements. Write permission and freshness requirements remain open until separately evidenced.
+- No Builder Agent credits, customer data, live payment, or live messaging were used. No separate LLM API key was required for the integration tests.
 
 Older entries below are historical snapshots; this section is the current integration-work status.
 

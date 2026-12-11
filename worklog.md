@@ -1275,3 +1275,32 @@ never bulk-run; ESLint broken (tsc used instead).
 - The current CRM Analyser smoke-tested contract still returns provider recommendations but does not yet return the field-level `data_requirements` / `information_requirements` list. PARWA now accepts and persists those shapes, but the checklist will remain empty until the external CRM Analyser is updated.
 - Matching a discovered DB schema proves structural discovery at that time; it does not prove every data read/write capability or current freshness.
 - Next: update the separate CRM Analyser output contract and test the full synthetic analyser → checklist → saved customer answer → connector handoff → PARWA verification flow.
+
+
+## 2026-12-11 — CRM Analyser + Superglue integration production-readiness pass
+
+**Scope and implementation**
+- Continued on authorized branch `two` only. No new branches/worktrees and no changes to `main`.
+- Re-read the repository's `SKILLS.md`, `AGENTS.md`, `CLAUDE.md`, `STATE.md`, worklog, and integration architecture before making code changes. Followed the relevant planning, architecture-preservation, debugging, security, testing, and review workflows.
+- Kept the existing two-agent architecture and existing integration registry. Did not modify the external CRM Analyser.
+- Corrected the Superglue run request so `includeStepResultData` is sent at the RunRequest level; added an output transform to surface step HTTP metadata where the runtime supports it.
+- Kept provider verification fail-closed: a provider is not marked verified without explicit HTTP 2xx evidence. When the current Superglue runtime omits that evidence and has no `resultStorageUri`, PARWA leaves the connection unverified.
+- Extended CRM requirement normalization to accept data, database, knowledge, document and policy gap collections, and preserve structured field/access/freshness/evidence/dependency details.
+- Added the generic custom-provider handoff for vendor-less CRM recommendations, using the existing Superglue custom-provider flow.
+- Improved checklist behavior: refresh after a new CRM analysis, save customer answers before connector handoff, and display requirement fields, access/freshness, evidence, dependencies, confidence and limitations.
+- Tightened requirement reconciliation: exact database-type matching, all requested fields must coexist on one entity, explicit freshness and write/read-write requirements are not satisfied by schema discovery alone.
+- Made native and Superglue-managed connection verification consistent through PARWA-owned `is_verified` / `local_verified` evidence; updated health/impact calculations accordingly.
+
+**Verification**
+- Latest CI run `48737264999` on `384c747de05b7dcfcc5325f79687d2c4cc88f7ff`: PASS. Backend unit tests, security regression suite, SQLite/PostgreSQL migrations, Rust build, lint, frontend lint/type-check/build/unit tests, mocked Superglue contracts and disconnect regressions passed.
+- Browser Backend E2E run `48737264908` on the same commit: PASS.
+- Live CRM Analyser contract passed with 4 structured data requirements, 3 database requirements, 10 knowledge/policy gaps, and a vendor-less custom-provider recommendation.
+- Live Superglue system/tool/auth-method checks and tenant-isolation checks passed. The live provider-verification stage remains BLOCKED: the run returned `status=success` and `stepSuccess=true` but omitted `stepResults[].http`, returned no `resultStorageUri`, and did not provide stored run results. The strict verifier correctly rejected this as insufficient evidence.
+- The temporary step-success-only fallback was tested and then reverted after the backend security regression suite confirmed that missing HTTP status must remain unverified. Do not reintroduce it.
+- No Builder Agent credits, customer records, live payments, or live messaging were used. No separate LLM API key was needed.
+
+**Remaining production-readiness work**
+- Enable Superglue **Store run results** under Settings → Organization if supported by the deployed runtime, or upgrade the OSS runtime to return full step results/HTTP metadata. Rerun the live provider lifecycle after that change.
+- OAuth-only providers remain unsupported on the current runtime; they need a supported managed OAuth runtime or provider-specific OAuth implementation and credentials.
+- Knowledge/policy requirements are displayed but are not yet automatically linked to uploaded knowledge-base documents.
+- Operation-level write permission and data freshness are intentionally not inferred from a verified connection/schema alone; those checks still need provider-specific evidence.
