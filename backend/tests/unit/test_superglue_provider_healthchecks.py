@@ -221,4 +221,5 @@ async def test_custom_superglue_provider_verification_captures_http_status(monke
 
     assert result["success"] is True
     assert captured["tool"]["steps"][0]["config"]["captureHttpResponse"] is True
-    assert captured["run"]["options"]["includeStepResultData"] is True
+    assert captured["run"]["includeStepResultData"] is True
+    assert "includeStepResultData" not in captured["run"]["options"]
