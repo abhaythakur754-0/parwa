@@ -200,3 +200,20 @@ def test_is_integration_verified_accepts_serialized_or_dict_tenant_rows():
         "status": "active",
         "settings": {"health_check": {"success": True, "tested_at": "2026-12-11T00:00:00Z"}},
     }) is True
+
+
+
+def test_integration_api_response_exposes_parwa_verification_evidence():
+    from app.api.integrations import IntegrationResponse
+
+    response = IntegrationResponse(
+        id="integration-1",
+        company_id="tenant-1",
+        type="shopify",
+        name="Shopify store",
+        status="active",
+        is_verified=True,
+        config={},
+        created_at="2026-12-11T00:00:00Z",
+    )
+    assert response.is_verified is True

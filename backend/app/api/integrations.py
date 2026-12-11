@@ -85,6 +85,7 @@ class IntegrationResponse(BaseModel):
     type: str
     name: str
     status: str
+    is_verified: bool = False
     config: Dict[str, Any]
     last_test_at: str | None = None
     last_test_result: str | None = None
@@ -208,7 +209,10 @@ def api_create_integration(
         except Exception:  # noqa: BLE001 — retry sweep must never break connect
             pass
 
-    return IntegrationResponse(**integration)
+    return IntegrationResponse(**{
+        **integration,
+        "is_verified": is_integration_verified(integration),
+    })
 
 
 @router.post(
@@ -372,7 +376,10 @@ def api_update_integration(
     service = IntegrationService(db)
     updated = service.update_integration(integration_id, str(user.company_id), updates)
     db.commit()
-    return IntegrationResponse(**updated)
+    return IntegrationResponse(**{
+        **updated,
+        "is_verified": is_integration_verified(updated),
+    })
 
 
 @router.post(

@@ -14,7 +14,7 @@ Security rules:
 """
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -97,8 +97,7 @@ class IntegrationResponse(BaseModel):
     integration_type: str
     name: Optional[str] = None
     status: Optional[str] = None
-    settings: Optional[Any] = None
-    is_verified: bool = False
+    settings: Optional[str] = None
     last_sync: Optional[datetime] = None
     error_message: Optional[str] = None
     created_at: Optional[datetime] = None
