@@ -556,7 +556,7 @@ jobs:
             tests/test_tenant_kb_isolation.py \
             -v --tb=short
           # Backup and restore controls are part of the required security gate.
-          python -m pytest ../tests/infra/test_stage7_backup_recovery.py ../tests/infra/test_backup_restore_e2e.py -v --tb=short --noconftest
+          python -m pytest ../tests/infra/test_stage7_backup_recovery.py ../tests/infra/test_backup_restore_e2e.py ../tests/infra/test_supabase_backup_workflow.py -v --tb=short --noconftest
           python -m pytest tests/test_day1_jarvis_cc_service.py -k GetCCSession -v --tb=short
 
       - name: Run deterministic full agent pipeline regression suite
