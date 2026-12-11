@@ -1958,7 +1958,7 @@ def api_get_integration_requirements(
     if not analysis:
         return {"requirements": [], "analysis_id": None, "analyzed_at": None}
 
-    requirements = normalize_requirements(analysis.integration_requirements or [])
+    requirements = normalize_requirements(analysis.integration_requirements or [], allow_linked_documents=True)
     integrations = db.query(Integration).filter(
         Integration.company_id == str(user.company_id)
     ).all()
@@ -2014,7 +2014,7 @@ def api_answer_integration_requirement(
     if not analysis:
         raise HTTPException(status_code=404, detail="No saved integration analysis was found.")
 
-    requirements = normalize_requirements(analysis.integration_requirements or [])
+    requirements = normalize_requirements(analysis.integration_requirements or [], allow_linked_documents=True)
     target = next((item for item in requirements if item["id"] == requirement_id), None)
     if target is None:
         raise HTTPException(status_code=404, detail="Integration requirement not found.")
