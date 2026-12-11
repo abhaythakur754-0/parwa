@@ -48,7 +48,7 @@ def upgrade() -> None:
               AND NOT EXISTS (
                   SELECT 1
                   FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) AS setting(value)
-                  WHERE setting.value ILIKE 'search_path=%'
+                  WHERE lower(split_part(setting.value, '=', 1)) = 'search_path'
               )
             ORDER BY p.proname, pg_get_function_identity_arguments(p.oid)
             """

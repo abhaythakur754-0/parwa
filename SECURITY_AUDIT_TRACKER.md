@@ -517,3 +517,11 @@ No production DB role, Render environment secret, credential value, customer row
 - This migration has not yet been applied to the live Supabase project at this tracker revision. Verify the exact-SHA CI PostgreSQL migration step, Render deployment, catalog count and Supabase advisor after deployment before closing this item.
 
 **Remaining security sign-off is OPEN:** the main PARWA runtime still connects with the privileged `postgres` role (`BYPASSRLS`); the three active ticket workers use a global queue claim and LangGraph checkpoints remain global/no-company-key; no off-site PostgreSQL 17 backup/read-back/isolated restore exists; the 25 legacy credential rows and public-history-exposed database password remain pending recovery-first migration/rotation; live Render health-check path is blank, no `SENTRY_DSN` is configured, the container trusts all forwarded proxies (`--forwarded-allow-ips='*'`), and an external health probe has not been proven. The optional Space worker is undeployed. The Supabase `vector`-in-public warning remains intentionally untouched pending extension dependency review. No billing code/config, customer data, production role, database password, paid infrastructure, or backup destination was changed.
+
+### 2026-12-11 — PostgreSQL migration CI correction
+
+- The first exact-SHA CI attempt for revision `056_harden_public_function_search_path` failed before applying any function changes. Psycopg treats a literal percent sign in the SQL string passed through `exec_driver_sql` as a parameter placeholder, so the catalog filter's `ILIKE 'search_path=%'` was rejected.
+- Replaced the wildcard predicate with `lower(split_part(setting.value, '=', 1)) = 'search_path'`. This preserves the same function-level-config filter without any percent characters in the driver SQL. Updated the migration regression test to pin this exact predicate.
+- Local verification after the correction: `py_compile` passed and the production-security plus Space-worker role tests passed **45/45** with `--noconftest`.
+- The failed CI run was [#2450](https://github.com/abhaythakur754-0/parwa/actions/runs/48736720868), on `d98ae98`. Render's deploy for that SHA was still queued; Render had not started it, so revision 056 was **not applied to production**. The next commit must pass its exact-SHA PostgreSQL migration test before deployment.
+

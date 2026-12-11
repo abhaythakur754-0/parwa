@@ -364,7 +364,7 @@ def test_public_function_search_path_migration_pins_temp_last(monkeypatch):
     assert "p.prokind = 'f'" in selection
     assert "NOT p.prosecdef" in selection
     assert "p.proowner" in selection
-    assert "search_path=%" in selection
+    assert "lower(split_part(setting.value, '=', 1)) = 'search_path'" in selection
     for statement in bind.statements[1:]:
         assert statement.endswith(
             "SET search_path TO pg_catalog, public, pg_temp"
