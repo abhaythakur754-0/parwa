@@ -193,13 +193,21 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
     requirement_keys = (
         "data_requirements", "information_requirements", "required_information",
         "data_needs", "requirements", "information_needed",
-        "database_requirements", "knowledge_requirements",
+        "database_requirements", "knowledge_requirements", "knowledge_gaps",
+        "document_requirements", "policy_requirements", "policy_gaps",
     )
     for container in containers:
         for key in requirement_keys:
             value = container.get(key)
             if isinstance(value, list):
-                kind = "database" if key == "database_requirements" else "knowledge" if key == "knowledge_requirements" else "data"
+                kind = (
+                    "database" if key == "database_requirements"
+                    else "knowledge" if key in {
+                        "knowledge_requirements", "knowledge_gaps",
+                        "document_requirements", "policy_requirements", "policy_gaps",
+                    }
+                    else "data"
+                )
                 raw_items.extend((entry, kind) for entry in value)
     if isinstance(payload, list):
         raw_items = [(entry, "data") for entry in payload]
@@ -208,10 +216,15 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
     for index, (item, requirement_kind) in enumerate(raw_items):
         if not isinstance(item, dict):
             continue
-        title = _text(item.get("title") or item.get("name") or item.get("requirement") or item.get("db_key"), 160)
+        title = _text(
+            item.get("title") or item.get("name") or item.get("requirement")
+            or item.get("db_key") or item.get("policy_name") or item.get("document_type")
+            or item.get("gap"),
+            160,
+        )
         description = _text(
             item.get("description") or item.get("details") or item.get("purpose")
-            or item.get("what_is_needed"),
+            or item.get("what_is_needed") or item.get("what_is_missing"),
             600,
         )
         if not title and not description:
@@ -286,6 +299,89 @@ def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
     return result[:100]
 
 
+def _schema_objects(schema: Any) -> list[dict[str, Any]]:
+    if isinstance(schema, str):
+        try:
+            schema = json.loads(schema)
+        except (TypeError, json.JSONDecodeError):
+            return []
+    if not isinstance(schema, dict):
+        return []
+
+    objects: list[dict[str, Any]] = []
+
+    def visit(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        for key in ("tables", "collections"):
+            entries = node.get(key)
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, str):
+                        objects.append({"name": entry})
+                    elif isinstance(entry, dict):
+                        objects.append(entry)
+        nested = node.get("schemas")
+        if isinstance(nested, list):
+            for entry in nested:
+                visit(entry)
+
+    visit(schema)
+    return objects
+
+
+def _entity_object_matches(object_name: Any, entity: str) -> bool:
+    object_key = _name_key(object_name)
+    entity_key = _name_key(entity)
+    return bool(
+        object_key and entity_key
+        and (object_key == entity_key or object_key.endswith("_" + entity_key))
+    )
+
+
+def _schema_requirement_flags(
+    schema: Any,
+    entities: list[str],
+    fields: list[str],
+) -> tuple[bool, bool]:
+    """Check entities and fields within the same verified schema.
+
+    When entities are specified, required fields must belong to those entity
+    objects, not an unrelated table in the same database. This avoids a false
+    satisfied result from combining evidence across tables or connections.
+    """
+    objects = _schema_objects(schema)
+    if not objects:
+        return False, False
+
+    matching_objects = [
+        obj for obj in objects
+        if any(_entity_object_matches(obj.get("name") or obj.get("table_name") or obj.get("collection_name"), entity) for entity in entities)
+    ] if entities else objects
+
+    entity_ok = not entities or all(
+        any(
+            _entity_object_matches(
+                obj.get("name") or obj.get("table_name") or obj.get("collection_name"),
+                entity,
+            )
+            for obj in objects
+        )
+        for entity in entities
+    )
+    field_objects = matching_objects if entities else objects
+    available_fields: set[str] = set()
+    for obj in field_objects:
+        columns = obj.get("columns") or obj.get("fields") or []
+        if isinstance(columns, dict):
+            available_fields.update(_name_key(name) for name in columns if _name_key(name))
+        elif isinstance(columns, list):
+            available_fields.update(_field_names(columns))
+            available_fields.update(_name_key(column) for column in columns if isinstance(column, str) and _name_key(column))
+    field_ok = not fields or all(_name_key(field) in available_fields for field in fields)
+    return entity_ok, field_ok
+
+
 def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[Any], database_connections: list[Any]) -> list[dict[str, Any]]:
     """Compute connection evidence from this tenant's own verified provider/schema records."""
     verified_keys = {_provider_key(getattr(row, "integration_type", "")) for row in integrations if is_integration_verified(row) and getattr(row, "integration_type", None)}
@@ -301,28 +397,48 @@ def enrich_requirements(requirements: list[dict[str, Any]], integrations: list[A
         candidates = {_provider_key(key) for key in (item.get("integration_keys") or []) if _provider_key(key)}
         candidates.update(_provider_key(system.get("key")) for system in (item.get("suggested_systems") or []) if isinstance(system, dict) and _provider_key(system.get("key")))
         entities, fields = item.get("data_entities") or [], item.get("required_fields") or []
-        entity_match = bool(entities) and all(any(_schema_contains_entities(schema, [entity]) for schema in schemas) for entity in entities)
-        field_match = bool(fields) and all(any(_schema_contains_fields(schema, [field]) for schema in schemas) for field in fields)
-        schema_match = bool(entities or fields) and (not entities or entity_match) and (not fields or field_match)
-        integration_match = bool(candidates & verified_keys)
+        access_mode = item.get("access_mode") or "unknown"
+
+        schema_flags = [_schema_requirement_flags(schema, entities, fields) for schema in schemas]
+        entity_match = bool(entities) and any(entity_ok for entity_ok, _ in schema_flags)
+        field_match = bool(fields) and any(
+            entity_ok and field_ok if entities else field_ok
+            for entity_ok, field_ok in schema_flags
+        )
+        structural_match = bool(entities or fields) and any(
+            entity_ok and field_ok for entity_ok, field_ok in schema_flags
+        )
+        # A schema proves structure, not write permissions. Write/read-write
+        # requirements need an operation-level provider check before satisfaction.
+        schema_match = structural_match and access_mode not in {"write", "both"}
+
+        provider_match = bool(candidates & verified_keys)
+        exact_capability_requested = bool(entities or fields) or access_mode in {"write", "both"}
+        integration_match = provider_match and not exact_capability_requested
         verified = integration_match or schema_match
+
         if verified:
             item["status"] = "already_connected"
             item["connection_state"] = "verified" if integration_match else "schema_discovered"
             item["connection_evidence"] = "verified_integration" if integration_match else "schema_discovered"
         else:
             item["status"] = customer_status if customer_status in ANSWER_STATUSES else "not_sure"
-            if candidates & unverified_keys:
+            if provider_match and access_mode in {"write", "both"}:
+                item["connection_state"] = "provider_verified_permissions_unconfirmed"
+            elif provider_match and exact_capability_requested:
+                item["connection_state"] = "provider_verified_data_unconfirmed"
+            elif candidates & unverified_keys:
                 item["connection_state"] = "unverified"
             elif candidates & pending_keys:
                 item["connection_state"] = "pending"
             elif candidates & error_keys:
                 item["connection_state"] = "error"
-            elif (entities and any(any(_schema_contains_entities(schema, [entity]) for schema in schemas) for entity in entities)) or (fields and any(any(_schema_contains_fields(schema, [field]) for schema in schemas) for field in fields)):
+            elif entity_match or field_match:
                 item["connection_state"] = "partial_schema"
             else:
                 item["connection_state"] = "not_connected"
             item["connection_evidence"] = None
+
         item["connection_verified_by_parwa"] = bool(verified)
         item["data_entities_verified"] = entity_match if entities else None
         item["data_fields_verified"] = field_match if fields else None

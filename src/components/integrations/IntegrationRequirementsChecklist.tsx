@@ -8,8 +8,14 @@ import { AlertTriangle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
 type AnswerStatus = 'already_provided_elsewhere' | 'available_not_connected' | 'not_sure' | 'not_available' | 'other';
 interface Requirement {
   id: string; title: string; description?: string; why_needed?: string; category?: string; evidence?: string[];
+  requirement_kind?: string; source_kind?: string; database_key?: string; database_type?: string;
+  related_ticket_types?: string[]; alternatives?: string[]; priority?: string; confidence?: string;
+  evidence_classification?: string; evidence_references?: string[]; integration_keys?: string[];
+  data_entities?: string[]; required_fields?: string[]; access_mode?: string; data_freshness?: string;
+  dependencies?: string[]; limitations?: string[];
   suggested_systems?: Array<{ key?: string; name: string; category?: string }>;
-  status: AnswerStatus | 'already_connected'; connection_verified_by_parwa: boolean; connection_state?: 'verified' | 'schema_discovered' | 'unverified' | 'not_connected'; connection_evidence?: 'verified_integration' | 'schema_discovered' | null;
+  status: AnswerStatus | 'already_connected'; connection_verified_by_parwa: boolean;
+  connection_state?: string; connection_evidence?: 'verified_integration' | 'schema_discovered' | null;
   customer_response?: { status?: AnswerStatus; source_system?: string; notes?: string };
 }
 const ANSWERS: Array<{ value: AnswerStatus; label: string }> = [
@@ -21,8 +27,9 @@ const ANSWERS: Array<{ value: AnswerStatus; label: string }> = [
 ];
 interface IntegrationRequirementsChecklistProps {
   onConnect?: (integrationKey: string, name?: string, category?: string, guidance?: string) => void;
+  refreshKey?: string | number;
 }
-export function IntegrationRequirementsChecklist({ onConnect }: IntegrationRequirementsChecklistProps) {
+export function IntegrationRequirementsChecklist({ onConnect, refreshKey }: IntegrationRequirementsChecklistProps) {
   const [requirements, setRequirements] = useState<Requirement[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -39,8 +46,8 @@ export function IntegrationRequirementsChecklist({ onConnect }: IntegrationRequi
       setError(err instanceof Error ? err.message : 'Could not load requirements.');
     } finally { setLoading(false); }
   }, []);
-  useEffect(() => { void load(); }, [load]);
-  const save = async (item: Requirement, status: AnswerStatus) => {
+  useEffect(() => { void load(); }, [load, refreshKey]);
+  const save = async (item: Requirement, status: AnswerStatus): Promise<boolean> => {
     setSavingId(item.id); setError('');
     const source = document.getElementById('requirement-source-' + item.id) as HTMLInputElement | null;
     const notes = document.getElementById('requirement-notes-' + item.id) as HTMLInputElement | null;
@@ -53,8 +60,10 @@ export function IntegrationRequirementsChecklist({ onConnect }: IntegrationRequi
       if (!response.ok) throw new Error(data.detail || 'Could not save your answer (' + response.status + ').');
       setRequirements((current) => current.map((row) => row.id === item.id ? data.requirement : row));
       setDraftStatuses((current) => { const next = { ...current }; delete next[item.id]; return next; });
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save your answer.');
+      return false;
     } finally { setSavingId(null); }
   };
   return (
@@ -70,24 +79,47 @@ export function IntegrationRequirementsChecklist({ onConnect }: IntegrationRequi
         : requirements.map((item) => {
           const answer = draftStatuses[item.id] || item.customer_response?.status || 'not_sure';
           const connected = item.status === 'already_connected';
-          const statusLabel = connected ? (item.connection_evidence === 'schema_discovered' ? 'Already connected — matching schema found' : 'Already connected — verified by PARWA') : item.connection_state === 'unverified' ? 'Connected — verification needed' : (ANSWERS.find((option) => option.value === item.status)?.label || 'Not sure');
+          const connectionLabels: Record<string, string> = {
+            unverified: 'Connected — verification needed',
+            pending: 'Connection pending verification',
+            error: 'Connection test failed',
+            partial_schema: 'Some required data was found',
+            provider_verified_data_unconfirmed: 'Provider connected — required data not verified',
+            provider_verified_permissions_unconfirmed: 'Provider connected — required permissions not verified',
+          };
+          const statusLabel = connected
+            ? (item.connection_evidence === 'schema_discovered' ? 'Matching data structure found' : 'Verified by PARWA')
+            : connectionLabels[item.connection_state || ''] || (ANSWERS.find((option) => option.value === item.status)?.label || 'Not sure');
           return <section key={item.id} className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/50 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-medium text-white">{item.title}</h3>
               <Badge variant="outline" className={connected ? 'border-emerald-800 text-emerald-300' : 'border-zinc-700 text-zinc-300'}>{connected && <CheckCircle2 className="mr-1 h-3 w-3" />}{statusLabel}</Badge>
             </div>
             {item.description && <p className="text-sm text-zinc-300">{item.description}</p>}
             {item.why_needed && <p className="text-xs text-zinc-500">Why it matters: {item.why_needed}</p>}
+            {item.evidence_classification && <p className="text-xs text-zinc-500">Evidence type: {item.evidence_classification.replaceAll('_', ' ')}</p>}
             {item.evidence?.length ? <p className="text-xs text-zinc-500">Evidence: {item.evidence.join(' · ')}</p> : null}
+            {item.evidence_references?.length ? <p className="text-xs text-zinc-500">Evidence references: {item.evidence_references.join(', ')}</p> : null}
+            {item.data_entities?.length ? <p className="text-xs text-zinc-400">Data needed: {item.data_entities.join(', ')}</p> : null}
+            {item.required_fields?.length ? <p className="text-xs text-zinc-400">Required fields: {item.required_fields.join(', ')}</p> : null}
+            {(item.database_type || item.database_key) && <p className="text-xs text-zinc-400">Database: {[item.database_type, item.database_key].filter(Boolean).join(' · ')}</p>}
+            {(item.access_mode || item.data_freshness) && <p className="text-xs text-zinc-500">Access: {item.access_mode || 'not specified'} · Freshness: {item.data_freshness || 'not specified'}</p>}
+            {item.related_ticket_types?.length ? <p className="text-xs text-zinc-500">Related ticket types: {item.related_ticket_types.join(', ')}</p> : null}
+            {item.dependencies?.length ? <p className="text-xs text-zinc-500">Depends on: {item.dependencies.join(', ')}</p> : null}
+            {item.limitations?.length ? <p className="text-xs text-amber-400">Analysis limitations: {item.limitations.join(' · ')}</p> : null}
             {item.suggested_systems?.length ? <p className="text-xs text-zinc-500">Possible sources: {item.suggested_systems.map((system) => system.name).join(', ')}</p> : null}
             {answer === 'available_not_connected' && onConnect && (
-              <Button variant="outline" size="sm" onClick={() => {
+              <Button variant="outline" size="sm" onClick={async () => {
                 const source = item.suggested_systems?.[0];
-                onConnect(
-                  source?.key || source?.name || item.title,
-                  source?.name || item.title,
-                  source?.category || item.category,
-                  [item.why_needed, item.description].filter(Boolean).join('\n'),
-                );
+                const integrationKey = source?.key || item.integration_keys?.[0] || source?.name || item.title;
+                const saved = await save(item, answer);
+                if (saved) {
+                  onConnect(
+                    integrationKey,
+                    source?.name || integrationKey,
+                    source?.category || item.category,
+                    [item.why_needed, item.description, item.required_fields?.length ? 'Required fields: ' + item.required_fields.join(', ') : ''].filter(Boolean).join('\n'),
+                  );
+                }
               }}>
                 Connect this source
               </Button>

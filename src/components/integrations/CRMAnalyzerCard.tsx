@@ -465,7 +465,7 @@ export function CRMAnalyzerCard({
           </Card>
         )
       )}
-      <IntegrationRequirementsChecklist onConnect={onConnect} />
+      <IntegrationRequirementsChecklist onConnect={onConnect} refreshKey={analysis.analyzed_at} />
     </div>
   );
 }

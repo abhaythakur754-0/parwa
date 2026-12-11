@@ -111,3 +111,65 @@ def test_active_provider_needs_a_recorded_successful_health_check():
     assert integration_connection_state(legacy) == "unverified"
     assert is_integration_verified(checked) is True
     assert integration_connection_state(checked) == "verified"
+
+
+def test_normalizes_database_and_policy_knowledge_gap_collections():
+    result = normalize_requirements({
+        "database_requirements": [{
+            "id": "orders-db", "db_key": "orders", "suggested_type": "postgresql",
+            "data_entities": ["orders"], "required_fields": ["order_id"],
+        }],
+        "knowledge_gaps": [{
+            "id": "refund-policy", "policy_name": "Refund policy",
+            "what_is_missing": "The approved refund window and exceptions.",
+            "evidence_classification": "observed",
+        }],
+    })
+    by_id = {item["id"]: item for item in result}
+    assert by_id["orders-db"]["requirement_kind"] == "database"
+    assert by_id["orders-db"]["database_type"] == "postgresql"
+    assert by_id["refund-policy"]["requirement_kind"] == "knowledge"
+    assert by_id["refund-policy"]["title"] == "Refund policy"
+    assert by_id["refund-policy"]["description"] == "The approved refund window and exceptions."
+
+
+def test_schema_fields_must_belong_to_the_required_entity_and_same_database():
+    import json
+    requirement = normalize_requirements([{
+        "id": "order-lookup", "title": "Order lookup",
+        "data_entities": ["orders"], "required_fields": ["order_id", "payment_status"],
+    }])
+    unrelated_fields = SimpleNamespace(status="verified", schema_analysis=json.dumps({
+        "tables": [
+            {"name": "orders", "columns": [{"name": "order_id"}]},
+            {"name": "customers", "columns": [{"name": "payment_status"}]},
+        ]
+    }))
+    split_databases = [
+        SimpleNamespace(status="verified", schema_analysis=json.dumps({
+            "tables": [{"name": "orders", "columns": [{"name": "order_id"}]}]
+        })),
+        SimpleNamespace(status="verified", schema_analysis=json.dumps({
+            "tables": [{"name": "orders", "columns": [{"name": "payment_status"}]}]
+        })),
+    ]
+    assert enrich_requirements(requirement, [], [unrelated_fields])[0]["status"] == "not_sure"
+    assert enrich_requirements(requirement, [], split_databases)[0]["status"] == "not_sure"
+
+
+def test_verified_provider_does_not_claim_unverified_fields_or_write_permissions():
+    requirements = normalize_requirements([
+        {"id": "orders-fields", "title": "Order fields", "integration_keys": ["shopify"],
+         "data_entities": ["orders"], "required_fields": ["order_id"]},
+        {"id": "refund-write", "title": "Refund capability", "integration_keys": ["stripe"],
+         "access_mode": "write"},
+    ])
+    integrations = [
+        SimpleNamespace(integration_type="shopify", status="verified"),
+        SimpleNamespace(integration_type="stripe", status="verified"),
+    ]
+    result = {item["id"]: item for item in enrich_requirements(requirements, integrations, [])}
+    assert result["orders-fields"]["status"] == "not_sure"
+    assert result["orders-fields"]["connection_state"] == "provider_verified_data_unconfirmed"
+    assert result["refund-write"]["status"] == "not_sure"
+    assert result["refund-write"]["connection_state"] == "provider_verified_permissions_unconfirmed"
