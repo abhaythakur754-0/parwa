@@ -206,6 +206,8 @@ def phase2_crm() -> bool:
             {"id": 3, "subject": "Return request", "description": "I want to return my headphones, they arrived damaged.", "status": "open", "priority": "high"},
             {"id": 4, "subject": "Payment failed", "description": "My card was charged twice for the same order.", "status": "open", "priority": "urgent"},
             {"id": 7, "subject": "Warranty claim", "description": "My smartwatch battery died in 2 weeks, want warranty replacement.", "status": "open", "priority": "high"},
+            {"id": 8, "subject": "Refund policy question", "description": "Can opened headphones be refunded after 30 days? Support needs the approved refund window, exception rules, and escalation policy.", "status": "open", "priority": "high"},
+            {"id": 9, "subject": "Warranty replacement policy", "description": "Customer requests replacement for a defective smartwatch. Support needs warranty duration, proof-of-purchase requirements, and the approved replacement process.", "status": "open", "priority": "high"},
         ],
         "contacts": [
             {"id": "demo-contact-1", "name": "Demo Customer One"},
@@ -219,13 +221,13 @@ def phase2_crm() -> bool:
             {"id": "DEMO-ORDER-1003", "status": "delivered", "tracking_available": False, "payment_status": "unknown"},
         ],
         "data_profile": {
-            "total_tickets": 5, "total_contacts": 3, "total_deals": 0, "total_orders": 3,
+            "total_tickets": 7, "total_contacts": 3, "total_deals": 0, "total_orders": 3,
             "has_products": True, "has_shipping_addresses": False, "has_payment_data": False,
             "has_email_campaigns": False, "has_ticket_data": True,
             "industries_detected": ["ecommerce"], "payment_methods_seen": ["card"],
             "data_points": [
                 {"source": "gadgethub-demo", "type": "ecommerce", "order_count": 3},
-                {"source": "gadgethub-demo", "type": "support", "ticket_count": 5},
+                {"source": "gadgethub-demo", "type": "support", "ticket_count": 7},
             ],
         },
         "connected_integrations": [],
@@ -271,6 +273,53 @@ def phase2_crm() -> bool:
         print(f"  Legacy work-order integrations: {work_order.get('integrations') if isinstance(work_order, dict) else 'invalid work_order'}")
         print(f"  Agent recommendations: {work_order.get('agents') if isinstance(work_order, dict) else []}")
         print(f"  Tool recommendations: {work_order.get('tools') if isinstance(work_order, dict) else []}")
+
+        # Validate the field-level and knowledge requirements PARWA consumes,
+        # not only the legacy provider recommendation list.
+        requirement_containers = [analysis_result]
+        if isinstance(work_order, dict):
+            requirement_containers.append(work_order)
+        for container_key in ("data_inventory", "company_analysis", "analysis", "result"):
+            nested = analysis_result.get(container_key)
+            if isinstance(nested, dict):
+                requirement_containers.append(nested)
+
+        def collect_requirement_items(keys):
+            items = []
+            for container in requirement_containers:
+                for key in keys:
+                    value = container.get(key)
+                    if isinstance(value, list):
+                        items.extend(item for item in value if isinstance(item, dict))
+            return items
+
+        data_requirements = collect_requirement_items((
+            "data_requirements", "information_requirements",
+            "required_information", "data_needs", "requirements", "information_needed",
+        ))
+        database_requirements = collect_requirement_items(("database_requirements",))
+        knowledge_requirements = collect_requirement_items((
+            "knowledge_requirements", "knowledge_gaps", "document_requirements",
+            "policy_requirements", "policy_gaps",
+        ))
+        structured_data_requirements = [
+            item for item in data_requirements
+            if any(item.get(key) for key in (
+                "data_entities", "entities", "required_entities", "required_data",
+                "required_fields", "data_fields", "fields", "required_attributes",
+            ))
+        ]
+        requirements_ok = bool(data_requirements and structured_data_requirements and knowledge_requirements)
+        print(
+            "  Field-level requirements: "
+            f"{len(data_requirements)} data ({len(structured_data_requirements)} structured), "
+            f"{len(database_requirements)} database, {len(knowledge_requirements)} knowledge/policy"
+        )
+        print(
+            "  CRM requirement contract: "
+            f"{'PASS' if requirements_ok else 'FAIL'} "
+            "(requires structured data needs and at least one knowledge/policy gap)"
+        )
 
         required_fields = ("integration_key", "name", "category", "priority", "reason", "business_impact")
         malformed_recommendations = []
@@ -334,7 +383,7 @@ def phase2_crm() -> bool:
             and len(work_order_integrations) > 0
         )
         catalog_ok = superglue_reachable is True and isinstance(catalog_count, int) and catalog_count > 0
-        ok = recommendations_ok and catalog_ok
+        ok = recommendations_ok and catalog_ok and requirements_ok
 
         print(
             "  CRM Superglue diagnostic: "
@@ -360,6 +409,10 @@ def phase2_crm() -> bool:
             "tickets_scanned": analysis_result.get("tickets_scanned"),
             "analysis_summary": analysis_result.get("analysis_summary", ""),
             "integrations_needed": recommendations,
+            "data_requirements": data_requirements,
+            "database_requirements": database_requirements,
+            "knowledge_requirements": knowledge_requirements,
+            "requirements_passed": requirements_ok,
             "work_order": work_order,
             "recommended_categories": sorted(categories),
             "covered_expected_gap_categories": sorted(covered_gap_categories),

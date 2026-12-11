@@ -96,6 +96,7 @@ export function IntegrationRequirementsChecklist({ onConnect, refreshKey }: Inte
             </div>
             {item.description && <p className="text-sm text-zinc-300">{item.description}</p>}
             {item.why_needed && <p className="text-xs text-zinc-500">Why it matters: {item.why_needed}</p>}
+            {(item.requirement_kind || item.priority || item.confidence) && <p className="text-xs text-zinc-500">{[item.requirement_kind, item.priority && 'Priority: ' + item.priority, item.confidence && 'Confidence: ' + item.confidence].filter(Boolean).join(' · ')}</p>}
             {item.evidence_classification && <p className="text-xs text-zinc-500">Evidence type: {item.evidence_classification.replaceAll('_', ' ')}</p>}
             {item.evidence?.length ? <p className="text-xs text-zinc-500">Evidence: {item.evidence.join(' · ')}</p> : null}
             {item.evidence_references?.length ? <p className="text-xs text-zinc-500">Evidence references: {item.evidence_references.join(', ')}</p> : null}
@@ -105,6 +106,7 @@ export function IntegrationRequirementsChecklist({ onConnect, refreshKey }: Inte
             {(item.access_mode || item.data_freshness) && <p className="text-xs text-zinc-500">Access: {item.access_mode || 'not specified'} · Freshness: {item.data_freshness || 'not specified'}</p>}
             {item.related_ticket_types?.length ? <p className="text-xs text-zinc-500">Related ticket types: {item.related_ticket_types.join(', ')}</p> : null}
             {item.dependencies?.length ? <p className="text-xs text-zinc-500">Depends on: {item.dependencies.join(', ')}</p> : null}
+            {item.alternatives?.length ? <p className="text-xs text-zinc-500">Alternative sources: {item.alternatives.join(', ')}</p> : null}
             {item.limitations?.length ? <p className="text-xs text-amber-400">Analysis limitations: {item.limitations.join(' · ')}</p> : null}
             {item.suggested_systems?.length ? <p className="text-xs text-zinc-500">Possible sources: {item.suggested_systems.map((system) => system.name).join(', ')}</p> : null}
             {answer === 'available_not_connected' && onConnect && (

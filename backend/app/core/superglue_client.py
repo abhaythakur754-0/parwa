@@ -1476,6 +1476,8 @@ async def verify_custom_provider_via_superglue(
                     f"{tool_path}/run",
                     headers=_system_headers(),
                     # Superglue interprets timeout in milliseconds; 30 caused an immediate 30ms timeout.
+                    # includeStepResultData is a top-level RunRequest field, not an options field.
+                    # Without it, Superglue omits stepResults[].http from the synchronous result.
                     json={"inputs": {}, "includeStepResultData": True, "options": {"timeout": 30000}},
                 )
                 if run_response.status_code not in (200, 202):

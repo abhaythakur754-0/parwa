@@ -8,7 +8,7 @@ This is an extension of the existing integration flow. It does not add an agent 
 
 ## Expected Analyzer payload
 
-PARWA accepts a list under `data_requirements`, `information_requirements`, `required_information`, `data_needs`, `requirements`, or `information_needed`. It also checks nested `work_order`, `analysis`, `result`, and `data_inventory` objects.
+PARWA accepts data requirements under `data_requirements`, `information_requirements`, `required_information`, `data_needs`, `requirements`, or `information_needed`. It separately accepts `database_requirements` and knowledge/policy gaps under `knowledge_requirements`, `knowledge_gaps`, `document_requirements`, `policy_requirements`, or `policy_gaps`. It also checks nested `work_order`, `analysis`, `result`, `data_inventory`, and `company_analysis` objects.
 
 Recommended shape:
 
@@ -52,9 +52,10 @@ The customer answer is stored as `customer_response.status`, with optional `sour
 
 ## PARWA evidence rules
 
-- A provider integration with status `verified` can satisfy a matching provider requirement.
+- A provider integration with status `verified` can satisfy a provider-only requirement. It does not prove that every requested field or write permission is available.
+- If a requirement names exact entities or fields, PARWA checks them against one verified database schema; requested fields must belong to the matching entity objects. PARWA does not combine partial evidence from unrelated tables or different databases.
+- If a requirement needs write or read/write access, schema discovery alone is insufficient. PARWA keeps the requirement open until the relevant operation permission is verified.
 - Legacy `active` or `connected` provider rows are displayed as connected but needing verification; they are not promoted to `already_connected`.
-- A database connection can satisfy a requirement when its status is `verified` and all declared data entities are found in the sanitized schema metadata.
 - Schema discovery is evidence of structure found at discovery time. It does not prove every current read/write capability or data freshness.
 - An analyser recommendation, customer answer, provider catalogue entry, or unverified connection is never enough to mark a requirement as already connected.
 - All requirement reads and updates are scoped to the authenticated user's `company_id`; only owners/admins can use the checklist endpoints.
