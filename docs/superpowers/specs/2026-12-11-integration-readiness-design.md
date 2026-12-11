@@ -1,7 +1,7 @@
 # PARWA Integration Readiness Design
 
 **Date:** 2026-12-11  
-**Status:** Implementation and automated verification complete on branch `two`; live provider verification remains blocked by Superglue result evidence
+**Status:** Archive integration and automated verification complete on branch `two`; live archive-backed provider verification is blocked until the two archive credentials are configured in GitHub Actions and the backend runtime
 
 ## Intent
 
@@ -11,9 +11,9 @@ The user explicitly asked to continue implementation inline and complete the int
 
 ## Goals
 
-- Retrieve Superglue run-result evidence when a run ID exists, even when the run response omits `resultStorageUri`.
-- Keep provider verification fail-closed when Superglue does not return an HTTP response status.
-- Give administrators a clear action when the deployed Superglue runtime does not retain run results.
+- Send the Superglue run-result callback to the existing `sg-queue` archive and retrieve evidence by run ID, even when the Superglue run response omits `resultStorageUri` or step HTTP metadata.
+- Validate the archive run ID, temporary tool ID, execution status, provider-step success, and HTTP evidence before marking a provider verified.
+- Keep provider verification fail-closed when archive credentials/evidence are missing, unauthorized, malformed, or inconsistent.
 - Require PARWA verification evidence, not a generic `active` or `connected` label, before treating a CRM or helpdesk source as connected.
 - Include supported helpdesk providers in CRM-first onboarding and recognize verified Intercom as a support source.
 - Hold the wider integration catalogue until the verified CRM's CRM Analyser request has settled; expose the catalogue after success or error so users retain a fallback.
@@ -35,7 +35,7 @@ The user explicitly asked to continue implementation inline and complete the int
 
 1. **Trust run-level success.** Rejected: a successful Superglue orchestration run does not prove that the provider accepted credentials.
 2. **Bypass Superglue and call each provider directly from PARWA.** Rejected: duplicates provider-specific auth behavior and bypasses the integration runtime.
-3. **Use the Superglue run-results endpoint whenever a run ID exists, and retain fail-closed behavior if evidence is still absent.** Chosen: smallest change consistent with the existing architecture and security contract.
+3. **Use the existing `sg-queue` archive webhook and retrieval contract whenever a run ID exists, and retain fail-closed behavior if evidence is still absent.** Chosen: it reuses the archive already provisioned by the owner and avoids depending on the OSS Superglue `/v1/runs/{id}/results` endpoint.
 
 ### CRM catalogue timing
 
@@ -59,14 +59,16 @@ The user explicitly asked to continue implementation inline and complete the int
 
 ## Acceptance Criteria
 
-- A run with a run ID and no storage URI still attempts `GET /v1/runs/{runId}/results`.
-- If results are absent or HTTP status is missing, provider verification remains false and the API returns actionable Superglue runtime guidance.
+- A provider run supplies `options.webhookUrl` for `POST /sgq/run-results/ingest?token=...`, then retrieves `GET /sgq/run-results/{runId}` with the separate archive bearer token.
+- The archive record must match the requested run ID and temporary tool ID, and show successful run/provider-step state.
+- Explicit HTTP 2xx is accepted; inferred 2xx is accepted only with `httpStatusClass=2xx` and `source=step-success-implies-2xx`. Exact non-2xx statuses remain failures.
+- Missing archive credentials, unavailable/unauthorized/malformed records, identity mismatch, or cleanup failure never mark the provider verified.
 - An `active` CRM record with `is_verified == false` does not unlock CRM Analyser or the full catalogue.
 - The full catalogue remains hidden while the first CRM Analyser request is pending and becomes available after success or error.
 - Knowledge document links are tenant-validated and displayed as unverified; a provider connection or document link alone cannot satisfy a knowledge requirement.
 - Backend, frontend, browser E2E, migrations, tenant-isolation, CRM Analyser contract, and Superglue sandbox checks are run and their actual results recorded.
-- Production readiness is not claimed while live provider verification remains blocked by missing Superglue execution evidence.
+- Production readiness is not claimed until the live archive-backed synthetic provider lifecycle passes.
 
 ## External Dependencies
 
-The deployed Superglue runtime currently returns no stored run-result evidence and omits HTTP response metadata. Organization admins should look for **Store run results** under Settings → Runs or Settings → Organization, depending on deployed version. It is off by default and applies only to runs started after enabling. If the option is absent on the OSS runtime, upgrade/configure the runtime to expose stored run results or step HTTP metadata.
+The existing external `sg-queue` archive is the required evidence store. PARWA expects GitHub Actions secrets and backend runtime variables named `SUPERGLUE_ARCHIVE_INGEST_TOKEN` and `SUPERGLUE_ARCHIVE_READ_TOKEN`. The archive-only workflow run `48774295281` was blocked at preflight because both secrets were empty under those names; it made no Superglue call. Configure the two values in GitHub Actions and the backend runtime, then run the archive-only synthetic provider lifecycle once. The former **Store run results** recommendation is obsolete.
