@@ -1369,31 +1369,31 @@ never bulk-run; ESLint broken (tsc used instead).
 ## 2026-12-11 — Integrate existing sg-queue archive into provider verification
 
 **Branch, instructions, and scope**
-- Continued only on authorized branch \`two\`; no changes to \`main\`, no additional branches or worktrees.
-- Read the current \`SKILLS.md\`, \`AGENTS.md\`, \`CLAUDE.md\`, \`STATE.md\`, recent worklog entries, the archive plan, and the integration responsibility section of the architecture document.
-- Applied the PARWA planning, minimal-change, systematic-debugging, TDD, integration-contract, security/privacy, and verification workflows. Used maintainer self-review; parallel agents are prohibited by repository rules.
-- Reused the user's existing external \`sg-queue\` service. Did not rebuild the archive or change CRM Analyser.
+- Continued only on authorized branch `two`; no changes to `main`, no additional branches or worktrees.
+- Read the current `SKILLS.md`, `AGENTS.md`, `CLAUDE.md`, `STATE.md`, recent worklog entries, the archive plan, and the integration responsibility section of the architecture document.
+- Applied the PARWA planning, minimal-change, systematic-debugging, test-design, integration-contract, security/privacy, and verification workflows. A separate pre-implementation red run of the new archive-specific tests was not performed because no local checkout runner was available; the first CI run exposed stale old-contract fixtures, which were updated. Used maintainer self-review; parallel agents are prohibited by repository rules.
+- Reused the user's existing external `sg-queue` service. Did not rebuild the archive or change CRM Analyser.
 
 **Changes**
-- Updated \`backend/app/core/superglue_client.py\` to send the existing archive ingest callback URL through Superglue run options and retrieve the result from \`/sgq/run-results/<RUN_ID>\` with a separate bearer credential.
+- Updated `backend/app/core/superglue_client.py` to send the existing archive ingest callback URL through Superglue run options and retrieve the result from `/sgq/run-results/<RUN_ID>` with a separate bearer credential.
 - Bound archive evidence to the expected run ID and temporary tool ID. Validate the archived run status, provider-step success, HTTP status class/code, and documented inference source. Preserve exact failure status codes; never accept missing or mismatched evidence. Archive credentials are never logged.
 - Missing archive credentials fail before creating a temporary Superglue tool. Unauthorized, unavailable, malformed, or mismatched archive results remain unverified. Cleanup failure continues to override success.
-- Added archive contract tests in \`backend/app/tests/test_superglue_client.py\`, and updated existing provider health-check/tenant-isolation tests to mock the new archive contract.
-- Added archive credential references to \`.env.example\`, \`backend/.env.example\`, and the Render backend environment blueprint.
-- Updated \`.github/workflows/integration-sandbox.yml\` with secret-name-only preflight and an archive-only mode. That mode skips previously passed CRM Analyser, Superglue catalogue, and tenant namespace smoke checks. The synthetic provider test uses the bearer-authenticated httpbin endpoint.
+- Added archive contract tests in `backend/app/tests/test_superglue_client.py`, and updated existing provider health-check/tenant-isolation tests to mock the new archive contract.
+- Added archive credential references to `.env.example`, `backend/.env.example`, and the Render backend environment blueprint.
+- Updated `.github/workflows/integration-sandbox.yml` with secret-name-only preflight and an archive-only mode. That mode skips previously passed CRM Analyser, Superglue catalogue, and tenant namespace smoke checks. The synthetic provider test uses the bearer-authenticated httpbin endpoint.
 - Added Browser Backend E2E path exclusions for backend-only archive changes so unrelated browser tests do not rerun.
 
 **Verification**
-- CI run \`48776418110\` on exact commit \`0ae88b4b7f566834c8fbf4f4a374a22774b0ae78\`: **PASS**. Backend, frontend, and verified source-snapshot packaging jobs all completed successfully.
+- CI run `48776418110` on exact commit `0ae88b4b7f566834c8fbf4f4a374a22774b0ae78`: **PASS**. Backend, frontend, and verified source-snapshot packaging jobs all completed successfully.
   - Backend unit suite: 618 passed.
   - Security regression suite: 114 passed.
   - Mocked Superglue client contract tests: 34 passed, including archive success, explicit 404, run/tool mismatch, missing credentials, unauthorized retrieval, and cleanup failure.
   - Superglue action-safety API tests: 18 passed.
   - Integration disconnect cleanup tests: 3 passed.
   - Frontend lint, type check, build, unit suite, and CI browser smoke passed.
-- Browser Backend E2E run \`48774295304\`: **PASS**, 8 tests.
-- Archive-only live integration run \`48774295281\`: **BLOCKED at preflight** because GitHub Actions reported both \`SUPERGLUE_ARCHIVE_INGEST_TOKEN\` and \`SUPERGLUE_ARCHIVE_READ_TOKEN\` empty. The provider lifecycle step was skipped, so no Superglue call or archive request was made.
-- Historical live run \`48733993653\` remains evidence that the earlier PARWA–Superglue provider lifecycle and CRM Analyser synthetic checks passed before archive-backed strict verification. It does not prove the new archive path.
+- Browser Backend E2E run `48774295304`: **PASS**, 8 tests.
+- Archive-only live integration run `48774295281`: **BLOCKED at preflight** because GitHub Actions reported both `SUPERGLUE_ARCHIVE_INGEST_TOKEN` and `SUPERGLUE_ARCHIVE_READ_TOKEN` empty. The provider lifecycle step was skipped, so no Superglue call or archive request was made.
+- Historical live run `48733993653` remains evidence that the earlier PARWA–Superglue provider lifecycle and CRM Analyser synthetic checks passed before archive-backed strict verification. It does not prove the new archive path.
 - No customer data, live payments, or messages were used. No Builder Agent credits or separate LLM API key were used.
 
 **Remaining blocker**

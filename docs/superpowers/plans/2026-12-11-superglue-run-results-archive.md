@@ -52,7 +52,8 @@
 - Continue returning `success`, `status_code`, `result_storage_available`, and a safe human-readable message; add explicit evidence-source/status-class fields only if the caller needs them.
 
 - [x] Add focused tests for archive success evidence, exact failure status, unauthorized/missing archive, malformed response, run/tool mismatch, and cleanup failure.
-- [x] Updated stale provider-verification unit fixtures to the archive contract; CI confirmed the final focused and regression suites pass. (The first red run exposed the expected stale-contract failures.)
+- [x] Updated stale provider-verification unit fixtures to the archive contract; CI confirmed the final focused and regression suites pass.
+- [ ] A separate pre-implementation red-phase run of the new archive-specific tests was not performed because local checkout execution was unavailable.
 - [x] Add webhookUrl to the Superglue run request and retrieve the archive record by the returned run ID.
 - [x] Validate run identity and temporary tool identity before trusting evidence.
 - [x] Accept inferred 2xx only when run and provider step both succeeded and evidence source is exactly `step-success-implies-2xx`; keep numeric `status_code=None`.
