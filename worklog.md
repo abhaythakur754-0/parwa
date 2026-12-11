@@ -1400,3 +1400,13 @@ never bulk-run; ESLint broken (tsc used instead).
 - Add the two archive token values as GitHub Actions repository secrets and as backend runtime environment variables (Render backend), using the names above. Do not commit or paste the values into chat.
 - After configuration, trigger the archive-only workflow once. Confirm it receives a matching archive record and passes the synthetic bearer-authenticated provider lifecycle and cleanup. Do not rerun the already-passed CRM/Superglue smoke phases.
 - Do not mark the integration phase production-ready until this live archive-backed verification passes. OAuth-only runtime support, provider-specific write permissions, data freshness, and actual customer database access remain separately scoped limitations.
+
+## 2026-12-11 — Retry archive-only live provider verification
+
+- Confirmed branch \`two\` before action; latest code under test remains \`0ae88b4b7f566834c8fbf4f4a374a22774b0ae78\`.
+- Added a harmless comment to \`.github/workflows/integration-sandbox.yml\` and pushed commit \`0132206ad7064f4de8c570f7c38052fd9e5971ff\` with \`[archive-only]\` so the workflow runs only the new archive-backed synthetic provider lifecycle.
+- Live run \`48781585847\`: **BLOCKED** at \`Verify Superglue archive credentials are available\`. Logs show both \`SUPERGLUE_ARCHIVE_INGEST_TOKEN\` and \`SUPERGLUE_ARCHIVE_READ_TOKEN\` empty. Provider lifecycle, archive lookup, CRM Analyser, catalogue and tenant smoke steps were skipped. No Superglue API call was made and no Superglue credits were consumed.
+- The user previously confirmed archive configuration exists in their local \`.env.parwa\` (backup path \`/home/z/parwa-secrets.env\`). Neither file is mounted in this execution environment. The connected GitHub tools cannot read or set Actions secret values. No token values were requested, retrieved, logged, or committed.
+- Remaining action: set GitHub Actions secrets with the exact workflow names \`SUPERGLUE_ARCHIVE_INGEST_TOKEN\` and \`SUPERGLUE_ARCHIVE_READ_TOKEN\`, using the existing values from the local environment file; also set the same runtime variables in Render for the deployed PARWA backend. If the GitHub secrets already exist under different names, record those names and map them in the workflow without exposing values.
+- Workflow-file change also triggered CI run \`48781585834\` unintentionally; it was still running at the time this entry was written. The prior CI/browser passes were not intentionally rerun.
+- No changes to \`main\`, no additional branches or worktrees.
