@@ -7,6 +7,31 @@ import pytest
 from app.core import superglue_client
 
 
+def _archive_record(
+    run_id, tool_id, *, status_code=200, status_class="2xx",
+    source="step-http-response", success=True, run_status="success",
+    step_success=True, include_evidence=True,
+):
+    evidence = {}
+    if include_evidence:
+        if status_code is not None:
+            evidence["httpStatusCode"] = status_code
+        if status_class is not None:
+            evidence["httpStatusClass"] = status_class
+        if source is not None:
+            evidence["source"] = source
+    return {
+        "runId": run_id,
+        "success": success,
+        "data": {
+            "run": {"id": run_id, "status": run_status, "toolId": tool_id},
+            "stepResults": [{"stepId": "verify_provider", "success": step_success}],
+            "evidence": evidence,
+        },
+        "error": None,
+    }
+
+
 class _Response:
     def __init__(self, status_code, body, text=""):
         self.status_code = status_code
@@ -33,6 +58,14 @@ class _Client:
 
     async def get(self, url, **kwargs):
         self.calls.append(("GET", url, kwargs))
+        if "/sgq/run-results/" in url:
+            run_id = url.rsplit("/", 1)[-1]
+            tool_request = next(
+                (call[2].get("json") for call in self.calls
+                 if call[0] == "POST" and call[1].endswith("/v1/tools")),
+                {},
+            )
+            return _Response(200, _archive_record(run_id, (tool_request or {}).get("id", "")))
         if self.get_responses:
             return self.get_responses.pop(0)
         return _Response(404, {})
@@ -55,6 +88,8 @@ class _Client:
 
 
 def _configure(monkeypatch, calls, client):
+    monkeypatch.setenv("SUPERGLUE_ARCHIVE_INGEST_TOKEN", "test-ingest-token")
+    monkeypatch.setenv("SUPERGLUE_ARCHIVE_READ_TOKEN", "test-read-token")
     monkeypatch.setattr(superglue_client, "is_configured", lambda: True)
     monkeypatch.setattr(
         superglue_client,
@@ -150,6 +185,7 @@ async def test_custom_provider_http_probe_runs_through_tenant_superglue_tool(mon
                 return _Response(201, {"success": True, "data": {}})
             return _Response(200, {
                 "status": "success",
+                "runId": "run-probe",
                 "data": {"ok": True},
                 "stepResults": [{
                     "stepId": "verify_provider",
@@ -194,6 +230,7 @@ async def test_custom_provider_query_auth_uses_tenant_credential_reference(monke
                 return _Response(201, {"success": True, "data": {}})
             return _Response(200, {
                 "status": "success",
+                "runId": "run-query",
                 "data": {"ok": True},
                 "stepResults": [{
                     "stepId": "verify_provider",
@@ -289,6 +326,7 @@ async def test_custom_provider_success_with_empty_response_body_still_verifies(m
                 return _Response(201, {"success": True})
             return _Response(200, {
                 "status": "success",
+                "runId": "run-empty",
                 "stepResults": [{
                     "stepId": "verify_provider",
                     "success": True,
@@ -321,7 +359,23 @@ async def test_custom_provider_requires_real_2xx_http_status(monkeypatch, http_m
             step = {"stepId": "verify_provider", "success": True}
             if http_metadata is not None:
                 step["http"] = http_metadata
-            return _Response(200, {"status": "success", "stepResults": [step]})
+            return _Response(200, {"status": "success", "runId": "run-http-status", "stepResults": [step]})
+
+        async def get(self, url, **kwargs):
+            calls.append(("GET", url, kwargs))
+            if "/sgq/run-results/" not in url:
+                return _Response(404, {})
+            tool_request = next(call[2].get("json") for call in calls if call[0] == "POST" and call[1].endswith("/v1/tools"))
+            if http_metadata is None:
+                record = _archive_record("run-http-status", tool_request["id"], include_evidence=False)
+            else:
+                code = http_metadata["statusCode"]
+                record = _archive_record(
+                    "run-http-status", tool_request["id"], status_code=code,
+                    status_class=f"{code // 100}xx", success=False,
+                    run_status="failed", step_success=False,
+                )
+            return _Response(200, record)
 
     _configure(monkeypatch, calls, ProbeClient(calls))
     result = await superglue_client.verify_custom_provider_via_superglue(
