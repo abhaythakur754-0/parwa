@@ -388,3 +388,89 @@ class TestVerifyToolExists:
         with patch("app.core.superglue_client.httpx.AsyncClient", side_effect=Exception("network")):
             from app.core.superglue_client import verify_tool_exists
             assert await verify_tool_exists("refund-tool", tenant_id="tenant-test") is False
+
+# ── Provider verification result retrieval ──
+
+
+class TestCustomProviderVerificationResults:
+    @pytest.mark.asyncio
+    async def test_looks_up_run_results_when_storage_uri_is_omitted(self):
+        from app.core.superglue_client import verify_custom_provider_via_superglue
+
+        create_response = MagicMock(status_code=201)
+        run_response = MagicMock(status_code=200)
+        run_response.json.return_value = {
+            "status": "success",
+            "runId": "run-without-storage-uri",
+            "stepResults": [{"stepId": "verify_provider", "success": True}],
+            "data": {"statusCode": None, "stepSuccess": True},
+        }
+        results_response = MagicMock(status_code=200)
+        results_response.json.return_value = {
+            "stepResults": [{
+                "stepId": "verify_provider",
+                "success": True,
+                "http": {"statusCode": 200},
+            }],
+        }
+        delete_response = MagicMock(status_code=204)
+
+        with patch("app.core.superglue_client.httpx.AsyncClient") as client_factory:
+            client = AsyncMock()
+            client.__aenter__ = AsyncMock(return_value=client)
+            client.__aexit__ = AsyncMock(return_value=False)
+            client.post = AsyncMock(side_effect=[create_response, run_response])
+            client.get = AsyncMock(return_value=results_response)
+            client.delete = AsyncMock(return_value=delete_response)
+            client_factory.return_value = client
+
+            result = await verify_custom_provider_via_superglue(
+                system_id="custom-provider",
+                tenant_id="tenant-test",
+                test_url="https://provider.example.test/health",
+                auth_type="bearer",
+                credentials={"api_key": "synthetic-provider-key"},
+            )
+
+        assert result["success"] is True
+        assert result["status_code"] == 200
+        client.get.assert_awaited_once()
+        assert client.get.await_args.args[0].endswith(
+            "/v1/runs/run-without-storage-uri/results"
+        )
+
+    @pytest.mark.asyncio
+    async def test_missing_run_results_still_fails_closed_without_http_evidence(self):
+        from app.core.superglue_client import verify_custom_provider_via_superglue
+
+        create_response = MagicMock(status_code=201)
+        run_response = MagicMock(status_code=200)
+        run_response.json.return_value = {
+            "status": "success",
+            "runId": "run-results-unavailable",
+            "stepResults": [{"stepId": "verify_provider", "success": True}],
+            "data": {"statusCode": None, "stepSuccess": True},
+        }
+        results_response = MagicMock(status_code=404)
+        delete_response = MagicMock(status_code=204)
+
+        with patch("app.core.superglue_client.httpx.AsyncClient") as client_factory:
+            client = AsyncMock()
+            client.__aenter__ = AsyncMock(return_value=client)
+            client.__aexit__ = AsyncMock(return_value=False)
+            client.post = AsyncMock(side_effect=[create_response, run_response])
+            client.get = AsyncMock(return_value=results_response)
+            client.delete = AsyncMock(return_value=delete_response)
+            client_factory.return_value = client
+
+            result = await verify_custom_provider_via_superglue(
+                system_id="custom-provider",
+                tenant_id="tenant-test",
+                test_url="https://provider.example.test/health",
+                auth_type="bearer",
+                credentials={"api_key": "synthetic-provider-key"},
+            )
+
+        assert result["success"] is False
+        assert result["status_code"] is None
+        client.get.assert_awaited_once()
