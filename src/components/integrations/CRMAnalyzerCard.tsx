@@ -145,12 +145,14 @@ interface CRMAnalyzerCardProps {
     connectionGuidance?: string,
   ) => void;
   compact?: boolean;
+  onAnalysisSettled?: () => void;
 }
 
-export function CRMAnalyzerCard({ 
-  companyId, 
+export function CRMAnalyzerCard({
+  companyId,
   onConnect,
-  compact = false 
+  compact = false,
+  onAnalysisSettled,
 }: CRMAnalyzerCardProps) {
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -225,8 +227,9 @@ export function CRMAnalyzerCard({
     } finally {
       setLoading(false);
       setAnalyzing(false);
+      onAnalysisSettled?.();
     }
-  }, [companyId]);
+  }, [companyId, onAnalysisSettled]);
 
   // Load the latest completed result once; do not start a new LLM analysis
   // on every dashboard render or repeatedly retry after a failed request.
