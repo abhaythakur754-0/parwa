@@ -30,6 +30,9 @@ test('new customer starts with CRM-only choices and does not see the wider catal
 
   const search = page.getByPlaceholder('Search integrations...');
   await expect(page.getByTestId('integration-card-hubspot')).toBeVisible();
+  await expect(page.getByTestId('integration-card-zendesk')).toBeVisible();
+  await expect(page.getByTestId('integration-card-freshdesk')).toBeVisible();
+  await expect(page.getByTestId('integration-card-intercom')).toBeVisible();
   await search.fill('Shopify');
   await expect(page.getByTestId('integration-card-shopify')).toHaveCount(0);
   await expect(page.getByText(/No integrations match/i)).toBeVisible();
@@ -160,6 +163,46 @@ test('customer connects and verifies a CRM before CRM analysis reveals the wider
   await expect(gmailCard.getByRole('button', { name: /Connect with Gmail|Save & Verify/i })).toHaveCount(0);
   expect(superglueCreateRequests).toBe(0);
   expect(oauthPopups).toBe(0);
+});
+
+test('a verified native helpdesk source can unlock CRM analysis', async ({ page, context }) => {
+  const { accessToken, user } = seedAuthenticatedUser(context);
+  await context.addCookies([{ name: 'parwa_at', value: accessToken, url: 'http://localhost:3000', httpOnly: true, sameSite: 'Lax' }]);
+  await page.addInitScript((profile) => window.localStorage.setItem('parwa_user', JSON.stringify(profile)), user);
+
+  await page.route('**/api/integrations', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: [{ id: 'intercom-verified', type: 'intercom', name: 'Intercom', status: 'verified', is_verified: true }],
+    });
+  });
+  await page.route('**/api/integrations/analyze/stored', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        company_id: user.company_id,
+        analyzed_at: '2026-12-11T00:00:00Z',
+        connected_integrations: [{ type: 'intercom', name: 'Intercom', status: 'verified' }],
+        data_profile: { total_tickets: 4 },
+        detected_gaps: [],
+        recommendations: [],
+        analysis_summary: 'Intercom support analysis is complete.',
+      },
+    });
+  });
+  await page.route('**/api/superglue/systems', async (route) => {
+    await route.fulfill({ status: 200, json: { systems: [] } });
+  });
+  await page.route('**/api/superglue/systems/catalog', async (route) => {
+    await route.fulfill({ status: 200, json: { systems: [] } });
+  });
+
+  await page.goto('/dashboard/integrations');
+  await expect(page.getByRole('heading', { name: 'Recommendations from your CRM analysis' })).toBeVisible();
+  await expect(page.getByText('Intercom support analysis is complete.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Your integrations' })).toBeVisible();
+  await expect(page.getByTestId('integration-card-shopify')).toBeVisible();
 });
 
 test('CRM Analyser failure reveals the wider catalogue as a fallback', async ({ page, context }) => {
