@@ -143,7 +143,7 @@ test('customer connects and verifies a CRM before CRM analysis reveals the wider
   await apiKeyInput.fill('e2e-hubspot-token');
   await hubspotCard.getByRole('button', { name: 'Save & Verify' }).click();
 
-  await expect(page.getByRole('heading', { name: 'Analyzing Your Setup...' })).toBeVisible();
+  await expect(page.getByText('Analyzing Your Setup...', { exact: true })).toBeVisible();
   await expect.poll(() => analyzerRequests).toBe(1);
   await expect(page.getByTestId('integration-card-shopify')).toBeHidden();
 
@@ -169,15 +169,33 @@ test('customer can connect, verify, reload, and disconnect a catalogue provider 
 
   // Isolated provider fixture: this verifies the complete dashboard/API hand-off
   // without pretending that a customer provider's real credentials were checked.
-  let connectedSystem: { id: string; name: string; metadata: { local_status: string; auth_type: string } } | null = null;
+  let connectedSystem: { id: string; name: string; metadata: { local_status: string; local_verified?: boolean; auth_type: string } } | null = null;
   let submittedCredentials: Record<string, unknown> | null = null;
 
   await page.route('**/api/integrations', async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
     await route.fulfill({
       status: 200,
-      json: [{ id: 'hubspot-e2e', type: 'hubspot', name: 'HubSpot E2E', status: 'active' }],
+      json: [{ id: 'hubspot-e2e', type: 'hubspot', name: 'HubSpot E2E', status: 'verified', is_verified: true, is_crm: true }],
     });
+  });
+  await page.route('**/api/integrations/analyze/stored', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        company_id: user.company_id,
+        analyzed_at: '2026-12-11T00:00:00Z',
+        connected_integrations: [{ type: 'hubspot', name: 'HubSpot E2E', status: 'verified' }],
+        data_profile: { total_tickets: 4 },
+        detected_gaps: [],
+        recommendations: [],
+        analysis_summary: 'The connected CRM analysis is complete.',
+      },
+    });
+  });
+  await page.route('**/api/integrations/requirements', async (route) => {
+    await route.fulfill({ status: 200, json: { requirements: [], available_documents: [] } });
   });
   await page.route('**/api/superglue/systems/catalog', async (route) => {
     await route.fulfill({
@@ -213,7 +231,10 @@ test('customer can connect, verify, reload, and disconnect a catalogue provider 
     });
   });
   await page.route('**/api/superglue/systems/sendgrid/test', async (route) => {
-    if (connectedSystem) connectedSystem.metadata.local_status = 'verified';
+    if (connectedSystem) {
+      connectedSystem.metadata.local_status = 'verified';
+      connectedSystem.metadata.local_verified = true;
+    }
     await route.fulfill({ status: 200, json: { system_id: 'sendgrid', works: true, message: 'Fixture credentials verified' } });
   });
   await page.route('**/api/superglue/systems/sendgrid', async (route) => {
@@ -333,7 +354,7 @@ test('customer can link a completed knowledge document without falsely verifying
   });
 
   await page.goto('/dashboard/integrations');
-  await expect(page.getByRole('heading', { name: 'Information your support team needs' })).toBeVisible();
+  await expect(page.getByText('Information your support team needs', { exact: true })).toBeVisible();
   await page.getByRole('checkbox', { name: 'Link Refund Policy.pdf to Refund policy' }).check();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
 
