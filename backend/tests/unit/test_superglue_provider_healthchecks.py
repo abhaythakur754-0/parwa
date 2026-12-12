@@ -373,7 +373,7 @@ async def test_custom_superglue_provider_verification_reads_http_status_from_out
 
 
 @pytest.mark.asyncio
-async def test_custom_superglue_provider_verification_accepts_explicit_step_success_without_result_storage_uri(monkeypatch):
+async def test_custom_superglue_provider_verification_rejects_missing_http_status_without_result_storage_uri(monkeypatch):
     from app.core import superglue_client
 
     captured = {"get_urls": []}
@@ -433,18 +433,18 @@ async def test_custom_superglue_provider_verification_accepts_explicit_step_succ
         credentials={"api_key": "synthetic-token"},
     )
 
-    assert result["success"] is True
+    assert result["success"] is False
     assert result["status_code"] is None
-    assert result["evidence_source"] == "superglue-step-success"
+    assert result["evidence_source"] is None
     assert result["result_storage_available"] is False
     assert captured["get_urls"] == [
         "https://superglue.example/v1/runs/run-no-uri/results"
     ]
-    assert "verified through Superglue" in result["message"]
+    assert "HTTP response evidence" in result["message"]
 
 
 @pytest.mark.asyncio
-async def test_custom_superglue_provider_verification_accepts_step_success_without_numeric_http_status(monkeypatch):
+async def test_custom_superglue_provider_verification_rejects_step_success_without_numeric_http_status(monkeypatch):
     from app.core import superglue_client
 
     class FakeResponse:
@@ -498,10 +498,10 @@ async def test_custom_superglue_provider_verification_accepts_step_success_witho
         credentials={"api_key": "synthetic-token"},
     )
 
-    assert result["success"] is True
+    assert result["success"] is False
     assert result["status_code"] is None
-    assert result["evidence_source"] == "superglue-step-success"
-    assert result["message"] == "Provider authentication verified through Superglue"
+    assert result["evidence_source"] is None
+    assert "http_status=unknown" in result["message"]
 
 
 @pytest.mark.asyncio
