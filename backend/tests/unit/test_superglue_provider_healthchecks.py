@@ -501,7 +501,7 @@ async def test_custom_superglue_provider_verification_accepts_step_success_witho
     assert result["success"] is True
     assert result["status_code"] is None
     assert result["evidence_source"] == "superglue-step-success"
-    assert "http_status=unknown" in result["message"]
+    assert result["message"] == "Provider authentication verified through Superglue"
 
 
 @pytest.mark.asyncio
