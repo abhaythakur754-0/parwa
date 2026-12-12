@@ -108,6 +108,9 @@ def _use_real_service_encryption(monkeypatch):
     monkeypatch.setattr(token_encryption, "get_fernet", lambda: fernet)
     monkeypatch.setattr("app.services.custom_connector_service.encrypt_token", token_encryption.encrypt_token)
     monkeypatch.setattr("app.services.custom_connector_service.decrypt_token", token_encryption.decrypt_token)
+    from app.security import custom_connector_credentials
+    monkeypatch.setattr(custom_connector_credentials, "encrypt_token", token_encryption.encrypt_token)
+    monkeypatch.setattr(custom_connector_credentials, "decrypt_token", token_encryption.decrypt_token)
     return token_encryption
 
 
@@ -117,6 +120,10 @@ def test_create_connector_persists_only_fernet_credentials(monkeypatch):
     token_encryption = _use_real_service_encryption(monkeypatch)
     db = _ServiceDB()
     service = CustomConnectorService(db)
+    monkeypatch.setattr(
+        "app.services.custom_connector_service.validate_public_https_url",
+        lambda url, allowed_ports=(443,): url,
+    )
     service._test_connector_connection = lambda **kwargs: {"success": True}
     payload = {"api_key": "create-secret-value", "header_name": "X-Key"}
     result = service.create_connector(
@@ -129,8 +136,8 @@ def test_create_connector_persists_only_fernet_credentials(monkeypatch):
     assert integration.credentials_encrypted.startswith("gAAAAA")
     assert connector.auth_config_encrypted.startswith("gAAAAA")
     assert integration.credentials_encrypted == connector.auth_config_encrypted
-    assert token_encryption.decrypt_token(integration.credentials_encrypted) == json.dumps(payload)
-    assert token_encryption.decrypt_token(connector.auth_config_encrypted) == json.dumps(payload)
+    assert json.loads(token_encryption.decrypt_token(integration.credentials_encrypted)) == payload
+    assert json.loads(token_encryption.decrypt_token(connector.auth_config_encrypted)) == payload
     assert result["auth_config"]["api_key"] == "crea****"
 
 
@@ -163,5 +170,5 @@ def test_update_connector_replaces_both_credential_copies_with_fernet(monkeypatc
     expected = json.dumps({"api_key": "updated-secret-value"})
     assert integration.credentials_encrypted.startswith("gAAAAA")
     assert connector.auth_config_encrypted == integration.credentials_encrypted
-    assert token_encryption.decrypt_token(integration.credentials_encrypted) == expected
-    assert token_encryption.decrypt_token(connector.auth_config_encrypted) == expected
+    assert json.loads(token_encryption.decrypt_token(integration.credentials_encrypted)) == json.loads(expected)
+    assert json.loads(token_encryption.decrypt_token(connector.auth_config_encrypted)) == json.loads(expected)

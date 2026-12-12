@@ -25,6 +25,7 @@ from app.logger import get_logger
 from app.security.custom_connector_credentials import decrypt_auth_config, encrypt_auth_config
 from app.security.outbound_url import request_public_https_url, validate_public_https_url
 from database.models.integration import Integration, RESTConnector
+from shared.utils.token_encryption import decrypt_token, encrypt_token
 
 logger = get_logger("custom_connector_service")
 
@@ -36,6 +37,54 @@ MAX_ACTIONS_PER_CONNECTOR = 50
 
 # Valid HTTP methods for custom actions
 VALID_ACTION_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
+
+
+def load_connector_auth_config(connector: RESTConnector, db: Session) -> Dict[str, Any]:
+    """Load a connector's encrypted credentials and upgrade legacy plaintext rows.
+
+    Kept as a compatibility entry point for the existing connector client.
+    When a legacy row is upgraded, update the matching tenant's Integration
+    credential copy as well so the two stored values cannot drift.
+    """
+    raw_value = connector.auth_config_encrypted
+    if not raw_value:
+        return {}
+
+    plaintext = decrypt_token(raw_value)
+    if plaintext is not None:
+        try:
+            config = json.loads(plaintext)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Stored connector credentials are invalid") from exc
+    else:
+        if raw_value.startswith("gAAAAA"):
+            raise ValueError("Stored connector credentials cannot be decrypted")
+        try:
+            config = json.loads(raw_value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Stored connector credentials cannot be decrypted") from exc
+        if not isinstance(config, dict):
+            raise ValueError("Stored connector credentials must be a JSON object")
+
+        encrypted = encrypt_token(json.dumps(config))
+        if not encrypted:
+            raise RuntimeError("Connector credential encryption returned an empty value")
+        connector.auth_config_encrypted = encrypted
+
+        integration_id = getattr(connector, "integration_id", None)
+        company_id = getattr(connector, "company_id", None)
+        if integration_id and company_id:
+            integration = db.query(Integration).filter(
+                Integration.id == integration_id,
+                Integration.company_id == str(company_id),
+            ).first()
+            if integration is not None:
+                integration.credentials_encrypted = encrypted
+        db.flush()
+
+    if not isinstance(config, dict):
+        raise ValueError("Stored connector credentials must be a JSON object")
+    return config
 
 
 class CustomConnectorService:
