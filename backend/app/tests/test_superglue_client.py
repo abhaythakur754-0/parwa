@@ -441,7 +441,7 @@ class TestCustomProviderVerificationResults:
         )
 
     @pytest.mark.asyncio
-    async def test_accepts_explicit_successful_request_step_when_numeric_http_metadata_is_omitted(self):
+    async def test_rejects_explicit_successful_request_step_when_numeric_http_metadata_is_omitted(self):
         from app.core.superglue_client import verify_custom_provider_via_superglue
 
         create_response = MagicMock(status_code=201)
@@ -472,8 +472,9 @@ class TestCustomProviderVerificationResults:
                 credentials={"api_key": "synthetic-provider-key"},
             )
 
-        assert result["success"] is True
+        assert result["success"] is False
         assert result["status_code"] is None
-        assert result["evidence_source"] == "superglue-step-success"
+        assert result["evidence_source"] is None
         assert result["result_storage_available"] is False
+        assert "HTTP response evidence" in result["message"]
         client.get.assert_awaited_once()
