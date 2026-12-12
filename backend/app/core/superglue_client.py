@@ -1592,13 +1592,12 @@ async def verify_custom_provider_via_superglue(
                 # A successful tool run alone is insufficient when the runtime
                 # omits the request step's HTTP response metadata.
                 http_status_valid = status_code is not None and 200 <= status_code < 300
-                # Successful Superglue request-step execution is the 2xx signal
-                # when this OSS runtime omits optional numeric HTTP metadata.
-                inferred_http_success = status_code is None and step_success is True
+                # A successful orchestration/request-step flag is not proof of
+                # provider authentication. Require an observed numeric HTTP 2xx.
                 success = (
                     run_status in {"success", "completed"}
                     and step_success is True
-                    and (http_status_valid or inferred_http_success)
+                    and http_status_valid
                 )
                 failure_detail = ""
                 for candidate in (
@@ -1635,7 +1634,7 @@ async def verify_custom_provider_via_superglue(
                 result.update({
                     "success": success,
                     "status_code": status_code,
-                    "evidence_source": "superglue-step-success" if inferred_http_success and success else ("http-status" if status_code is not None else None),
+                    "evidence_source": "http-status" if status_code is not None else None,
                     "result_storage_available": result_storage_available,
                     "message": (
                         "Provider authentication verified through Superglue"
