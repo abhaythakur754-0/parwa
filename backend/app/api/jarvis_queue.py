@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from database.base import get_db
 from database.models.core import User
-from database.models.jarvis import JarvisMessageQueue
+from database.models.jarvis import JarvisMessageQueue, JarvisSession
 
 logger = logging.getLogger("parwa.api.jarvis_queue")
 
@@ -90,6 +90,14 @@ async def enqueue_message(
     which froze when 3+ users chatted concurrently due to sync DB calls
     blocking the event loop.
     """
+    # Reject missing or foreign sessions before reading or mutating the shared queue.
+    owned_session = db.query(JarvisSession.id).filter(
+        JarvisSession.id == body.session_id,
+        JarvisSession.user_id == str(user.id),
+    ).first()
+    if owned_session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+
     message_id = str(uuid4())
 
     # Calculate queue position (how many pending messages are ahead)
