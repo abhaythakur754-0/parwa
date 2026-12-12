@@ -1,9 +1,44 @@
 name: PARWA Integration Production Readiness
 # Provider-only live retry mode (kept as workflow documentation).
-# Runs live integration checks when integration code changes on branch two,
+# Runs live integration checks on main when integration code changes,
 # or on manual dispatch. Builder Agent and customer data are never used.
 # Synthetic Superglue systems/tools are removed after read-only probes.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/integration-sandbox.yml"
+      - "backend/app/api/crm_webhooks.py"
+      - "backend/app/api/integrations.py"
+      - "backend/app/api/superglue_actions.py"
+      - "backend/app/api/superglue_systems.py"
+      - "backend/app/api/webhooks.py"
+      - "backend/app/core/crm_analyser_client.py"
+      - "backend/app/core/custom_provider_healthcheck.py"
+      - "backend/app/core/external_tool_bus.py"
+      - "backend/app/core/integration_*.py"
+      - "backend/app/core/schema_metadata.py"
+      - "backend/app/core/superglue_*.py"
+      - "backend/app/security/custom_connector_credentials.py"
+      - "backend/app/security/outbound_url.py"
+      - "backend/app/services/crm_resolution_service.py"
+      - "backend/app/services/custom_connector_service.py"
+      - "backend/app/services/integration_*.py"
+      - "backend/app/services/openapi_importer_service.py"
+      - "backend/app/services/superglue_action_service.py"
+      - "backend/app/services/webhook_service.py"
+      - "backend/database/alembic/versions/057_webhook_tenant_idempotency.py"
+      - "backend/database/alembic/versions/058_integration_requirements.py"
+      - "backend/app/tests/test_*integration*.py"
+      - "backend/app/tests/test_superglue_*.py"
+      - "backend/tests/unit/test_*integration*.py"
+      - "backend/tests/unit/test_*superglue*.py"
+      - "backend/tests/unit/test_*custom_connector*.py"
+      - "backend/tests/unit/test_*webhook*.py"
+      - "scripts/superglue_*.py"
+      - "backend/scripts/parwa_superglue_api_e2e.py"
+      - "backend/scripts/provider_sandbox_smoke.py"
   workflow_dispatch:
     inputs:
       provider_only:

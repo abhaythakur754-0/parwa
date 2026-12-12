@@ -31,14 +31,28 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 logger = logging.getLogger("parwa.remote_builder")
 
-# Builder service URL (migrated 2026-10-09 from preview-chat-ac11d6a7… which died).
-# Live-verified: /api/health 200, service=parwa-builder-agent v1.0.0.
-# NOTE: that deployment currently runs auth:open + llm_ready:false — owner must
-# configure LLM keys in .env.secrets there; our X-API-Key is sent regardless.
+# Runtime defaults for the current Builder Agent deployment.
+# Environment variables can override these for other environments.
 DEFAULT_BUILDER_URL = "https://p11668uhxhd1-d.space-z.ai"
+
+
+class RemoteBuilderError(RuntimeError):
+    """Builder request failure with explicit retry-safety information."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        outcome_ambiguous: bool = False,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.outcome_ambiguous = outcome_ambiguous
+        self.retryable = retryable
 
 # ── Auth (Builder service enforces X-API-Key on all non-health routes) ──
 
@@ -46,7 +60,7 @@ DEFAULT_BUILDER_URL = "https://p11668uhxhd1-d.space-z.ai"
 def _builder_headers() -> Dict[str, str]:
     """Headers for Builder service requests.
 
-    BUILDER_API_KEY is the only credential source; missing credentials fail closed.
+    BUILDER_API_KEY from the environment overrides the configured runtime default.
     Tenant scoping rides in the request body (tenant_id), no extra header needed.
     """
     key = os.environ.get("BUILDER_API_KEY", "").strip()
@@ -56,12 +70,35 @@ def _builder_headers() -> Dict[str, str]:
 
 
 def get_builder_url() -> str:
-    """Get the Builder service URL.
+    """Get the configured Builder URL or the current deployment default.
 
-    Uses BUILDER_SERVICE_URL env var if set, otherwise defaults to the
-    hardcoded public URL (user doesn't need to add env var on Render).
+    BUILDER_SERVICE_URL is the canonical runtime override. BUILDER_API_URL
+    remains accepted for compatibility with existing deployments.
     """
-    return os.environ.get("BUILDER_SERVICE_URL", DEFAULT_BUILDER_URL).rstrip("/")
+    url = (
+        os.environ.get("BUILDER_SERVICE_URL")
+        or os.environ.get("BUILDER_API_URL")
+        or DEFAULT_BUILDER_URL
+    ).strip()
+    if not url:
+        raise RuntimeError(
+            "BUILDER_SERVICE_URL (or BUILDER_API_URL) is required; "
+            "remote Builder calls are disabled."
+        )
+    url = url.rstrip("/")
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme.lower() != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError(
+            "BUILDER_SERVICE_URL must be a valid HTTPS base URL without embedded credentials."
+        )
+    return url
 
 
 async def call_remote_builder(
@@ -96,7 +133,11 @@ async def call_remote_builder(
     """
     import httpx
 
+    # Validate operator configuration before opening a network request.
+    # A missing URL or key is a definite configuration error, not a reason
+    # to retry a mutating Builder operation.
     url = f"{get_builder_url()}/api/build"
+    headers = _builder_headers()
     payload = {
         "tenant_id": tenant_id,
         "kb_context": kb_context,
@@ -114,7 +155,7 @@ async def call_remote_builder(
             r = await client.post(
                 url,
                 json=payload,
-                headers=_builder_headers(),
+                headers=headers,
             )
             r.raise_for_status()
             result = r.json()
@@ -127,16 +168,34 @@ async def call_remote_builder(
         )
         return result
 
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as exc:
+        # The Builder may have completed the build before the response timed
+        # out. Replaying this POST could create a duplicate agent.
         logger.error("remote_builder_timeout tenant=%s capability=%s", tenant_id[:8], capability)
-        raise RuntimeError(f"Builder service timed out after {timeout}s")
+        raise RemoteBuilderError(
+            f"Builder service timed out after {timeout}s; outcome requires reconciliation.",
+            outcome_ambiguous=True,
+        ) from exc
     except httpx.HTTPStatusError as exc:
-        logger.error("remote_builder_http_error status=%s body=%s",
-                     exc.response.status_code, exc.response.text[:200])
-        raise RuntimeError(f"Builder service returned {exc.response.status_code}: {exc.response.text[:200]}")
+        status_code = exc.response.status_code
+        logger.error(
+            "remote_builder_http_error status=%s body=%s",
+            status_code,
+            exc.response.text[:200],
+        )
+        raise RemoteBuilderError(
+            f"Builder service returned {status_code}: {exc.response.text[:200]}",
+            outcome_ambiguous=status_code >= 500 or status_code == 408,
+            retryable=status_code == 429,
+        ) from exc
     except Exception as exc:
+        # Transport failures after POST begins do not tell us whether the
+        # remote service accepted the build request.
         logger.error("remote_builder_failed: %s", str(exc)[:200])
-        raise RuntimeError(f"Builder service unreachable: {str(exc)[:200]}")
+        raise RemoteBuilderError(
+            f"Builder service outcome is unknown; reconcile before retrying: {str(exc)[:200]}",
+            outcome_ambiguous=True,
+        ) from exc
 
 
 async def build_agent_with_fallback(
@@ -167,17 +226,25 @@ async def build_agent_with_fallback(
             )
         except RuntimeError as exc:
             last_error = exc
-            if attempt < max_retries:
-                logger.warning(
-                    "remote_builder_retry attempt=%d/%d capability=%s err=%s",
-                    attempt + 1, max_retries, capability, str(exc)[:100],
-                )
-                await asyncio.sleep(3)  # wait 3s before retry
-            else:
+            if getattr(exc, "outcome_ambiguous", False):
                 logger.error(
-                    "remote_builder_failed_after_retries capability=%s err=%s",
-                    capability, str(exc)[:200],
+                    "remote_builder_ambiguous_no_retry capability=%s err=%s",
+                    capability,
+                    str(exc)[:200],
                 )
+                raise
+            if not getattr(exc, "retryable", False) or attempt >= max_retries:
+                logger.error(
+                    "remote_builder_not_retried capability=%s err=%s",
+                    capability,
+                    str(exc)[:200],
+                )
+                raise
+            logger.warning(
+                "remote_builder_retry attempt=%d/%d capability=%s err=%s",
+                attempt + 1, max_retries, capability, str(exc)[:100],
+            )
+            await asyncio.sleep(3)  # wait 3s before retry
 
-    # All retries failed — no local fallback (local builder code deleted)
+    # All explicitly retryable attempts failed — no local fallback is performed.
     raise last_error

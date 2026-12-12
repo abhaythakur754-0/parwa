@@ -347,46 +347,66 @@ def _maker_bridge_action(action: str, knowledge: str, crm_data: Dict) -> str:
 
 
 async def _execute_real_refund(
-    tenant_id: str, details: Dict, crm_data: Dict,
+    tenant_id: str, details: Dict, crm_data: Dict, ticket_id: str = "",
 ) -> Dict[str, Any]:
-    """Execute a REAL refund via Stripe API using the tenant's stored credentials.
+    """Execute one tenant-scoped Stripe refund with durable idempotency.
 
-    This calls the Stripe Refunds API to actually move money back to the
-    customer's card. The tenant must have Stripe connected via the
-    integration catalog (credentials stored in the integrations table).
-
-    Returns:
-        Dict with: success (bool), amount (float), refund_id (str), error (str)
+    The reservation is committed before Stripe is called. A failed or
+    ambiguous reservation is retained so pipeline retries cannot issue a
+    second refund for the same ticket.
     """
-    import httpx
+    import hashlib
+    from sqlalchemy import text
     from database.base import SessionLocal
     from app.services.integration_service import IntegrationService
+    from app.core.providers.payment_stripe import StripeProvider
 
-    # Extract refund details from the action details or CRM data
     amount = details.get("amount", 0)
     payment_intent_id = details.get("payment_intent_id", "")
-    order_id = details.get("order_id", "")
     charge_id = details.get("charge_id", "")
 
-    # Try to find the payment_intent_id from CRM/ecommerce data
+    if not tenant_id or not ticket_id:
+        return {
+            "success": False,
+            "amount": amount or 0,
+            "refund_id": "",
+            "error": "Tenant and ticket context are required for a safe refund",
+        }
+
     if not payment_intent_id and crm_data:
         orders = crm_data.get("ecommerce_orders")
-        if orders:
-            if isinstance(orders, list) and len(orders) > 0:
-                order = orders[0] if isinstance(orders[0], dict) else {}
-                payment_intent_id = order.get("payment_intent_id", "") or order.get("transaction_id", "")
-                if not amount:
-                    amount = order.get("total_price", 0) or order.get("amount", 0)
+        if isinstance(orders, list) and orders and isinstance(orders[0], dict):
+            order = orders[0]
+            payment_intent_id = order.get("payment_intent_id", "") or order.get("transaction_id", "")
+            charge_id = order.get("charge_id", "") or charge_id
+            if not amount:
+                amount = order.get("total_price", 0) or order.get("amount", 0)
 
     if not amount or float(amount) <= 0:
         return {"success": False, "amount": 0, "refund_id": "", "error": "No refund amount specified"}
 
-    # Load the tenant's Stripe credentials
+    if not payment_intent_id and not charge_id:
+        return {
+            "success": False,
+            "amount": amount,
+            "refund_id": "",
+            "error": "A Stripe payment intent or charge ID is required",
+        }
+
+    # Include the tenant in the digest so the same ticket ID in two tenants
+    # cannot share a provider idempotency key.
+    key_material = f"{tenant_id}:{ticket_id}:stripe.execute_refund"
+    idempotency_key = "parwa-refund-" + hashlib.sha256(key_material.encode("utf-8")).hexdigest()
+
     db = SessionLocal()
+    reservation_created = False
     try:
         if getattr(db, "bind", None) and db.bind.dialect.name == "postgresql":
-            from sqlalchemy import text
-            db.execute(text("SELECT set_config('app.current_tenant_id', :tenant_id, true)"), {"tenant_id": str(tenant_id)})
+            db.execute(
+                text("SELECT set_config('app.current_tenant_id', :tenant_id, true)"),
+                {"tenant_id": str(tenant_id)},
+            )
+
         service = IntegrationService(db)
         creds = service.get_credential_config(tenant_id, "stripe")
         if not creds or not creds.get("api_key"):
@@ -397,57 +417,139 @@ async def _execute_real_refund(
                 "error": "Stripe not connected — tenant has not provided Stripe API key",
             }
 
-        stripe_key = creds["api_key"]
-
-        # Call Stripe Refunds API
-        # https://stripe.com/docs/api/refunds/create
-        refund_payload = {
-            "amount": int(float(amount) * 100),  # Stripe uses cents
-            "reason": "requested_by_customer",
-        }
-        if payment_intent_id:
-            refund_payload["payment_intent"] = payment_intent_id
-        elif charge_id:
-            refund_payload["charge"] = charge_id
-
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(
-                "https://api.stripe.com/v1/refunds",
-                headers={
-                    "Authorization": f"Bearer {stripe_key}",
-                    "Content-Type": "application/x-www-form-urlencoded",
-                },
-                data=refund_payload,
-            )
-
-        if response.status_code == 200:
-            refund_data = response.json()
-            logger.info(
-                "stripe_refund_executed tenant=%s amount=%s refund_id=%s",
-                tenant_id, amount, refund_data.get("id", ""),
-            )
-            return {
-                "success": True,
-                "amount": amount,
-                "refund_id": refund_data.get("id", ""),
-                "status": refund_data.get("status", "pending"),
-            }
-        else:
-            error_msg = response.json().get("error", {}).get("message", f"Stripe API returned {response.status_code}")
-            logger.warning("stripe_refund_failed tenant=%s error=%s", tenant_id, error_msg[:200])
+        existing = db.execute(
+            text(
+                "SELECT status FROM ticket_tool_executions "
+                "WHERE idempotency_key = :key AND company_id = :tenant_id"
+            ),
+            {"key": idempotency_key, "tenant_id": str(tenant_id)},
+        ).fetchone()
+        if existing:
+            status = existing[0]
+            if status == "completed":
+                return {
+                    "success": True,
+                    "amount": amount,
+                    "refund_id": "",
+                    "already_executed": True,
+                    "status": "already_processed",
+                }
             return {
                 "success": False,
                 "amount": amount,
                 "refund_id": "",
-                "error": error_msg,
+                "outcome_ambiguous": status in {"ambiguous", "in_progress"},
+                "error": (
+                    "previous_refund_outcome_ambiguous_manual_reconciliation_required"
+                    if status in {"ambiguous", "in_progress"}
+                    else "previous_refund_attempt_failed_manual_review_required"
+                ),
             }
+
+        reservation = db.execute(
+            text(
+                "INSERT INTO ticket_tool_executions "
+                "(idempotency_key, company_id, ticket_id, tool_id, action, status, created_at, executed_at) "
+                "VALUES (:key, :tenant_id, :ticket_id, 'stripe.create_refund', "
+                "'execute_refund', 'in_progress', CURRENT_TIMESTAMP, NULL) "
+                "ON CONFLICT (idempotency_key) DO NOTHING"
+            ),
+            {
+                "key": idempotency_key,
+                "tenant_id": str(tenant_id),
+                "ticket_id": str(ticket_id)[:128],
+            },
+        )
+        if getattr(reservation, "rowcount", 0) != 1:
+            db.rollback()
+            return {
+                "success": False,
+                "amount": amount,
+                "refund_id": "",
+                "error": "refund_execution_in_progress",
+            }
+        db.commit()
+        reservation_created = True
+
+        provider = StripeProvider()
+        provider.set_credentials(creds)
+        provider_result = await provider.create_refund(
+            payment_intent_id or None,
+            amount=int(float(amount) * 100),
+            charge_id=charge_id or None,
+            idempotency_key=idempotency_key,
+        )
+
+        if provider_result.success:
+            refund_data = (provider_result.data or {}).get("refund", {})
+            refund_id = refund_data.get("id", "")
+            final_status = "completed"
+            error_message = None
+        elif provider_result.outcome_ambiguous:
+            refund_id = ""
+            final_status = "ambiguous"
+            error_message = "Stripe refund outcome is ambiguous; manual reconciliation is required"
+        else:
+            refund_id = ""
+            final_status = "failed"
+            error_message = "Stripe rejected the refund request; review the provider dashboard"
+
+        db.execute(
+            text(
+                "UPDATE ticket_tool_executions "
+                "SET status = :status, error_message = :error_message, "
+                "executed_at = CASE WHEN :status = 'completed' THEN CURRENT_TIMESTAMP ELSE NULL END "
+                "WHERE idempotency_key = :key AND company_id = :tenant_id"
+            ),
+            {
+                "status": final_status,
+                "error_message": str(error_message or "")[:1000] or None,
+                "key": idempotency_key,
+                "tenant_id": str(tenant_id),
+            },
+        )
+        db.commit()
+
+        if provider_result.success:
+            return {
+                "success": True,
+                "amount": amount,
+                "refund_id": refund_id,
+                "status": refund_data.get("status", "pending"),
+            }
+        return {
+            "success": False,
+            "amount": amount,
+            "refund_id": "",
+            "error": error_message,
+            "outcome_ambiguous": provider_result.outcome_ambiguous,
+        }
     except Exception as exc:
+        db.rollback()
+        if reservation_created:
+            try:
+                db.execute(
+                    text(
+                        "UPDATE ticket_tool_executions "
+                        "SET status = 'ambiguous', error_message = :error_message "
+                        "WHERE idempotency_key = :key AND company_id = :tenant_id"
+                    ),
+                    {
+                        "error_message": "Stripe request or result persistence was interrupted",
+                        "key": idempotency_key,
+                        "tenant_id": str(tenant_id),
+                    },
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
         logger.warning("stripe_refund_exception tenant=%s error=%s", tenant_id, str(exc)[:200])
         return {
             "success": False,
             "amount": amount,
             "refund_id": "",
-            "error": f"Refund execution error: {str(exc)[:150]}",
+            "error": "Refund outcome could not be confirmed; automatic replay is blocked",
+            "outcome_ambiguous": reservation_created,
         }
     finally:
         db.close()
@@ -1090,15 +1192,24 @@ If no tool matches, respond with:
                 # and Node 6.5 will push the result to their CRM.
                 if action == "execute_refund":
                     refund_result = await _execute_real_refund(
-                        tenant_id, details, crm_data,
+                        tenant_id, details, crm_data, ticket_id=str((state or {}).get("ticket_id") or ""),
                     )
-                    if refund_result["success"]:
+                    if refund_result.get("already_executed"):
+                        observation = "Refund was already processed for this ticket; duplicate execution was suppressed."
+                        tool_executed = "stripe.execute_refund (duplicate suppressed)"
+                    elif refund_result.get("success"):
                         observation = (
                             f"REFUND EXECUTED via Stripe: ${refund_result['amount']} "
                             f"refund ID: {refund_result['refund_id']}. "
                             f"The customer's payment has been refunded."
                         )
                         tool_executed = "stripe.execute_refund"
+                    elif refund_result.get("outcome_ambiguous"):
+                        observation = (
+                            "Refund outcome is unknown. Automatic replay is blocked; "
+                            "reconcile the Stripe refund before any further action."
+                        )
+                        tool_executed = "stripe.execute_refund (ambiguous)"
                     else:
                         observation = (
                             f"Refund execution failed: {refund_result['error']}. "
@@ -2399,7 +2510,7 @@ async def _execute_with_idempotency(
         if not str(key).startswith("_")
     }
 
-    from app.core.superglue_client import execute_tool
+    from app.core import superglue_client
     from database.base import SessionLocal
     from sqlalchemy import text as _sql_text
 
@@ -2471,12 +2582,12 @@ async def _execute_with_idempotency(
                     "already_executed": True,
                     "execution_status": "completed",
                 }
-            message = (
-                "previous_attempt_ambiguous_manual_reconciliation_required"
-                if status == "ambiguous"
-                else "previous_attempt_failed" if status == "failed"
-                else "execution_in_progress"
-            )
+            if status == "ambiguous":
+                message = "previous_attempt_ambiguous_manual_reconciliation_required"
+            elif status == "failed":
+                message = "previous_attempt_failed"
+            else:
+                message = "execution_in_progress"
             logger.warning(
                 "IDEMPOTENCY_BLOCK tenant=%s ticket=%s tool=%s status=%s",
                 str(tenant_id)[:12], str(ticket_id)[:24], str(tool_id)[:40], status,
@@ -2520,7 +2631,7 @@ async def _execute_with_idempotency(
 
     # The reservation is durable before the external request begins.
     try:
-        result = await execute_tool(
+        result = await superglue_client.execute_tool(
             tool_id,
             tool_input,
             tenant_id=tenant_id,
@@ -2530,19 +2641,14 @@ async def _execute_with_idempotency(
         if not isinstance(result, dict):
             result = {"success": False, "error": "Superglue returned an invalid tool result"}
     except Exception as exc:
-        # The provider may have accepted the write before the connection failed.
-        # Retain an ambiguous reservation and require reconciliation, never replay.
-        result = {
-            "success": False,
-            "error": str(exc)[:200],
-            "outcome_ambiguous": True,
-        }
+        result = {"success": False, "error": str(exc)[:200]}
 
-    final_status = (
-        "completed" if result.get("success") is True
-        else "ambiguous" if result.get("outcome_ambiguous") is True
-        else "failed"
-    )
+    if result.get("success") is True:
+        final_status = "completed"
+    elif result.get("outcome_ambiguous") is True:
+        final_status = "ambiguous"
+    else:
+        final_status = "failed"
     update_db = SessionLocal()
     try:
         if getattr(update_db, "bind", None) and update_db.bind.dialect.name == "postgresql":

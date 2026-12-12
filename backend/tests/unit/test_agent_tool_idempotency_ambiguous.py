@@ -34,7 +34,10 @@ async def test_ambiguous_provider_result_is_retained_as_ambiguous_ledger_state(m
         def close(self):
             pass
 
+    calls = []
+
     async def ambiguous_tool(*_args, **_kwargs):
+        calls.append("called")
         return {
             "success": False,
             "error": "provider response timed out; check provider state",
@@ -62,6 +65,7 @@ async def test_ambiguous_provider_result_is_retained_as_ambiguous_ledger_state(m
         "tenant-1",
     )
 
+    assert calls == ["called"]
     assert result["outcome_ambiguous"] is True
     assert updates[0]["status"] == "ambiguous"
 
