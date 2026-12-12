@@ -2472,7 +2472,9 @@ async def _execute_with_idempotency(
                     "execution_status": "completed",
                 }
             message = (
-                "previous_attempt_failed" if status == "failed"
+                "previous_attempt_ambiguous_manual_reconciliation_required"
+                if status == "ambiguous"
+                else "previous_attempt_failed" if status == "failed"
                 else "execution_in_progress"
             )
             logger.warning(
@@ -2528,9 +2530,19 @@ async def _execute_with_idempotency(
         if not isinstance(result, dict):
             result = {"success": False, "error": "Superglue returned an invalid tool result"}
     except Exception as exc:
-        result = {"success": False, "error": str(exc)[:200]}
+        # The provider may have accepted the write before the connection failed.
+        # Retain an ambiguous reservation and require reconciliation, never replay.
+        result = {
+            "success": False,
+            "error": str(exc)[:200],
+            "outcome_ambiguous": True,
+        }
 
-    final_status = "completed" if result.get("success") is True else "failed"
+    final_status = (
+        "completed" if result.get("success") is True
+        else "ambiguous" if result.get("outcome_ambiguous") is True
+        else "failed"
+    )
     update_db = SessionLocal()
     try:
         if getattr(update_db, "bind", None) and update_db.bind.dialect.name == "postgresql":
