@@ -659,7 +659,7 @@ jobs:
         run: python -m pytest app/tests/test_integration_disconnect_cleanup.py -v --tb=short --noconftest
 
       - name: Run integration router registration regressions
-        run: python -m pytest tests/test_router_registration_integration.py -v --tb=short --noconftest
+        run: python -m pytest tests/test_router_registration_integration.py -v --tb=short
 
       - name: Live API integration tests (escalation wiring + Phase 2/3 + E2E)
         timeout-minutes: 15
