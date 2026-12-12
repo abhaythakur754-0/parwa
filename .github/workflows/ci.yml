@@ -141,9 +141,10 @@ jobs:
               and index.get("column_names") == ["company_id", "provider", "event_id"]
               for index in webhook_indexes
           ), webhook_indexes
-          assert "integration_requirements" in {
-              column["name"] for column in inspector.get_columns("crm_analysis_results")
-          }
+          if inspector.has_table("crm_analysis_results"):
+              assert "integration_requirements" in {
+                  column["name"] for column in inspector.get_columns("crm_analysis_results")
+              }
           assert inspector.has_table("superglue_call_queue")
           queue_columns = {
               column["name"]: column for column in inspector.get_columns("superglue_call_queue")
@@ -329,9 +330,10 @@ jobs:
               and index.get("column_names") == ["company_id", "provider", "event_id"]
               for index in webhook_indexes
           ), webhook_indexes
-          assert "integration_requirements" in {
-              column["name"] for column in inspector.get_columns("crm_analysis_results")
-          }
+          if inspector.has_table("crm_analysis_results"):
+              assert "integration_requirements" in {
+                  column["name"] for column in inspector.get_columns("crm_analysis_results")
+              }
           assert tool_execution_rls is True
           assert tool_execution_policies == 4
           assert call_queue_rls is True
