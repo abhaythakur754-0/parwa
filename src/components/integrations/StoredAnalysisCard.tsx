@@ -31,17 +31,20 @@ import {
   Plug,
   CheckCircle2,
   Clock,
+  AlertTriangle,
 } from 'lucide-react';
 
 // ── Types ──────────────────────────────────────────────────────────────
 
 interface Recommendation {
-  integration_key: string;
+  integration_key?: string;
+  system_id?: string;
+  key?: string;
   name: string;
   category: string;
-  priority: 'high' | 'medium' | 'low';
-  reason: string;
-  business_impact: string;
+  priority?: 'high' | 'medium' | 'low';
+  reason?: string;
+  business_impact?: string;
   already_connected?: boolean;
 }
 
@@ -50,19 +53,16 @@ interface StoredAnalysis {
   company_id: string;
   analyzed_at: string | null;
   connected_integrations: Array<{
-    id: string;
+    id?: string;
     type: string;
     name: string;
-    category: string;
+    category?: string;
+    status?: string;
   }>;
   data_profile: {
-    total_contacts: number;
-    total_orders: number;
-    total_deals: number;
-    has_products?: boolean;
-    has_shipping_addresses?: boolean;
-    has_payment_data?: boolean;
-    [key: string]: any;
+    total_tickets?: number;
+    recommended_agents?: unknown[];
+    [key: string]: unknown;
   };
   detected_gaps: Array<{
     id: string;
@@ -116,7 +116,19 @@ export function StoredAnalysisCard({ companyId, onConnect }: StoredAnalysisCardP
       const data = await response.json();
 
       if (data.success && data.analysis_id) {
-        setAnalysis(data as StoredAnalysis);
+        const recommendations = (Array.isArray(data.recommendations) ? data.recommendations : [])
+          .map((recommendation: Recommendation) => {
+            const integrationKey = recommendation.integration_key || recommendation.system_id || recommendation.key;
+            return integrationKey ? { ...recommendation, integration_key: integrationKey } : null;
+          })
+          .filter((recommendation): recommendation is Recommendation & { integration_key: string } => recommendation !== null);
+
+        setAnalysis({
+          ...data,
+          data_profile: data.data_profile || {},
+          connected_integrations: Array.isArray(data.connected_integrations) ? data.connected_integrations : [],
+          recommendations,
+        } as StoredAnalysis);
       } else {
         setError(data.message || 'No stored analysis found');
       }
@@ -245,21 +257,21 @@ export function StoredAnalysisCard({ companyId, onConnect }: StoredAnalysisCardP
 
       <CardContent className="p-6 space-y-5">
         {/* Data Profile Summary */}
-        <div className="grid grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="rounded-lg bg-white/[0.03] p-3 text-center border border-white/[0.04]">
+            <BarChart3 className="w-5 h-5 text-purple-400 mx-auto mb-1.5" />
+            <p className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium">Tickets scanned</p>
+            <p className="text-lg font-bold text-white">{analysis.data_profile?.total_tickets ?? 0}</p>
+          </div>
           <div className="rounded-lg bg-white/[0.03] p-3 text-center border border-white/[0.04]">
             <Users className="w-5 h-5 text-blue-400 mx-auto mb-1.5" />
-            <p className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium">Contacts</p>
-            <p className="text-lg font-bold text-white">{analysis.data_profile?.total_contacts?.toLocaleString() || 0}</p>
+            <p className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium">Agent capabilities</p>
+            <p className="text-lg font-bold text-white">{analysis.data_profile?.recommended_agents?.length ?? 0}</p>
           </div>
           <div className="rounded-lg bg-white/[0.03] p-3 text-center border border-white/[0.04]">
             <ShoppingCart className="w-5 h-5 text-green-400 mx-auto mb-1.5" />
-            <p className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium">Orders</p>
-            <p className="text-lg font-bold text-white">{analysis.data_profile?.total_orders?.toLocaleString() || 0}</p>
-          </div>
-          <div className="rounded-lg bg-white/[0.03] p-3 text-center border border-white/[0.04]">
-            <BarChart3 className="w-5 h-5 text-purple-400 mx-auto mb-1.5" />
-            <p className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium">Deals</p>
-            <p className="text-lg font-bold text-white">{analysis.data_profile?.total_deals?.toLocaleString() || 0}</p>
+            <p className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium">Recommended apps</p>
+            <p className="text-lg font-bold text-white">{analysis.recommendations?.length || 0}</p>
           </div>
           <div className="rounded-lg bg-white/[0.03] p-3 text-center border border-white/[0.04]">
             <Plug className="w-5 h-5 text-orange-400 mx-auto mb-1.5" />
@@ -284,7 +296,7 @@ export function StoredAnalysisCard({ companyId, onConnect }: StoredAnalysisCardP
 
             <div className="space-y-2.5">
               {actionableRecs.slice(0, 6).map((rec, idx) => {
-                const config = getPriorityConfig(rec.priority);
+                const config = getPriorityConfig(rec.priority || 'low');
 
                 return (
                   <div
@@ -302,7 +314,7 @@ export function StoredAnalysisCard({ companyId, onConnect }: StoredAnalysisCardP
                             variant="outline" 
                             className={`text-[9px] px-2 py-0.5 font-medium ${config.badge}`}
                           >
-                            {rec.priority.toUpperCase()}
+                            {(rec.priority || 'low').toUpperCase()}
                           </Badge>
                         </div>
                         
@@ -317,11 +329,11 @@ export function StoredAnalysisCard({ companyId, onConnect }: StoredAnalysisCardP
                         )}
                       </div>
 
-                      {onConnect && !rec.already_connected && (
+                      {onConnect && !rec.already_connected && rec.integration_key && (
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => onConnect(rec.integration_key)}
+                          onClick={() => onConnect(rec.integration_key!)}
                           className="shrink-0 border-orange-500/30 text-orange-400 hover:bg-orange-500/10 hover:text-orange-300"
                         >
                           <Plus className="w-4 h-4 mr-1" />
@@ -333,6 +345,13 @@ export function StoredAnalysisCard({ companyId, onConnect }: StoredAnalysisCardP
                 );
               })}
             </div>
+          </div>
+        ) : analysis.analysis_summary.toLowerCase().includes('crm analyser unavailable') ? (
+          <div className="flex items-start gap-3 rounded-xl bg-amber-500/5 border border-amber-500/20 p-4">
+            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
+            <p className="text-sm text-amber-300">
+              CRM Analyser is unavailable, so these results do not contain personalized integration recommendations.
+            </p>
           </div>
         ) : (
           /* All recommendations actioned */

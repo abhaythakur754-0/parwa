@@ -3,7 +3,7 @@ WebhookEvent Model (BC-003, BC-001)
 
 Stores incoming webhook events for idempotent processing.
 BC-001: Scoped by company_id with index.
-BC-003: Unique constraint on (provider, event_id) for idempotency.
+BC-003: Unique constraint on (company_id, provider, event_id) for tenant-scoped idempotency.
 """
 
 import uuid
@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Column, DateTime, Integer, JSON,
-    String, Text, UniqueConstraint,
+    String, Text, Index,
 )
 
 from database.base import Base
@@ -21,9 +21,10 @@ class WebhookEvent(Base):
     __tablename__ = "webhook_events"
 
     __table_args__ = (
-        UniqueConstraint(
-            "provider", "event_id",
-            name="uq_webhook_provider_event_id",
+        Index(
+            "ix_webhook_events_company_provider_event_id",
+            "company_id", "provider", "event_id",
+            unique=True,
         ),
     )
 

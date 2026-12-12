@@ -15,15 +15,16 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
-import httpx
 from sqlalchemy.orm import Session
 from sqlalchemy import and_
 
 from app.exceptions import ValidationError
 from app.logger import get_logger
+from app.security.custom_connector_credentials import decrypt_auth_config, encrypt_auth_config
+from app.security.outbound_url import request_public_https_url, validate_public_https_url
 from database.models.integration import Integration, RESTConnector
-from shared.utils.token_encryption import decrypt_token, encrypt_token
 
 logger = get_logger("custom_connector_service")
 
@@ -35,43 +36,6 @@ MAX_ACTIONS_PER_CONNECTOR = 50
 
 # Valid HTTP methods for custom actions
 VALID_ACTION_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
-
-
-def load_connector_auth_config(connector: RESTConnector, db: Session) -> Dict[str, Any]:
-    """Load a connector's Fernet-protected auth config.
-
-    Legacy rows stored a JSON object directly in auth_config_encrypted.
-    They remain readable for migration, and are re-encrypted on first access.
-    Corrupt Fernet values and non-object payloads fail closed.
-    """
-    raw_value = connector.auth_config_encrypted
-    if not raw_value:
-        return {}
-
-    plaintext = decrypt_token(raw_value)
-    if plaintext is not None:
-        try:
-            config = json.loads(plaintext)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("Stored connector credentials are invalid") from exc
-    else:
-        if raw_value.startswith("gAAAAA"):
-            raise ValueError("Stored connector credentials cannot be decrypted")
-        try:
-            config = json.loads(raw_value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("Stored connector credentials cannot be decrypted") from exc
-        if not isinstance(config, dict):
-            raise ValueError("Stored connector credentials must be a JSON object")
-        encrypted = encrypt_token(json.dumps(config))
-        if not encrypted:
-            raise RuntimeError("Connector credential encryption returned an empty value")
-        connector.auth_config_encrypted = encrypted
-        db.flush()
-
-    if not isinstance(config, dict):
-        raise ValueError("Stored connector credentials must be a JSON object")
-    return config
 
 
 class CustomConnectorService:
@@ -117,12 +81,18 @@ class CustomConnectorService:
                 details={"valid_types": sorted(VALID_AUTH_TYPES)},
             )
 
-        # Validate base URL
-        if not base_url or not base_url.startswith(("http://", "https://")):
-            raise ValidationError(
-                message="Base URL must start with http:// or https://",
-                details={"base_url": base_url},
-            )
+        # Custom connectors may call only public HTTPS services on port 443.
+        try:
+            base_url = validate_public_https_url(base_url, allowed_ports=(443,))
+            if urlsplit(base_url).query:
+                raise ValueError("Connector base URL must not contain a query string")
+        except ValueError as exc:
+            raise ValidationError(message=str(exc), details={}) from exc
+
+        try:
+            encrypted_auth_config = encrypt_auth_config(auth_config)
+        except Exception as exc:
+            raise ValidationError(message="Connector credentials could not be encrypted", details={}) from exc
 
         # Validate and cap actions
         if not actions:
@@ -166,12 +136,6 @@ class CustomConnectorService:
         )
 
         status = "active" if test_result.get("success") else "error"
-
-        # Encrypt once and reuse the ciphertext for both records so neither
-        # table ever receives a plaintext copy of the connector credentials.
-        encrypted_auth_config = encrypt_token(json.dumps(auth_config))
-        if not encrypted_auth_config:
-            raise RuntimeError("Connector credential encryption returned an empty value")
 
         # Create Integration record (parent)
         integration = Integration(
@@ -238,7 +202,7 @@ class CustomConnectorService:
         for connector in connectors:
             integration = (
                 self.db.query(Integration)
-                .filter(Integration.id == connector.integration_id)
+                .filter(Integration.id == connector.integration_id, Integration.company_id == company_id)
                 .first()
             )
             if not integration:
@@ -265,7 +229,7 @@ class CustomConnectorService:
 
         integration = (
             self.db.query(Integration)
-            .filter(Integration.id == connector.integration_id)
+            .filter(Integration.id == connector.integration_id, Integration.company_id == company_id)
             .first()
         )
         if not integration:
@@ -298,7 +262,7 @@ class CustomConnectorService:
 
         integration = (
             self.db.query(Integration)
-            .filter(Integration.id == connector.integration_id)
+            .filter(Integration.id == connector.integration_id, Integration.company_id == company_id)
             .first()
         )
         if not integration:
@@ -311,7 +275,13 @@ class CustomConnectorService:
         if "name" in updates:
             integration.name = updates["name"]
         if "base_url" in updates:
-            connector.base_url = updates["base_url"].rstrip("/")
+            try:
+                updated_base_url = validate_public_https_url(updates["base_url"], allowed_ports=(443,))
+                if urlsplit(updated_base_url).query:
+                    raise ValueError("Connector base URL must not contain a query string")
+            except ValueError as exc:
+                raise ValidationError(message=str(exc), details={}) from exc
+            connector.base_url = updated_base_url.rstrip("/")
         if "auth_type" in updates:
             if updates["auth_type"] not in VALID_AUTH_TYPES:
                 raise ValidationError(
@@ -320,9 +290,10 @@ class CustomConnectorService:
                 )
             connector.auth_type = updates["auth_type"]
         if "auth_config" in updates:
-            encrypted_auth_config = encrypt_token(json.dumps(updates["auth_config"]))
-            if not encrypted_auth_config:
-                raise RuntimeError("Connector credential encryption returned an empty value")
+            try:
+                encrypted_auth_config = encrypt_auth_config(updates["auth_config"])
+            except Exception as exc:
+                raise ValidationError(message="Connector credentials could not be encrypted", details={}) from exc
             connector.auth_config_encrypted = encrypted_auth_config
             integration.credentials_encrypted = encrypted_auth_config
         if "actions" in updates:
@@ -359,7 +330,7 @@ class CustomConnectorService:
         # Delete integration (cascades to RESTConnector via FK)
         integration = (
             self.db.query(Integration)
-            .filter(Integration.id == connector.integration_id)
+            .filter(Integration.id == connector.integration_id, Integration.company_id == company_id)
             .first()
         )
         if integration:
@@ -392,7 +363,7 @@ class CustomConnectorService:
 
         integration = (
             self.db.query(Integration)
-            .filter(Integration.id == connector.integration_id)
+            .filter(Integration.id == connector.integration_id, Integration.company_id == company_id)
             .first()
         )
         if not integration:
@@ -401,7 +372,7 @@ class CustomConnectorService:
                 details={"connector_id": connector_id},
             )
 
-        auth_config = load_connector_auth_config(connector, self.db)
+        auth_config = self._read_auth_config(connector, integration)
         settings = json.loads(integration.settings) if integration.settings else {}
         test_url = settings.get("test_endpoint") or f"{connector.base_url}/health"
 
@@ -434,29 +405,40 @@ class CustomConnectorService:
         auth_config: Dict[str, Any],
         test_url: str,
     ) -> Dict[str, Any]:
-        """Test a custom connector by making an HTTP request.
-
-        Per D6: Pre-written HTTP test call — NO AI tokens spent.
-        """
+        """Test a connector through the shared pinned, size-limited HTTPS policy."""
         headers = self._build_auth_headers(auth_type, auth_config)
-
         try:
-            with httpx.Client(timeout=10.0) as client:
-                response = client.get(test_url, headers=headers)
+            base_parts = urlsplit(validate_public_https_url(base_url, allowed_ports=(443,)))
+            test_parts = urlsplit(validate_public_https_url(test_url, allowed_ports=(443,)))
+            same_host = (
+                (base_parts.hostname or "").rstrip(".").lower()
+                == (test_parts.hostname or "").rstrip(".").lower()
+                and (base_parts.port or 443) == (test_parts.port or 443)
+            )
+            if not same_host or test_parts.query or test_parts.fragment:
+                return {
+                    "success": False,
+                    "message": "Test endpoint must use the connector's public HTTPS host without query parameters",
+                }
 
-                if 200 <= response.status_code < 300:
-                    return {"success": True, "message": f"Connected to {base_url}"}
-                elif response.status_code in (401, 403):
-                    return {"success": False, "message": f"Authentication failed (HTTP {response.status_code})"}
-                else:
-                    return {"success": False, "message": f"API returned HTTP {response.status_code}"}
-
-        except httpx.TimeoutException:
-            return {"success": False, "message": f"Connection timed out"}
-        except httpx.ConnectError:
-            return {"success": False, "message": f"Could not connect to {base_url}"}
-        except Exception as e:
-            return {"success": False, "message": f"Connection failed: {str(e)[:200]}"}
+            status, _response_headers, _response_body = request_public_https_url(
+                "GET",
+                test_url,
+                headers=headers,
+                timeout=10.0,
+                max_response_bytes=65536,
+            )
+            if 200 <= status < 300:
+                return {"success": True, "message": f"Connected to {base_url}"}
+            if status in (401, 403):
+                return {"success": False, "message": f"Authentication failed (HTTP {status})"}
+            return {"success": False, "message": f"API returned HTTP {status}"}
+        except ValueError:
+            return {"success": False, "message": "Connector URL is not an allowed public HTTPS destination"}
+        except TimeoutError:
+            return {"success": False, "message": "Connection timed out"}
+        except Exception:
+            return {"success": False, "message": "Connection failed"}
 
     def _build_auth_headers(self, auth_type: str, auth_config: Dict[str, Any]) -> Dict[str, str]:
         """Build HTTP headers based on auth type and config."""
@@ -502,6 +484,23 @@ class CustomConnectorService:
             headers["X-API-Key"] = "{api_key}"
         return headers
 
+    def _read_auth_config(self, connector: RESTConnector, integration: Integration) -> Dict[str, Any]:
+        """Read connector credentials and self-heal legacy plaintext rows."""
+        try:
+            config, is_legacy = decrypt_auth_config(connector.auth_config_encrypted)
+        except ValueError as exc:
+            raise ValidationError(message="Connector credentials could not be read", details={}) from exc
+
+        if is_legacy:
+            try:
+                encrypted = encrypt_auth_config(config)
+            except Exception as exc:
+                raise ValidationError(message="Connector credentials could not be encrypted", details={}) from exc
+            connector.auth_config_encrypted = encrypted
+            integration.credentials_encrypted = encrypted
+            self.db.flush()
+        return config
+
     def _to_dict(
         self,
         integration: Integration,
@@ -509,7 +508,7 @@ class CustomConnectorService:
         actions: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """Convert Integration + RESTConnector to response dict."""
-        auth_config = load_connector_auth_config(connector, self.db)
+        auth_config = self._read_auth_config(connector, integration)
         settings = json.loads(integration.settings) if integration.settings else {}
 
         return {
@@ -534,19 +533,25 @@ class CustomConnectorService:
 
     @staticmethod
     def _mask_config(config: Dict[str, Any]) -> Dict[str, Any]:
-        """Mask sensitive fields in auth config for API responses."""
-        sensitive_keys = {
-            "api_key", "token", "access_token", "secret",
-            "password", "refresh_token", "client_secret",
-            "consumer_secret", "private_api_key", "api_secret",
-        }
-        masked = {}
-        for key, value in config.items():
-            if any(s in key.lower() for s in sensitive_keys):
+        """Mask secret-like fields recursively before returning auth config."""
+        sensitive_keys = (
+            "api_key", "apikey", "api_token", "token", "access_key",
+            "secret", "password", "refresh_token", "client_secret",
+            "consumer_secret", "consumer_key", "private_key", "privatekey",
+            "private_api_key", "api_secret", "authorization", "credential",
+            "signature", "jwt",
+        )
+
+        def mask_value(key: str, value: Any) -> Any:
+            normalized_key = key.lower().replace("-", "_")
+            if any(part in normalized_key for part in sensitive_keys):
                 if isinstance(value, str) and len(value) > 4:
-                    masked[key] = value[:4] + "****"
-                else:
-                    masked[key] = "****"
-            else:
-                masked[key] = value
-        return masked
+                    return value[:4] + "****"
+                return "****"
+            if isinstance(value, dict):
+                return {nested_key: mask_value(nested_key, nested_value) for nested_key, nested_value in value.items()}
+            if isinstance(value, list):
+                return [mask_value("", item) for item in value]
+            return value
+
+        return {key: mask_value(key, value) for key, value in config.items()}

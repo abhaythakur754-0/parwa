@@ -24,6 +24,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -36,6 +37,7 @@ from database.base import get_db
 from database.models.core import User
 from database.models.integration import MCPConnection, Integration, DBConnection
 from shared.utils.token_encryption import encrypt_token, decrypt_token
+from app.security.outbound_url import validate_public_https_url
 
 
 router = APIRouter(prefix="/api/superglue", tags=["superglue-systems"])
@@ -48,7 +50,7 @@ logger = get_logger("superglue_systems_api")
 # also connect ANY custom system via the POST endpoint with a custom URL.
 #
 # Auth types:
-#   "oauth"    → Require a provider-issued access token until the OAuth callback is implemented.
+#   "oauth"    → Use the Superglue-managed browser consent flow; tokens stay in Superglue.
 #   "api_key"  → Show URL + API Key form (+ optional extra_fields per system)
 #   "database" → Show host/port/db/user/pass form (+ optional extra_fields for Snowflake/BigQuery)
 #   "smtp"     → Show SMTP form (host + port + user + pass for custom email)
@@ -82,7 +84,15 @@ POPULAR_SYSTEMS: List[Dict[str, Any]] = [
     {"id": "gmail",        "name": "Gmail",             "icon": "📧", "url_hint": "https://gmail.googleapis.com",   "category": "Email",         "auth_type": "oauth"},
     {"id": "brevo",        "name": "Brevo",             "icon": "📧", "url_hint": "https://api.brevo.com",          "category": "Email",         "auth_type": "api_key"},
     {"id": "sendgrid",     "name": "SendGrid",          "icon": "📧", "url_hint": "https://api.sendgrid.com",       "category": "Email",         "auth_type": "api_key"},
-    {"id": "custom-smtp",  "name": "Custom SMTP",       "icon": "✉️", "url_hint": "",                               "category": "Email",         "auth_type": "smtp"},
+    {"id": "custom-smtp",  "name": "Custom SMTP",       "icon": "✉️", "url_hint": "smtp://{smtp_host}:{smtp_port}", "category": "Email", "auth_type": "smtp",
+     "auth_schema": [
+         {"key": "smtp_host", "label": "SMTP Host", "type": "text", "required": True, "placeholder": "smtp.gmail.com"},
+         {"key": "smtp_port", "label": "SMTP Port", "type": "text", "required": True, "placeholder": "587"},
+         {"key": "username", "label": "SMTP Username", "type": "text", "required": True, "placeholder": "you@example.com"},
+         {"key": "password", "label": "SMTP App Password", "type": "password", "required": True},
+         {"key": "from_email", "label": "Sender Email", "type": "email", "required": True, "placeholder": "sender@example.com"},
+         {"key": "use_tls", "label": "Use TLS", "type": "text", "required": False, "placeholder": "true"},
+     ]},
 
     # ── Payments ──
     {"id": "stripe",       "name": "Stripe",            "icon": "💳", "url_hint": "https://api.stripe.com",         "category": "Payments",      "auth_type": "api_key"},
@@ -112,6 +122,7 @@ POPULAR_SYSTEMS: List[Dict[str, Any]] = [
     {"id": "postgres",     "name": "PostgreSQL",        "icon": "🗄️", "url_hint": "", "category": "Database",       "auth_type": "database", "db_type": "postgresql"},
     {"id": "mysql",        "name": "MySQL",             "icon": "🗄️", "url_hint": "", "category": "Database",       "auth_type": "database", "db_type": "mysql"},
     {"id": "mongodb",      "name": "MongoDB",           "icon": "🍃", "url_hint": "", "category": "Database",       "auth_type": "database", "db_type": "mongodb"},
+    {"id": "sqlserver",    "name": "SQL Server",        "icon": "🗄️", "url_hint": "", "category": "Database",       "auth_type": "database", "db_type": "sqlserver"},
     {"id": "supabase-db",  "name": "Supabase Database", "icon": "⚡", "url_hint": "", "category": "Database",       "auth_type": "database", "db_type": "postgresql"},
 
     # ── Data Warehouses (database form + extra fields) ──
@@ -137,7 +148,78 @@ CRM_SYSTEM_IDS = {"hubspot", "zendesk", "salesforce", "freshdesk", "zoho", "pipe
 
 # Systems that are database-type — these get a DBConnection record +
 # Superglue auto-reads the schema + generates query tools.
-DATABASE_SYSTEM_IDS = {"postgres", "mysql", "mongodb", "snowflake", "bigquery", "supabase-db"}
+DATABASE_SYSTEM_IDS = {"postgres", "mysql", "mongodb", "sqlserver", "snowflake", "bigquery", "supabase-db"}
+
+# Protocols supported by the connected Superglue runtime and implemented below.
+# Other catalogue entries remain visible but are explicitly disabled until their
+# runtime connection and schema probes are implemented and verified.
+SUPPORTED_DATABASE_TYPES = {"postgres", "postgresql", "mongodb", "sqlserver", "mssql"}
+
+
+def _provider_test_catalog_key(system_id: str) -> str:
+    """Map dashboard aliases onto the existing provider health checks."""
+    return "smtp" if system_id == "custom-smtp" else system_id
+
+
+def _validate_custom_provider_urls(base_url: str, test_url: str) -> tuple[str, str]:
+    """Require custom provider and verification URLs to share one public HTTPS host."""
+    normalized_base = validate_public_https_url(base_url, allowed_ports=(443,))
+    normalized_test = validate_public_https_url(test_url, allowed_ports=(443,))
+    base_parts = urlsplit(normalized_base)
+    test_parts = urlsplit(normalized_test)
+    if (
+        (base_parts.hostname or "").rstrip(".").lower()
+        != (test_parts.hostname or "").rstrip(".").lower()
+        or (base_parts.port or 443) != (test_parts.port or 443)
+    ):
+        raise ValueError("Custom provider test endpoint must use the same public HTTPS host as its API base URL")
+    return normalized_base, normalized_test
+
+
+def _normalize_razorpay_credentials(credentials: Dict[str, Any]) -> Dict[str, Any]:
+    """Accept the dashboard and manual catalogue credential field names."""
+    values = dict(credentials or {})
+    if values.get("key_id"):
+        key_id = values.get("key_id")
+        key_secret = values.get("api_key") or values.get("api_secret") or values.get("key_secret")
+    else:
+        key_id = values.get("api_key")
+        key_secret = values.get("api_secret") or values.get("key_secret")
+    return {
+        "api_key": str(key_id or ""),
+        "api_secret": str(key_secret or ""),
+    }
+
+
+
+def _database_system_url(
+    system_id: str, db_type: str, host: str, port: int, database: str,
+) -> str:
+    """Build a Superglue protocol URL using secret references, never raw credentials."""
+    from urllib.parse import quote
+
+    normalized = str(db_type or "").lower()
+    safe_host = str(host or "").strip()
+    if not safe_host or any(char in safe_host for char in ("/", "\\", "?", "#", "@")):
+        raise ValueError("Database host must be a hostname or IP address, not a URL")
+    safe_database = quote(str(database or ""), safe="")
+    try:
+        port_number = int(port)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Database port must be between 1 and 65535") from exc
+    if not 1 <= port_number <= 65535:
+        raise ValueError("Database port must be between 1 and 65535")
+    username = f"<<{system_id}_username>>"
+    password = f"<<{system_id}_password>>"
+    if normalized in {"postgres", "postgresql"}:
+        scheme, suffix = "postgresql", ""
+    elif normalized in {"sqlserver", "mssql"}:
+        scheme, suffix = "mssql", ""
+    elif normalized == "mongodb":
+        scheme, suffix = "mongodb", "?authSource=admin"
+    else:
+        raise ValueError(f"Unsupported Superglue database protocol: {normalized or 'unknown'}")
+    return f"{scheme}://{username}:{password}@{safe_host}:{port_number}/{safe_database}{suffix}"
 
 
 # ── Pydantic models ───────────────────────────────────────────────────
@@ -185,11 +267,36 @@ class CatalogResponse(BaseModel):
 
 @router.get("/systems/catalog", response_model=CatalogResponse)
 async def get_catalog() -> CatalogResponse:
-    """List popular systems users can connect (curated catalog).
+    """List providers and whether this deployment can currently connect them."""
+    systems: List[Dict[str, Any]] = []
+    for definition in POPULAR_SYSTEMS:
+        item = dict(definition)
+        auth_type = str(item.get("auth_type") or "")
+        db_type = str(item.get("db_type") or "").lower()
+        supported = True
+        reason = ""
 
-    No auth required — this is just a static catalog for the UI.
-    """
-    return CatalogResponse(success=True, systems=POPULAR_SYSTEMS)
+        if auth_type == "oauth":
+            supported = False
+            reason = (
+                "Managed OAuth is not available in the connected Superglue API. "
+                "Use a provider API token through its supported connector, or a custom REST connector."
+            )
+        elif auth_type == "database" and db_type not in SUPPORTED_DATABASE_TYPES:
+            supported = False
+            reason = (
+                f"Automatic {db_type or 'database'} connections are not supported by this Superglue runtime yet. "
+                "PostgreSQL, SQL Server and MongoDB schema discovery are currently supported."
+            )
+        elif item.get("id") == "custom":
+            supported = False
+            reason = "Use Add a custom provider to configure a URL, authentication method and test endpoint."
+
+        item["connection_supported"] = supported
+        item["unsupported_reason"] = reason or None
+        systems.append(item)
+
+    return CatalogResponse(success=True, systems=systems)
 
 
 @router.get("/systems", response_model=ListSystemsResponse)
@@ -204,6 +311,8 @@ async def list_systems(
         Integration.company_id == tenant_id,
     ).order_by(Integration.created_at.asc()).all()
 
+    from app.services.integration_requirements import is_integration_verified
+
     systems = []
     for row in rows:
         is_shared = row.integration_type in shared_ids
@@ -213,7 +322,15 @@ async def list_systems(
         )
         data = result.get("data", {}) if result.get("success") else {}
         metadata = dict(data.get("metadata") or {})
+        # PARWA's stored connection state is independent of Superglue API availability.
+        # A temporary Superglue outage must not erase a verified local connection.
         metadata["local_status"] = row.status
+        metadata["local_verified"] = is_integration_verified(row)
+        metadata["superglue_status"] = "connected" if result.get("success") else "unavailable"
+        if not result.get("success"):
+            metadata["superglue_error"] = result.get("error", "Superglue system is unavailable")
+        created_at = data.get("createdAt") or row.created_at
+        updated_at = data.get("updatedAt") or row.updated_at
         systems.append(SystemResponse(
             id=row.integration_type,
             name=data.get("name") or row.name or row.integration_type,
@@ -221,8 +338,8 @@ async def list_systems(
             icon=data.get("icon") or "",
             credentials={},
             metadata=metadata,
-            created_at=data.get("createdAt") or row.created_at,
-            updated_at=data.get("updatedAt") or row.updated_at,
+            created_at=created_at.isoformat() if isinstance(created_at, datetime) else created_at,
+            updated_at=updated_at.isoformat() if isinstance(updated_at, datetime) else updated_at,
         ))
     return ListSystemsResponse(success=True, systems=systems, count=len(systems))
 
@@ -247,16 +364,37 @@ async def create_system(
 
     tenant_id = str(user.company_id)
     is_database = req.system_id in DATABASE_SYSTEM_IDS
+    superglue_system_id = superglue_client.namespaced_system_id(req.system_id, tenant_id)
 
     system_definition = next(
         (item for item in POPULAR_SYSTEMS if item["id"] == req.system_id),
         {},
     )
-    auth_type = system_definition.get("auth_type", "api_key")
     if req.metadata is None:
         req.metadata = {}
-    # The server-side catalog is authoritative; callers cannot downgrade an
-    # OAuth provider into an API-key integration by changing request metadata.
+    # Curated providers always use the server-owned auth method. Custom
+    # providers may use the auth method discovered by Superglue.
+    auth_type = system_definition.get("auth_type") or str(req.metadata.get("auth_type") or "api_key")
+    if auth_type == "oauth":
+        raise HTTPException(
+            status_code=501,
+            detail=(
+                "Managed OAuth is not available in this Superglue OSS API version. "
+                "This provider needs a PARWA-owned OAuth callback before it can be connected."
+            ),
+        )
+    if not system_definition and req.metadata.get("custom_provider"):
+        if auth_type == "oauth":
+            raise HTTPException(
+                status_code=422,
+                detail="Custom OAuth providers need a provider-specific OAuth setup. Use a provider API token or a custom REST connector instead.",
+            )
+        test_url = str(req.metadata.get("test_url") or "")
+        try:
+            req.url, test_url = _validate_custom_provider_urls(req.url, test_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        req.metadata["test_url"] = test_url
     req.metadata["auth_type"] = auth_type
     has_provider_credentials = any(
         str(value).strip() for value in (req.credentials or {}).values() if value is not None
@@ -267,76 +405,52 @@ async def create_system(
             detail="Provider credentials are required for this integration.",
         )
 
-    # For databases, build the URL + credentials from the DB-specific fields
+    # Reject database engines whose protocol has no implemented schema discovery
+    # path before saving any remote or local connection state.
     if is_database:
-        db_type = req.db_type or "postgresql"
-        missing_database_fields = (
-            not req.db_host
-            or not req.db_name
-            or (db_type != "bigquery" and not req.db_username)
-        )
-        if missing_database_fields:
+        db_type = str(req.db_type or system_definition.get("db_type") or "postgresql").lower()
+        if db_type not in SUPPORTED_DATABASE_TYPES:
+            raise HTTPException(
+                status_code=501,
+                detail=(
+                    f"{db_type} connections are not supported by the connected Superglue runtime yet. "
+                    "This connection was not saved."
+                ),
+            )
+        if db_type in {"postgres", "postgresql"}:
+            db_type = "postgresql"
+        elif db_type == "mssql":
+            db_type = "sqlserver"
+        if not req.db_host or not req.db_name or not req.db_username:
             raise HTTPException(
                 status_code=400,
-                detail="Database connections require host and database name; username is also required except for BigQuery service accounts.",
+                detail="Database connections require host, database name and username.",
             )
-        # Superglue resolves <<systemId_secretName>> placeholders from the
-        # tenant-owned encrypted connection. Never embed DB passwords in URLs.
-        db_port = req.db_port or (443 if db_type in {"snowflake", "bigquery"} else 5432)
+        default_ports = {"postgresql": 5432, "mongodb": 27017, "sqlserver": 1433}
+        db_port = default_ports[db_type] if req.db_port is None else req.db_port
+        if not 1 <= db_port <= 65535:
+            raise HTTPException(status_code=400, detail="Database port must be between 1 and 65535.")
         db_credentials = dict(req.credentials or {})
         db_credentials.update({
             "db_type": db_type,
             "host": req.db_host,
             "port": db_port,
             "database": req.db_name,
-            "username": req.db_username or "",
+            "username": req.db_username,
             "password": req.db_password or "",
             "readonly": True,
         })
-        if db_type in {"postgres", "postgresql"}:
-            req.url = (
-                f"postgresql://<<{req.system_id}_username>>:<<{req.system_id}_password>>"
-                f"@{req.db_host}:{db_port}/{req.db_name}"
+        try:
+            req.url = _database_system_url(
+                superglue_system_id, db_type, req.db_host, db_port, req.db_name,
             )
-        elif db_type == "mysql":
-            req.url = (
-                f"mysql://<<{req.system_id}_username>>:<<{req.system_id}_password>>"
-                f"@{req.db_host}:{db_port}/{req.db_name}"
-            )
-        elif db_type == "mongodb":
-            req.url = (
-                f"mongodb://<<{req.system_id}_username>>:<<{req.system_id}_password>>"
-                f"@{req.db_host}:{db_port}/{req.db_name}?authSource=admin"
-            )
-        elif db_type == "snowflake":
-            db_credentials["account"] = req.db_host
-            db_credentials["warehouse"] = db_credentials.get("warehouse", "")
-            db_credentials["schema"] = db_credentials.get("schema", "")
-            req.url = (
-                f"snowflake://<<{req.system_id}_username>>:<<{req.system_id}_password>>"
-                f"@<<{req.system_id}_account>>/?warehouse=<<{req.system_id}_warehouse>>"
-                f"&database={req.db_name}&schema=<<{req.system_id}_schema>>"
-            )
-        elif db_type == "bigquery":
-            req.url = f"bigquery://<<{req.system_id}_project_id>>"
-        else:
-            raise HTTPException(status_code=422, detail="Unsupported database connector type")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         req.credentials = db_credentials
-        # Tell Superglue this is a database — it will auto-read the schema
-        if not req.metadata:
-            req.metadata = {}
         req.metadata["system_type"] = "database"
         req.metadata["db_type"] = db_type
 
-    # Provision a separate Superglue service account for each tenant. The
-    # global admin token must never own customer credentials or OAuth tokens.
-    from app.core.superglue_tenant_accounts import get_or_create_tenant_account
-    tenant_account = await get_or_create_tenant_account(db, tenant_id)
-    if not tenant_account.get("success"):
-        raise HTTPException(
-            status_code=503,
-            detail=tenant_account.get("error", "Could not provision integration credentials"),
-        )
+    # OSS uses the backend API key; tenant isolation is enforced by namespaced system IDs.
 
     if not req.metadata:
         req.metadata = {}
@@ -345,11 +459,14 @@ async def create_system(
     shared_system_ids = {item["id"] for item in POPULAR_SYSTEMS if item["id"] != "custom"}
     is_shared_system = req.system_id in shared_system_ids
     if is_database:
-        # The shared system definition is generic; the tenant-specific URL
-        # and credentials are stored on that tenant's service-account connection.
-        definition_url = f"{req.db_type or 'postgresql'}://localhost:{req.db_port or 5432}/{req.db_name}"
+        # The shared provider definition is generic; tenant-specific URLs
+        # and credentials are stored on this tenant's namespaced OSS System.
+        definition_url = f"{db_type}://localhost:{db_port}/{req.db_name}"
     else:
-        definition_url = system_definition.get("url_hint") or req.url
+        definition_url = (
+            req.url if auth_type == "smtp"
+            else system_definition.get("url_hint") or req.url
+        )
 
     result = await superglue_client.create_system(
         system_id=req.system_id,
@@ -360,7 +477,6 @@ async def create_system(
         metadata=req.metadata,
         icon=req.icon or system_definition.get("icon", ""),
         specific_instructions=req.specific_instructions,
-        customer_api_key=tenant_account["api_key"],
         credential_url=req.url,
         template_id=req.system_id if is_shared_system and auth_type in {"oauth", "api_key"} else None,
     )
@@ -410,7 +526,7 @@ async def create_system(
             db=db,
             company_id=tenant_id,
             name=req.name,
-            db_type=req.db_type or "postgresql",
+            db_type=db_type,
             db_host=req.db_host,
             db_port=db_port,
             db_name=req.db_name,
@@ -430,9 +546,13 @@ async def create_system(
     data = result.get("data", {})
     response_metadata = dict(data.get("metadata") or req.metadata or {})
     if is_database:
+        from app.core.schema_metadata import count_schema_objects
+
+        discovered_schema = schema_discovery.get("schema") or {}
         response_metadata["schema_discovery"] = {
             "status": "verified" if schema_discovery.get("success") else "pending",
-            "table_count": len((schema_discovery.get("schema") or {}).get("tables", [])),
+            "table_count": count_schema_objects(discovered_schema, "tables"),
+            "collection_count": count_schema_objects(discovered_schema, "collections"),
             "error": schema_discovery.get("error"),
         }
     return SystemResponse(
@@ -482,14 +602,16 @@ async def get_system(
     )
 
 
-@router.delete("/systems/{system_id}")
-async def delete_system(
+async def _revoke_tenant_integration(
     system_id: str,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    user: User,
+    db: Session,
+    preserve_integration: bool = False,
 ) -> Dict[str, Any]:
-    """Disconnect a system (delete from Superglue + remove MCPConnection if CRM)."""
+    """Revoke provider access and clean tenant rows before reporting disconnect."""
     tenant_id = str(user.company_id)
+    from app.services.integration_service import IntegrationService
+
     integration = db.query(Integration).filter(
         Integration.company_id == tenant_id,
         Integration.integration_type == system_id,
@@ -497,44 +619,131 @@ async def delete_system(
     if not integration:
         raise HTTPException(status_code=404, detail="Integration not found")
 
+    # Disable credential lookup before starting local cleanup or the remote call.
+    integration.status = "disconnect_pending"
+    integration.error_message = None
+    IntegrationService.set_database_connection_status(
+        db, tenant_id, integration.name, "disconnect_pending"
+    )
+    db.commit()
+
+    try:
+        from app.core.integration_disconnect_handler import get_integration_disconnect_handler
+
+        cleanup = get_integration_disconnect_handler().disconnect_integration(
+            company_id=tenant_id,
+            integration_id=integration.id,
+            integration_name=system_id,
+            reason="user_action",
+        )
+    except Exception:
+        cleanup = {"success": False, "cleanup_steps": []}
+
+    if not cleanup.get("success"):
+        integration.status = "revocation_failed"
+        integration.error_message = "Local disconnect cleanup failed; provider revocation was not attempted."
+        IntegrationService.set_database_connection_status(
+            db, tenant_id, integration.name, "revocation_failed"
+        )
+        db.commit()
+        raise HTTPException(status_code=502, detail="Local cleanup failed; the integration remains disabled.")
+
     is_shared = system_id in {item["id"] for item in POPULAR_SYSTEMS if item["id"] != "custom"}
-    result = (
+    remote_result = (
         await superglue_client.delete_tenant_credentials(system_id, tenant_id)
         if is_shared
         else await superglue_client.delete_system(system_id, tenant_id=tenant_id)
     )
-    if not result.get("success"):
-        raise HTTPException(
-            status_code=502,
-            detail=result.get("error", "Could not revoke integration credentials"),
+    if not remote_result.get("success"):
+        logger.warning(
+            "superglue_tenant_system_revocation_failed",
+            tenant_id=tenant_id,
+            system_id=system_id,
+            error=str(remote_result.get("error", "unknown"))[:180],
         )
+        integration.status = "revocation_failed"
+        integration.error_message = "Remote provider revocation failed; the integration remains disabled."
+        IntegrationService.set_database_connection_status(
+            db, tenant_id, integration.name, "revocation_failed"
+        )
+        db.commit()
+        raise HTTPException(status_code=502, detail="Provider revocation failed; the integration remains disabled.")
 
     integration_name = integration.name
-    db.delete(integration)
-    db.commit()
+    try:
+        # Remove tenant-owned auxiliary records in the same transaction.
+        if system_id in CRM_SYSTEM_IDS:
+            mcp = db.query(MCPConnection).filter(
+                MCPConnection.company_id == tenant_id,
+                MCPConnection.name.like(f"%({system_id})"),
+            ).first()
+            if mcp:
+                db.delete(mcp)
 
-    # Also remove the MCPConnection record if this was a CRM
-    if system_id in CRM_SYSTEM_IDS:
-        mcp = db.query(MCPConnection).filter(
-            MCPConnection.company_id == tenant_id,
-            MCPConnection.name.like(f"%({system_id})"),
+        if system_id in DATABASE_SYSTEM_IDS:
+            db_conn = db.query(DBConnection).filter(
+                DBConnection.company_id == tenant_id,
+                DBConnection.name == integration_name,
+            ).first()
+            if db_conn:
+                db.delete(db_conn)
+
+        if preserve_integration:
+            # POST disconnect keeps a durable, credential-free disconnected row.
+            integration.status = "disconnected"
+            integration.credentials_encrypted = None
+            integration.error_message = None
+            integration.updated_at = datetime.now(timezone.utc)
+        else:
+            # DELETE removes the integration only after provider revocation.
+            db.delete(integration)
+        db.commit()
+    except Exception:
+        db.rollback()
+        # The remote side is already revoked, but the local cleanup did not
+        # complete. Keep the row disabled for manual reconciliation.
+        remaining = db.query(Integration).filter(
+            Integration.company_id == tenant_id,
+            Integration.integration_type == system_id,
         ).first()
-        if mcp:
-            db.delete(mcp)
+        if remaining:
+            remaining.status = "revocation_failed"
+            remaining.error_message = "Remote access was revoked, but local cleanup failed; manual reconciliation is required."
+            IntegrationService.set_database_connection_status(
+                db, tenant_id, integration_name, "revocation_failed"
+            )
             db.commit()
+        raise HTTPException(status_code=502, detail="Remote access was revoked, but local cleanup failed.")
 
-    # Also remove the DBConnection record if this was a database
-    if system_id in DATABASE_SYSTEM_IDS:
-        db_conn = db.query(DBConnection).filter(
-            DBConnection.company_id == tenant_id,
-            DBConnection.name == integration_name,
-        ).first()
-        if db_conn:
-            db.delete(db_conn)
-            db.commit()
+    try:
+        from app.services.integration_cache_service import IntegrationCacheService
 
-    return {"success": True}
+        cache_svc = IntegrationCacheService(company_id=tenant_id)
+        await cache_svc.invalidate_on_disconnect(system_id)
+    except Exception:
+        pass
 
+    return {
+        "success": True,
+        "status": "disconnected",
+        "integration_id": integration.id if preserve_integration else None,
+        "cleanup_steps": cleanup.get("cleanup_steps", []),
+    }
+
+
+@router.delete("/systems/{system_id}")
+async def delete_system(
+    system_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Revoke provider access and remove local records only after success."""
+    return await _revoke_tenant_integration(
+        system_id=system_id,
+        user=user,
+        db=db,
+        preserve_integration=False,
+    )
 
 # ── Verify endpoint ────────────────────────────────────────────────────
 
@@ -589,9 +798,8 @@ async def verify_system(
         ).first()
         provider_verified = bool(db_conn and db_conn.status == "verified" and db_conn.schema_analysis)
     else:
-        provider_verified = bool(
-            integration and integration.status in ("active", "verified")
-        )
+        from app.services.integration_requirements import is_integration_verified
+        provider_verified = is_integration_verified(integration)
 
     is_crm = system_id in CRM_SYSTEM_IDS
     mcp_registered = False
@@ -808,7 +1016,7 @@ async def start_system_oauth(
     )
     if not result.get("success"):
         raise HTTPException(
-            status_code=502,
+            status_code=501 if result.get("unsupported") else 502,
             detail=result.get("error", "Could not start provider authorization"),
         )
     integration.status = "pending_oauth"
@@ -883,9 +1091,9 @@ async def test_system(
 ) -> TestResponse:
     """Test that a connected system's credentials actually work.
 
-    Makes a REAL HTTP GET request to the system's URL with the stored
-    credentials. This is NOT a fake check — it confirms the API key/token
-    actually authenticates against the real external API.
+    Custom-provider HTTP checks and database introspection run through
+    Superglue. A local Integration row or successful API-root response is
+    never sufficient proof that provider credentials work.
 
     Used by onboarding Step 2 to prevent users proceeding with broken
     integrations (wrong API key, wrong URL, expired token).
@@ -911,6 +1119,8 @@ async def test_system(
             tested_at=datetime.now(timezone.utc).isoformat(),
             message="Integration is not connected for this tenant",
         )
+    from app.services.integration_service import IntegrationService
+    tested_at = datetime.now(timezone.utc).isoformat()
     is_shared = system_id in {item["id"] for item in POPULAR_SYSTEMS if item["id"] != "custom"}
 
     # 1. Get the shared provider definition or tenant-namespaced custom system.
@@ -919,11 +1129,16 @@ async def test_system(
         tenant_id=tenant_id,
     )
     if not sg_result.get("success"):
+        message = f"System not found in Superglue: {sg_result.get('error', 'unknown')}"
+        integration.status = "error"
+        integration.error_message = message[:500]
+        IntegrationService.record_test_result(integration, False, message, tested_at)
+        db.commit()
         return TestResponse(
             system_id=system_id,
             works=False,
-            tested_at=datetime.now(timezone.utc).isoformat(),
-            message=f"System not found in Superglue: {sg_result.get('error', 'unknown')}",
+            tested_at=tested_at,
+            message=message,
         )
 
     data = sg_result.get("data", {})
@@ -935,9 +1150,15 @@ async def test_system(
             tenant_id=tenant_id,
         )
         works = oauth_status.get("success") is True and oauth_status.get("connected") is True
+        message = (
+            "OAuth account authorized and securely connected"
+            if works else oauth_status.get("error") or "Complete provider authorization to verify this integration"
+        )
         if integration:
             integration.status = "verified" if works else "pending_oauth"
-            integration.error_message = None if works else oauth_status.get("error")
+            integration.error_message = None if works else message[:500]
+            IntegrationService.record_test_result(integration, works, message, tested_at)
+            integration.updated_at = datetime.now(timezone.utc)
         if works:
             mcp_connection = db.query(MCPConnection).filter(
                 MCPConnection.company_id == tenant_id,
@@ -950,21 +1171,15 @@ async def test_system(
             system_id=system_id,
             works=works,
             status_code=200 if works else None,
-            tested_at=datetime.now(timezone.utc).isoformat(),
-            message=(
-                "OAuth account authorized and securely connected"
-                if works else oauth_status.get("error") or "Complete provider authorization to verify this integration"
-            ),
+            tested_at=tested_at,
+            message=message,
         )
 
     # Prefer the locally encrypted credentials; Superglue may redact secrets
     # when returning a system object.
-    from app.services.integration_service import IntegrationService
     credentials = IntegrationService._parse_json(
         integration.credentials_encrypted if integration else None
     ) or {}
-
-    tested_at = datetime.now(timezone.utc).isoformat()
 
     # ── DATABASE TEST: require real schema discovery ──
     if system_id in DATABASE_SYSTEM_IDS:
@@ -974,11 +1189,16 @@ async def test_system(
         ).first() if integration else None
 
         if not db_conn:
+            message = "Database connection record not found for this tenant"
+            integration.status = "error"
+            integration.error_message = message
+            IntegrationService.record_test_result(integration, False, message, tested_at)
+            db.commit()
             return TestResponse(
                 system_id=system_id,
                 works=False,
                 tested_at=tested_at,
-                message="Database connection record not found for this tenant",
+                message=message,
             )
 
         discovery = await _discover_db_schema_for_connection(
@@ -986,23 +1206,93 @@ async def test_system(
         )
         schema = discovery.get("schema") or {}
         works = bool(discovery.get("success"))
+        message = (
+            "Database reachable; schema discovery completed"
+            if works else f"Database schema discovery failed: {discovery.get('error', 'unknown error')}"
+        )
+        integration.status = "verified" if works else "error"
+        integration.error_message = None if works else message[:500]
+        IntegrationService.record_test_result(integration, works, message, tested_at)
+        integration.updated_at = datetime.now(timezone.utc)
+        db.commit()
         return TestResponse(
             system_id=system_id,
             works=works,
             status_code=200 if works else None,
             tested_at=tested_at,
-            message=(
-                f"Database reachable; discovered {len(schema.get('tables', []))} tables"
-                if works else f"Database schema discovery failed: {discovery.get('error', 'unknown error')}"
-            ),
+            message=message,
             sample_data={"db_type": db_conn.db_type, "schema_ready": works},
+        )
+
+    # ── Custom provider test: execute the authenticated probe through Superglue ──
+    custom_settings = IntegrationService._parse_json(integration.settings) or {}
+    if custom_settings.get("custom_provider"):
+        try:
+            base_url = validate_public_https_url(system_url)
+            test_url = validate_public_https_url(str(custom_settings.get("test_url") or ""))
+            if urlsplit(base_url).hostname != urlsplit(test_url).hostname:
+                raise ValueError("Provider test URL must use the same host as its configured API base URL")
+            # Re-upsert from the encrypted tenant record. This ensures a Basic
+            # auth reference exists for customers connected before this change.
+            sync_result = await superglue_client.create_system(
+                system_id=system_id,
+                name=integration.name,
+                url=base_url,
+                tenant_id=tenant_id,
+                credentials=credentials,
+                metadata=custom_settings,
+                icon=str(data.get("icon") or ""),
+                specific_instructions=str(data.get("specificInstructions") or ""),
+                credential_url=base_url,
+            )
+            if not sync_result.get("success"):
+                verification = {
+                    "success": False,
+                    "error": "Superglue could not refresh the tenant connection credentials",
+                }
+            else:
+                verification = await superglue_client.verify_custom_provider_via_superglue(
+                    system_id=system_id,
+                    tenant_id=tenant_id,
+                    test_url=test_url,
+                    auth_type=str(custom_settings.get("auth_type") or ""),
+                    credentials=credentials,
+                )
+        except ValueError as exc:
+            verification = {"success": False, "error": str(exc)[:180]}
+
+        works = bool(verification.get("success"))
+        message = str(
+            verification.get("message")
+            or verification.get("error")
+            or "Superglue could not verify the custom provider credentials"
+        )
+        integration.status = "verified" if works else "error"
+        integration.error_message = None if works else message[:500]
+        IntegrationService.record_test_result(integration, works, message, tested_at)
+        integration.updated_at = datetime.now(timezone.utc)
+        if system_id in CRM_SYSTEM_IDS or custom_settings.get("is_crm"):
+            _set_mcp_connection_status(
+                db,
+                integration,
+                system_id,
+                "connected" if works else "error",
+            )
+        db.commit()
+        return TestResponse(
+            system_id=system_id,
+            works=works,
+            status_code=verification.get("status_code"),
+            tested_at=tested_at,
+            message=message,
         )
 
     # ── Provider-specific credential test ──────────────────────────
     # A GET to an API root can return 200 without authenticating. Use the
     # integration catalog's real test endpoint for known providers.
     from app.core.integration_catalog import get_integration_by_key
-    catalog_entry = get_integration_by_key(system_id)
+    catalog_key = _provider_test_catalog_key(system_id)
+    catalog_entry = get_integration_by_key(catalog_key)
 
     if catalog_entry:
         normalized = dict(credentials)
@@ -1043,17 +1333,22 @@ async def test_system(
                 normalized["company_domain"] = urlparse(system_url).hostname.split(".")[0]
         elif system_id == "twilio" and token:
             normalized["auth_token"] = token
+        elif system_id == "razorpay":
+            normalized = _normalize_razorpay_credentials(credentials)
 
         test_result = await asyncio.to_thread(
-            IntegrationService(db)._test_credentials, system_id, normalized
+            IntegrationService(db)._test_credentials, catalog_key, normalized
         )
         works = bool(test_result.get("success"))
         if integration:
             integration.last_sync = datetime.now(timezone.utc)
+            message = str(test_result.get("message", "Provider test failed"))
             integration.status = "verified" if works else "error"
-            integration.error_message = None if works else str(test_result.get("message", "Provider test failed"))[:500]
+            integration.error_message = None if works else message[:500]
+            IntegrationService.record_test_result(integration, works, message, tested_at)
+            integration.updated_at = datetime.now(timezone.utc)
             db.commit()
-            if system_id in CRM_SYSTEM_IDS or (integration.settings or {}).get("is_crm"):
+            if system_id in CRM_SYSTEM_IDS or (IntegrationService._parse_json(integration.settings) or {}).get("is_crm"):
                 _set_mcp_connection_status(db, integration, system_id, "connected" if works else "error")
         return TestResponse(
             system_id=system_id,
@@ -1068,7 +1363,13 @@ async def test_system(
     if system_id == "zoho":
         token = credentials.get("access_token") or credentials.get("api_key")
         if not token:
-            return TestResponse(system_id=system_id, works=False, tested_at=tested_at, message="Zoho access token is missing")
+            message = "Zoho access token is missing"
+            integration.status = "error"
+            integration.error_message = message
+            IntegrationService.record_test_result(integration, False, message, tested_at)
+            integration.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            return TestResponse(system_id=system_id, works=False, tested_at=tested_at, message=message)
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.get(
@@ -1078,16 +1379,25 @@ async def test_system(
             works = resp.status_code == 200
             if integration:
                 integration.status = "verified" if works else "error"
-                integration.error_message = None if works else f"Zoho returned HTTP {resp.status_code}"
+                message = "Connected to Zoho CRM" if works else f"Zoho authentication failed (HTTP {resp.status_code})"
+                integration.error_message = None if works else message
+                IntegrationService.record_test_result(integration, works, message, tested_at)
+                integration.updated_at = datetime.now(timezone.utc)
                 db.commit()
                 _set_mcp_connection_status(db, integration, system_id, "connected" if works else "error")
             return TestResponse(
                 system_id=system_id, works=works, status_code=resp.status_code,
                 tested_at=tested_at,
-                message="Connected to Zoho CRM" if works else f"Zoho authentication failed (HTTP {resp.status_code})",
+                message=message,
             )
         except Exception as exc:
-            return TestResponse(system_id=system_id, works=False, tested_at=tested_at, message=f"Zoho test failed: {str(exc)[:150]}")
+            message = f"Zoho test failed: {str(exc)[:150]}"
+            integration.status = "error"
+            integration.error_message = message[:500]
+            IntegrationService.record_test_result(integration, False, message, tested_at)
+            integration.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            return TestResponse(system_id=system_id, works=False, tested_at=tested_at, message=message)
 
     # Unknown/custom providers must not be marked verified by a root URL
     # returning HTTP 200. Require a provider-specific health-check definition
@@ -1097,10 +1407,13 @@ async def test_system(
         Integration.integration_type == system_id,
     ).first()
     if integration:
+        message = "No provider-specific authenticated health check is configured"
         integration.status = "error"
-        integration.error_message = "No provider-specific authenticated health check is configured"
+        integration.error_message = message
+        IntegrationService.record_test_result(integration, False, message, tested_at)
+        integration.updated_at = datetime.now(timezone.utc)
         db.commit()
-        if system_id in CRM_SYSTEM_IDS or (integration.settings or {}).get("is_crm"):
+        if system_id in CRM_SYSTEM_IDS or (IntegrationService._parse_json(integration.settings) or {}).get("is_crm"):
             _set_mcp_connection_status(db, integration, system_id, "error")
 
     return TestResponse(
@@ -1245,14 +1558,31 @@ async def _discover_db_schema_for_connection(
         connection_config=config,
     )
     schema = result.get("schema")
-    has_discovered_objects = isinstance(schema, dict) and any(
-        isinstance(schema.get(key), list) and len(schema[key]) > 0
-        for key in ("tables", "collections", "schemas")
-    )
+    from app.core.schema_metadata import has_discovered_schema_objects, schema_fingerprint
+
+    has_discovered_objects = has_discovered_schema_objects(schema)
     if result.get("success") and has_discovered_objects and schema.get("source") != "fallback":
         # Store structural metadata only. Sample rows and values belong in
         # live Superglue tool results, not a long-lived schema cache.
         safe_schema = _sanitize_schema_metadata(schema)
+        fingerprint = schema_fingerprint(safe_schema)
+        try:
+            previous_schema = json.loads(db_conn.schema_analysis or "{}")
+        except (TypeError, ValueError):
+            previous_schema = {}
+        previous_hash = previous_schema.get("schema_hash")
+        try:
+            previous_version = int(previous_schema.get("schema_version") or 0)
+        except (TypeError, ValueError):
+            previous_version = 0
+        changed = bool(previous_hash and previous_hash != fingerprint)
+        safe_schema["schema_hash"] = fingerprint
+        safe_schema["schema_version"] = previous_version + 1 if changed else max(previous_version, 1)
+        safe_schema["analyzed_at"] = datetime.now(timezone.utc).isoformat()
+        if changed or not previous_hash:
+            safe_schema["schema_changed_at"] = safe_schema["analyzed_at"]
+        elif previous_schema.get("schema_changed_at"):
+            safe_schema["schema_changed_at"] = previous_schema["schema_changed_at"]
         db_conn.schema_analysis = json.dumps(safe_schema)
         db_conn.status = "verified"
         db_conn.updated_at = datetime.now(timezone.utc)

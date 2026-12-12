@@ -315,7 +315,7 @@ class CRMResolutionService:
         )
 
     @staticmethod
-    def find_ticket_by_crm_id(db, crm_ticket_id: str):
+    def find_ticket_by_crm_id(db, crm_ticket_id: str, company_id: Optional[str] = None):
         """Locate a Parwa ticket by its CRM reference in metadata_json.
 
         Matches BOTH json spellings — compact '"crm_ticket_id":"<id>"' and
@@ -330,14 +330,12 @@ class CRMResolutionService:
             return None
         compact = f'"crm_ticket_id":"{crm_ticket_id}"'
         spaced = f'"crm_ticket_id": "{crm_ticket_id}"'
-        return (
-            db.query(Ticket)
-            .filter(
-                or_(
-                    Ticket.metadata_json.contains(compact),
-                    Ticket.metadata_json.contains(spaced),
-                )
+        query = db.query(Ticket).filter(
+            or_(
+                Ticket.metadata_json.like(f"%{compact}%"),
+                Ticket.metadata_json.like(f"%{spaced}%"),
             )
-            .order_by(Ticket.created_at.desc())
-            .first()
         )
+        if company_id:
+            query = query.filter(Ticket.company_id == str(company_id))
+        return query.order_by(Ticket.created_at.desc()).first()

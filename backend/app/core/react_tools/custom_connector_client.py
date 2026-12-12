@@ -16,16 +16,21 @@ Reuses:
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
 from typing import Any, Dict, Optional
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
-import httpx
+from app.security.custom_connector_credentials import decrypt_auth_config, encrypt_auth_config
+from app.security.outbound_url import request_public_https_url
+
 
 logger = logging.getLogger("parwa.react_tools.custom_connector_client")
 
 HTTP_TIMEOUT = 15.0
+MAX_RESPONSE_BYTES = 1_048_576
 
 
 def _get_db_session():
@@ -103,7 +108,7 @@ def _substitute_path(path_template: str, params: Dict[str, Any]) -> str:
     """
     result = path_template
     for key, value in params.items():
-        result = result.replace(f"{{{key}}}", str(value))
+        result = result.replace(f"{{{key}}}", quote(str(value), safe="-._~"))
     return result
 
 
@@ -128,11 +133,11 @@ def _list_connectors(company_id: str) -> list:
             )
 
             result = []
-            migrated_legacy_config = False
+            migrated_credentials = False
             for conn in connectors_orm:
                 integration = (
                     db.query(Integration)
-                    .filter(Integration.id == conn.integration_id)
+                    .filter(Integration.id == conn.integration_id, Integration.company_id == company_id)
                     .first()
                 )
                 if not integration:
@@ -140,13 +145,16 @@ def _list_connectors(company_id: str) -> list:
 
                 settings = json.loads(integration.settings) if integration.settings else {}
                 actions = settings.get("actions", [])
-                from app.services.custom_connector_service import load_connector_auth_config
-
-                previous_auth_config = conn.auth_config_encrypted
-                auth_config = load_connector_auth_config(conn, db)
-                migrated_legacy_config = migrated_legacy_config or (
-                    conn.auth_config_encrypted != previous_auth_config
-                )
+                try:
+                    auth_config, is_legacy = decrypt_auth_config(conn.auth_config_encrypted)
+                except ValueError:
+                    logger.warning("connector_credentials_unavailable connector_id=%s", conn.id)
+                    continue
+                if is_legacy:
+                    encrypted = encrypt_auth_config(auth_config)
+                    conn.auth_config_encrypted = encrypted
+                    integration.credentials_encrypted = encrypted
+                    migrated_credentials = True
 
                 result.append({
                     "connector_id": conn.id,
@@ -156,7 +164,7 @@ def _list_connectors(company_id: str) -> list:
                     "auth_config": auth_config,
                     "actions": actions,
                 })
-            if migrated_legacy_config:
+            if migrated_credentials:
                 db.commit()
             return result
         finally:
@@ -164,6 +172,32 @@ def _list_connectors(company_id: str) -> list:
     except Exception as exc:
         logger.warning("list_connectors_failed company_id=%s error=%s", company_id, str(exc)[:200])
         return []
+
+
+def _build_action_url(base_url: str, path: str) -> str:
+    """Join an action path without allowing an authority override or traversal."""
+    parsed_base = urlsplit(base_url)
+    parsed_path = urlsplit(path)
+    decoded_path = parsed_path.path
+    for _ in range(3):
+        decoded_path = unquote(decoded_path)
+    if (
+        not parsed_base.scheme
+        or not parsed_base.netloc
+        or parsed_base.query
+        or parsed_path.scheme
+        or parsed_path.netloc
+        or parsed_path.query
+        or parsed_path.fragment
+        or path.startswith("//")
+        or "\\" in path
+        or any(ord(char) < 32 or ord(char) == 127 for char in path)
+        or any(segment == ".." for segment in decoded_path.split("/"))
+    ):
+        raise ValueError("Connector action path is invalid")
+
+    joined_path = f"{parsed_base.path.rstrip('/')}/{path.lstrip('/')}"
+    return urlunsplit((parsed_base.scheme, parsed_base.netloc, joined_path, "", ""))
 
 
 async def call_custom_action(
@@ -201,52 +235,66 @@ async def call_custom_action(
     base_url = connector["base_url"].rstrip("/")
     path = _substitute_path(action.get("path", ""), params)
     method = action.get("method", "GET").upper()
-    url = f"{base_url}{path}"
 
     headers = _build_auth_headers(connector["auth_type"], connector["auth_config"])
-    # Add Origin header for CSRF middleware when calling self-hosted endpoints
+    # Preserve the established Origin header for self-hosted connector endpoints.
     headers["Origin"] = "https://parwa.buzz"
     query_params = _build_query_params(connector["auth_type"], connector["auth_config"])
 
-    # Remaining params (not used in path) become query params for GET
-    # or are merged into body for POST/PUT/PATCH
     path_param_keys = set()
     template = action.get("path", "")
     import re
     for match in re.finditer(r"\{(\w+)\}", template):
         path_param_keys.add(match.group(1))
-
     extra_params = {k: v for k, v in params.items() if k not in path_param_keys}
 
-    try:
-        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
-            if method == "GET":
-                merged_params = {**query_params, **extra_params}
-                resp = await client.get(url, headers=headers, params=merged_params)
-            elif method == "POST":
-                resp = await client.post(url, headers=headers, params=query_params, json=body or extra_params)
-            elif method == "PUT":
-                resp = await client.put(url, headers=headers, params=query_params, json=body or extra_params)
-            elif method == "PATCH":
-                resp = await client.patch(url, headers=headers, params=query_params, json=body or extra_params)
-            elif method == "DELETE":
-                resp = await client.delete(url, headers=headers, params=query_params)
-            else:
-                logger.warning("unsupported_method method=%s", method)
-                return None
+    if method not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
+        logger.warning("unsupported_method method=%s", method)
+        return None
 
-        if 200 <= resp.status_code < 300:
-            try:
-                return resp.json()
-            except Exception:
-                return {"raw_response": resp.text[:2000]}
-        logger.warning(
-            "custom_action_failed action=%s status=%s body=%s",
-            action_name, resp.status_code, resp.text[:200],
+    try:
+        url = _build_action_url(base_url, path)
+        parsed = urlsplit(url)
+        merged_query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        merged_query.update(query_params)
+        if method == "GET":
+            merged_query.update(extra_params)
+        url = urlunsplit((
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            urlencode(merged_query, doseq=True),
+            "",
+        ))
+
+        request_body = None
+        if method in {"POST", "PUT", "PATCH"}:
+            request_body = json.dumps(body or extra_params).encode("utf-8")
+
+        status, _response_headers, response_text = await asyncio.to_thread(
+            request_public_https_url,
+            method,
+            url,
+            headers=headers,
+            payload=request_body,
+            timeout=HTTP_TIMEOUT,
+            max_response_bytes=MAX_RESPONSE_BYTES,
         )
+
+        if 200 <= status < 300:
+            try:
+                return json.loads(response_text)
+            except (TypeError, ValueError):
+                return {"raw_response": response_text[:2000]}
+
+        logger.warning("custom_action_failed action=%s status=%s", action_name, status)
         return None
     except Exception as exc:
-        logger.warning("custom_call_failed action=%s error=%s", action_name, str(exc)[:200])
+        logger.warning(
+            "custom_call_failed action=%s error_type=%s",
+            action_name,
+            type(exc).__name__,
+        )
         return None
 
 

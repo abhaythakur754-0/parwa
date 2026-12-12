@@ -114,9 +114,7 @@ CATEGORY_CONFIG = {
         "backoff_seconds": [0, 2, 4, 8, 900], "lockout_duration": 900,
     },
     "auth_mfa": {
-        # Pre-auth MFA requests carry a one-time session token, not an email.
-        # Scope by IP; the MFA service separately enforces per-user lockout.
-        "limit": 10, "window": 60, "scope": "ip",
+        "limit": 10, "window": 60, "scope": "email",
         "backoff_seconds": [0, 2, 4, 8, 900], "lockout_duration": 900,
     },
     "auth_phone_send": {
@@ -237,8 +235,6 @@ class _RateLimiterBridge:
         if path == "/api/auth/register" and method == "POST":
             return "auth_register"
         if path == "/api/auth/mfa" and method == "POST":
-            return "auth_mfa"
-        if path.startswith("/api/auth/mfa/") and method == "POST":
             return "auth_mfa"
         if path == "/api/auth/phone/send" and method == "POST":
             return "auth_phone_send"
@@ -672,6 +668,9 @@ class _CircuitBreakerBridge:
                 logger.warning(
                     "circuit_breaker_rust_get_state_failed name=%s", name,
                 )
+        fallback = self._python_breakers.get(name)
+        if fallback:
+            return str(fallback.get("state", "closed"))
         return "closed"  # Safe default
 
     def get_all_states(self) -> Dict[str, Dict[str, Any]]:
@@ -686,10 +685,10 @@ class _CircuitBreakerBridge:
                     return result
             except Exception:
                 logger.warning("circuit_breaker_rust_get_all_states_failed")
-        return {}
+        return {name: dict(state) for name, state in self._python_breakers.items()}
 
     def force_open(self, name: str) -> bool:
-        """Manually open a circuit."""
+        """Manually open a circuit using Rust or the Python fallback."""
         if self._rust is not None:
             try:
                 self._rust.force_open(name)
@@ -698,10 +697,19 @@ class _CircuitBreakerBridge:
                 logger.warning(
                     "circuit_breaker_rust_force_open_failed name=%s", name,
                 )
-        return False
+
+        if name not in self._python_breakers:
+            self.register(name)
+        breaker = self._python_breakers.get(name)
+        if breaker is None:
+            return False
+        breaker["state"] = "open"
+        breaker["opened_at"] = time.monotonic()
+        breaker["success_count"] = 0
+        return True
 
     def force_close(self, name: str) -> bool:
-        """Manually close a circuit."""
+        """Manually close a circuit using Rust or the Python fallback."""
         if self._rust is not None:
             try:
                 self._rust.force_close(name)
@@ -710,7 +718,17 @@ class _CircuitBreakerBridge:
                 logger.warning(
                     "circuit_breaker_rust_force_close_failed name=%s", name,
                 )
-        return False
+
+        if name not in self._python_breakers:
+            self.register(name)
+        breaker = self._python_breakers.get(name)
+        if breaker is None:
+            return False
+        breaker["state"] = "closed"
+        breaker["failure_count"] = 0
+        breaker["success_count"] = 0
+        breaker["opened_at"] = None
+        return True
 
     def get_metrics(self) -> Dict[str, Any]:
         """Get Prometheus-compatible metrics for all circuit breakers."""
@@ -1239,18 +1257,7 @@ def _add_cache_control(
 # ═══════════════════════════════════════════════════════════════════
 
 _CSRF_MAX_AGE = 3600  # 1 hour (same as csrf.py)
-
-
-def _is_production_environment() -> bool:
-    """Read the effective Pydantic environment, including env-file values."""
-    try:
-        from app.config import get_settings
-        return get_settings().ENVIRONMENT.lower() == "production"
-    except Exception:
-        # If settings cannot be loaded, prefer production-safe behavior unless
-        # an explicit non-production environment is available.
-        environment = os.environ.get("ENVIRONMENT") or os.environ.get("APP_ENV")
-        return (environment or "production").lower() == "production"
+_VERCEL_PATTERN = r"^https://[a-z0-9\-]+(--[a-z0-9\-]+)?\.vercel\.app$"
 
 
 class _CSRFValidatorBridge:
@@ -1291,16 +1298,6 @@ class _CSRFValidatorBridge:
         Wraps ``CSRFValidator.is_valid_origin(origin, referer)``.
         Falls back to the same logic as ``CSRFSecurityMiddleware._is_valid_origin``.
         """
-        # An empty allowlist is a local-development convenience only. In
-        # production, never let the Rust or Python fallback interpret missing
-        # origin configuration as permission to accept every browser origin.
-        if (
-            not self._trusted_origins
-            and _is_production_environment()
-        ):
-            logger.critical("csrf_trusted_origins_missing_fail_closed")
-            return False
-
         if self._rust is not None:
             try:
                 return bool(
@@ -1323,6 +1320,11 @@ class _CSRFValidatorBridge:
 
         if not check_origin:
             return False
+
+        # Vercel wildcard
+        import re
+        if re.match(_VERCEL_PATTERN, check_origin):
+            return True
 
         for trusted in self._trusted_origins:
             if check_origin == trusted or check_origin.startswith(trusted + "/"):

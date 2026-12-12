@@ -1,0 +1,210 @@
+name: Browser Backend E2E
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/browser-backend-e2e.yml"
+      - "backend/app/api/crm_webhooks.py"
+      - "backend/app/api/integrations.py"
+      - "backend/app/api/onboarding_recommendations.py"
+      - "backend/app/api/superglue_*.py"
+      - "backend/app/api/webhooks.py"
+      - "backend/app/core/action_safety.py"
+      - "backend/app/core/crm_analyser_client.py"
+      - "backend/app/core/custom_provider_healthcheck.py"
+      - "backend/app/core/external_tool_bus.py"
+      - "backend/app/core/integration_*.py"
+      - "backend/app/core/parwa_core_bridge.py"
+      - "backend/app/core/parwa_pipeline/nodes/node_3_knowledge_fetch.py"
+      - "backend/app/core/providers/**"
+      - "backend/app/core/react_tools/custom_connector_client.py"
+      - "backend/app/core/schema_metadata.py"
+      - "backend/app/core/superglue_*.py"
+      - "backend/app/services/crm_resolution_service.py"
+      - "backend/app/services/custom_connector_service.py"
+      - "backend/app/services/integration_*.py"
+      - "backend/app/services/openapi_importer_service.py"
+      - "backend/app/services/superglue_*.py"
+      - "backend/app/services/webhook_service.py"
+      - "backend/app/security/custom_connector_credentials.py"
+      - "backend/app/security/outbound_url.py"
+      - "backend/app/tasks/webhook_tasks.py"
+      - "backend/app/tests/test_integration_*.py"
+      - "backend/app/tests/test_superglue_*.py"
+      - "backend/tests/test_router_registration_integration.py"
+      - "backend/tests/unit/test_agent_tool_idempotency_ambiguous.py"
+      - "backend/tests/unit/test_crm_*.py"
+      - "backend/tests/unit/test_custom_connector_security.py"
+      - "backend/tests/unit/test_external_credentials_env_only.py"
+      - "backend/tests/unit/test_external_tool_bus_write_safety.py"
+      - "backend/tests/unit/test_integration_*.py"
+      - "backend/tests/unit/test_provider_sandbox_smoke.py"
+      - "backend/tests/unit/test_schema_metadata_privacy.py"
+      - "backend/tests/unit/test_shopify_webhook_egress.py"
+      - "backend/tests/unit/test_superglue_*.py"
+      - "backend/tests/unit/test_webhook_*.py"
+      - "backend/database/alembic/versions/057_*.py"
+      - "backend/database/alembic/versions/058_*.py"
+      - "backend/database/models/crm_analysis.py"
+      - "backend/database/models/webhook_event.py"
+      - "backend/scripts/mock_superglue_oauth.py"
+      - "backend/scripts/seed_browser_e2e_user.py"
+      - "backend/scripts/parwa_superglue_api_e2e.py"
+      - "backend/scripts/provider_sandbox_smoke.py"
+      - "backend/scripts/superglue_gmail_read_smoke.py"
+      - "src/app/api/integrations/**"
+      - "src/app/dashboard/integrations/**"
+      - "src/components/integrations/**"
+      - "src/components/onboarding/**"
+      - "src/lib/integration-catalog.ts"
+      - "tests/e2e/backend-connection.spec.ts"
+      - "tests/e2e/integrations-dashboard.spec.ts"
+  workflow_dispatch:
+
+concurrency:
+  group: browser-backend-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser-backend:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install flake8 pytest pytest-asyncio maturin
+          pip install -r requirements.txt
+
+      - name: Start isolated Superglue OAuth test service
+        working-directory: backend
+        run: |
+          nohup python scripts/mock_superglue_oauth.py > /tmp/parwa-browser-e2e-superglue.log 2>&1 &
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:10010/health >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "1" ]; then
+            echo "Mock Superglue service did not become ready"
+            cat /tmp/parwa-browser-e2e-superglue.log
+            exit 1
+          fi
+          echo "Isolated Superglue OAuth service is ready"
+
+      - name: Build and install Rust core
+        working-directory: backend/parwa_core
+        run: |
+          maturin build --release
+          pip install --force-reinstall target/wheels/*.whl
+
+      - name: Start isolated backend and wait for readiness
+        working-directory: backend
+        env:
+          ENVIRONMENT: test
+          APP_VERSION: browser-e2e-test
+          SECRET_KEY: browser-e2e-only-secret
+          DATABASE_URL: sqlite:///./browser-e2e.db
+          REDIS_URL: redis://127.0.0.1:6379/0
+          JWT_SECRET_KEY: browser-e2e-jwt-secret-minimum-32-bytes
+          DATA_ENCRYPTION_KEY: "12345678901234567890123456789012"
+          PRICING_SIGNING_KEY: browser-e2e-pricing-signing-key
+          FRONTEND_URL: http://localhost:3000
+          CORS_ORIGINS: http://localhost:3000
+          SUPERGLUE_API_URL: http://127.0.0.1:10010/sgapi
+          SUPERGLUE_AUTH_TOKEN: browser-e2e-admin-token
+        run: |
+          python -c "import sys; sys.path.insert(0,'.'); from database.models import *; from database.base import init_db; init_db()"
+          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 10000 > /tmp/parwa-browser-e2e-backend.log 2>&1 &
+          echo $! > /tmp/parwa-browser-e2e-backend.pid
+
+          ready=0
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:10000/ready >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$ready" != "1" ]; then
+            echo "Backend did not become ready"
+            tail -100 /tmp/parwa-browser-e2e-backend.log
+            exit 1
+          fi
+          echo "Isolated backend is ready (SQLite + Redis)"
+
+      - name: Seed isolated dashboard test account
+        working-directory: backend
+        env:
+          ENVIRONMENT: test
+          DATABASE_URL: sqlite:///./browser-e2e.db
+          JWT_SECRET_KEY: browser-e2e-jwt-secret-minimum-32-bytes
+        run: python scripts/seed_browser_e2e_user.py >> "$GITHUB_ENV"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v1
+        with:
+          bun-version: latest
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Generate Prisma client
+        env:
+          DATABASE_URL: file:./browser-e2e.db
+        run: bunx prisma generate
+
+      - name: Install Playwright Chromium
+        run: bunx playwright install --with-deps chromium
+
+      - name: Verify browser and real integrations dashboard against backend
+        run: bunx playwright test tests/e2e/backend-connection.spec.ts tests/e2e/integrations-dashboard.spec.ts --project=chromium
+        env:
+          BACKEND_URL: http://127.0.0.1:10000
+          DATABASE_URL: file:./browser-e2e.db
+          JWT_SECRET_KEY: browser-e2e-jwt-secret-minimum-32-bytes
+          NEXT_PUBLIC_JWT_ALGORITHM: HS256
+          FRONTEND_URL: http://localhost:3000
+
+      - name: Upload browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parwa-browser-backend-e2e-${{ github.run_id }}
+          path: |
+            test-results/
+            playwright-report/
+            /tmp/parwa-browser-e2e-backend.log
+            /tmp/parwa-browser-e2e-superglue.log
+          if-no-files-found: ignore
+          retention-days: 14

@@ -93,6 +93,10 @@ class TestRouteCount:
             f"Expected at least 100 routes, got {len(routes)}"
         )
 
+    def test_custom_connector_create_route_is_registered_once(self):
+        routes = _get_app_routes()
+        assert routes.count(("POST", "/api/integrations/custom/connector")) == 1
+
     def test_no_exact_duplicate_routes(self):
         """Minimal duplicate routes are acceptable (ticket sub-routers
         may overlap on /api/v1/tickets prefix). Allow up to 10."""

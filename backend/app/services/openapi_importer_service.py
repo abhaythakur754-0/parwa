@@ -20,11 +20,12 @@ import json
 import logging
 import re
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
-import httpx
 import yaml
 
 from app.logger import get_logger
+from app.security.outbound_url import request_public_https_url
 
 logger = get_logger("openapi_importer")
 
@@ -39,33 +40,40 @@ class OpenAPIImporterService:
     """Service to parse OpenAPI specs and generate connector action definitions."""
 
     def import_from_url(self, url: str) -> Dict[str, Any]:
-        """Fetch and parse an OpenAPI spec from a URL.
-
-        Args:
-            url: URL to the OpenAPI spec (JSON or YAML).
-
-        Returns:
-            Parsed spec dict with auto-generated actions.
-        """
+        """Fetch an OpenAPI document from a public HTTPS URL without redirects."""
         try:
-            with httpx.Client(timeout=30.0) as client:
-                response = client.get(url)
-                response.raise_for_status()
+            parsed_url = urlsplit(url)
+            if parsed_url.query or parsed_url.fragment:
+                raise ValueError("OpenAPI spec URL must not contain a query or fragment")
 
-            content_type = response.headers.get("content-type", "")
-            if "yaml" in content_type or "yml" in content_type or url.endswith((".yaml", ".yml")):
-                spec = yaml.safe_load(response.text)
-            else:
-                spec = response.json()
+            status, response_headers, response_text = request_public_https_url(
+                "GET",
+                url,
+                timeout=10.0,
+                max_response_bytes=2 * 1024 * 1024,
+            )
+        except Exception as exc:
+            raise ValueError(
+                "OpenAPI URL must be a reachable public HTTPS destination without query parameters"
+            ) from exc
 
-            return self._parse_spec(spec, source_url=url)
+        if not 200 <= status < 300:
+            raise ValueError(f"Failed to fetch spec from URL: HTTP {status}")
 
-        except httpx.HTTPStatusError as e:
-            raise ValueError(f"Failed to fetch spec from URL: HTTP {e.response.status_code}")
-        except httpx.RequestError as e:
-            raise ValueError(f"Failed to fetch spec from URL: {str(e)}")
-        except (yaml.YAMLError, json.JSONDecodeError) as e:
-            raise ValueError(f"Failed to parse spec: invalid format — {str(e)}")
+        content_type = response_headers.get("content-type", "").lower()
+        is_yaml = (
+            "yaml" in content_type
+            or "yml" in content_type
+            or parsed_url.path.endswith((".yaml", ".yml"))
+        )
+        try:
+            spec = yaml.safe_load(response_text) if is_yaml else json.loads(response_text)
+        except (yaml.YAMLError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Failed to parse spec: invalid format — {str(exc)}") from exc
+
+        if not isinstance(spec, dict):
+            raise ValueError("OpenAPI spec must be a JSON or YAML object")
+        return self._parse_spec(spec, source_url=url)
 
     def import_from_content(self, content: str, filename: str = "") -> Dict[str, Any]:
         """Parse an OpenAPI spec from uploaded file content.

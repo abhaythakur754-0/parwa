@@ -6,6 +6,9 @@ import toast from 'react-hot-toast';
 
 interface CustomIntegrationFormProps {
   onSaved: (integration: { id: string; integration_type: string; name: string | null; status: string }) => void;
+  initialName?: string;
+  initialCategory?: string;
+  initialUseCase?: string;
 }
 
 // Unified credential-field shape: manual auth types identify fields by
@@ -22,22 +25,29 @@ interface CredentialField {
 const fieldId = (f: CredentialField): string => f.name || f.key || '';
 
 const AUTH_TYPES: { value: string; label: string; fields: CredentialField[] }[] = [
-  { value: 'bearer', label: 'Bearer Token', fields: [{ name: 'api_key', label: 'API Key / Token', type: 'password' }] },
-  { value: 'api_key_header', label: 'API Key (Header)', fields: [{ name: 'header_name', label: 'Header Name', type: 'text' }, { name: 'api_key', label: 'API Key', type: 'password' }] },
-  { value: 'api_key_query', label: 'API Key (Query Param)', fields: [{ name: 'param_name', label: 'Param Name', type: 'text' }, { name: 'api_key', label: 'API Key', type: 'password' }] },
-  { value: 'basic_auth', label: 'Basic Auth', fields: [{ name: 'username', label: 'Username', type: 'text' }, { name: 'password', label: 'Password', type: 'password' }] },
+  { value: 'bearer', label: 'Bearer Token', fields: [{ name: 'api_key', label: 'API Key / Token', type: 'password', required: true }] },
+  { value: 'api_key_header', label: 'API Key (Header)', fields: [{ name: 'header_name', label: 'Header Name', type: 'text' }, { name: 'api_key', label: 'API Key', type: 'password', required: true }] },
+  { value: 'api_key_query', label: 'API Key (Query Param)', fields: [{ name: 'param_name', label: 'Param Name', type: 'text' }, { name: 'api_key', label: 'API Key', type: 'password', required: true }] },
+  { value: 'basic_auth', label: 'Basic Auth', fields: [{ name: 'username', label: 'Username', type: 'text', required: true }, { name: 'password', label: 'Password', type: 'password', required: true }] },
 ];
 
-export function CustomIntegrationForm({ onSaved }: CustomIntegrationFormProps) {
-  const [categoryName, setCategoryName] = useState('');
-  const [integrationName, setIntegrationName] = useState('');
+export function CustomIntegrationForm({ onSaved, initialName = '', initialCategory = '', initialUseCase = '' }: CustomIntegrationFormProps) {
+  const [categoryName, setCategoryName] = useState(initialCategory);
+  const [integrationName, setIntegrationName] = useState(initialName);
   const [baseUrl, setBaseUrl] = useState('');
   const [authType, setAuthType] = useState('bearer');
   const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [testUrl, setTestUrl] = useState('');
+  const [useCase, setUseCase] = useState(initialUseCase);
   const [saving, setSaving] = useState(false);
   const [askingSuperglue, setAskingSuperglue] = useState(false);
   const [superglueFields, setSuperglueFields] = useState<CredentialField[]>([]);
+
+  React.useEffect(() => {
+    if (initialName) setIntegrationName(initialName);
+    if (initialCategory) setCategoryName(initialCategory);
+    if (initialUseCase) setUseCase(initialUseCase);
+  }, [initialName, initialCategory, initialUseCase]);
 
   // If Superglue returned fields, use those. Otherwise use the selected auth type's fields.
   const selectedAuthType = AUTH_TYPES.find(a => a.value === authType) || AUTH_TYPES[0];
@@ -68,20 +78,31 @@ export function CustomIntegrationForm({ onSaved }: CustomIntegrationFormProps) {
       });
       const data = await res.json();
 
-      if (data.success && data.fields && data.fields.length > 0) {
-        // Superglue returned auth schema → use it
-        setSuperglueFields(data.fields);
-        if (data.auth_type) setAuthType(data.auth_type);
-        if (data.url_hint && !baseUrl) setBaseUrl(data.url_hint);
-        toast.success(`Superglue found auth schema for "${integrationName}"`);
+      // The backend labels its generic credential form as a fallback. It is not
+      // a provider-specific schema, so keep the auth selector visible.
+      if (
+        data.success
+        && Array.isArray(data.fields)
+        && data.fields.length > 0
+        && data.discovery_source !== 'parwa_fallback'
+      ) {
+        const credentialFields = data.fields.filter((field: CredentialField) => fieldId(field) !== 'base_url');
+        setSuperglueFields(credentialFields);
+        const discoveredBaseUrl = data.url_hint || data.fields.find((field: CredentialField) => fieldId(field) === 'base_url')?.placeholder;
+        if (discoveredBaseUrl && !baseUrl) setBaseUrl(discoveredBaseUrl);
+        if (data.auth_type && AUTH_TYPES.some((type) => type.value === data.auth_type)) setAuthType(data.auth_type);
+        toast.success(`Connection details found for "${integrationName}"`);
       } else {
-        // Superglue doesn't know this platform → fallback to manual
         setSuperglueFields([]);
-        toast(`Superglue doesn't know "${integrationName}" — select auth type manually`, { icon: 'ℹ️' });
+        if (data.discovery_source === 'parwa_fallback') {
+          toast(`No provider-specific authentication details were found for "${integrationName}" — choose the authentication type manually`, { icon: 'ℹ️' });
+        } else {
+          toast(`Automatic setup details weren't found for "${integrationName}" — enter the connection details manually`, { icon: 'ℹ️' });
+        }
       }
     } catch {
       setSuperglueFields([]);
-      toast.error('Failed to ask Superglue. Select auth type manually.');
+      toast.error('Could not look up connection details. You can enter them manually.');
     } finally {
       setAskingSuperglue(false);
     }
@@ -91,6 +112,14 @@ export function CustomIntegrationForm({ onSaved }: CustomIntegrationFormProps) {
     if (!categoryName.trim()) { toast.error('Please enter a category name'); return; }
     if (!integrationName.trim()) { toast.error('Please enter an integration name'); return; }
     if (!baseUrl.trim()) { toast.error('Please enter a base URL'); return; }
+    if (!testUrl.trim()) { toast.error('Please enter an authenticated test endpoint'); return; }
+    try {
+      const parsedTestUrl = new URL(testUrl);
+      if (parsedTestUrl.protocol !== 'https:') throw new Error('HTTPS is required');
+    } catch {
+      toast.error('The test endpoint must be a valid HTTPS URL');
+      return;
+    }
 
     const requiredFields = activeFields.filter(f => f.required && !fieldId(f).startsWith('header') && !fieldId(f).startsWith('param'));
     const missing = requiredFields.filter(f => !credentials[fieldId(f)]?.trim());
@@ -98,55 +127,53 @@ export function CustomIntegrationForm({ onSaved }: CustomIntegrationFormProps) {
 
     setSaving(true);
     try {
-      // Create integration with custom category in settings
-      const res = await fetch('/api/integrations', {
+      const slug = (value: string) => value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const systemId = `custom-${slug(categoryName)}-${slug(integrationName)}`.slice(0, 100);
+      const res = await fetch('/api/superglue/systems', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          integration_type: `custom_${categoryName.toLowerCase().replace(/\s+/g, '_')}_${integrationName.toLowerCase().replace(/\s+/g, '_')}`,
+          system_id: systemId,
           name: integrationName,
-          credentials: {
-            ...credentials,
-            base_url: baseUrl,
-            auth_type: authType,
+          url: baseUrl,
+          credentials,
+          icon: '🔌',
+          metadata: {
+            custom_provider: true,
             category: categoryName,
-            test_url: testUrl || baseUrl,
+            is_crm: /crm|help.?desk|customer.?support|ticket/i.test(categoryName),
+            auth_type: authType,
+            test_url: testUrl,
           },
-          settings: { custom: true, category: categoryName, discovered_by_superglue: superglueFields.length > 0 },
+          specific_instructions: useCase.trim() || `Customer-care integration in the ${categoryName} category. Use only supported provider API operations and respect PARWA's read/write safety rules.`,
         }),
       });
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || err.message || 'Failed to save');
+        throw new Error(err.detail || err.message || 'Failed to save the custom provider');
       }
 
       const created = await res.json();
+      const testRes = await fetch(`/api/superglue/systems/${encodeURIComponent(created.id)}/test`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const testData = await testRes.json().catch(() => ({}));
+      const verified = Boolean(testRes.ok && testData.works === true);
 
-      // Try to verify if test URL provided
-      if (testUrl || baseUrl) {
-        try {
-          const testRes = await fetch(`/api/integrations/${created.id}/test`, {
-            method: 'POST',
-            credentials: 'include',
-          });
-          const testData = await testRes.json().catch(() => ({}));
-          if (testRes.ok && testData.success) {
-            toast.success(`${integrationName} verified!`);
-          } else {
-            toast(`${integrationName} saved but not verified: ${testData.message || 'Test failed'}`, { icon: '⚠️' });
-          }
-        } catch {
-          toast(`${integrationName} saved but verification failed`, { icon: '⚠️' });
-        }
+      if (verified) {
+        toast.success(`${integrationName} connected and verified`);
+      } else {
+        toast.error(`${integrationName} was saved but could not be verified: ${testData.message || 'Check the credentials and authenticated test endpoint.'}`);
       }
 
       onSaved({
         id: created.id,
-        integration_type: created.integration_type,
+        integration_type: created.id,
         name: created.name,
-        status: created.status || 'active',
+        status: verified ? 'verified' : 'error',
       });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save integration');
@@ -195,19 +222,19 @@ export function CustomIntegrationForm({ onSaved }: CustomIntegrationFormProps) {
         className="flex items-center gap-2 w-full px-4 py-2.5 rounded-lg bg-purple-500/20 text-purple-400 text-sm font-medium border border-purple-500/30 hover:bg-purple-500/30 transition-colors disabled:opacity-50"
       >
         {askingSuperglue ? (
-          <><Loader2 className="w-4 h-4 animate-spin" /> Asking Superglue...</>
+          <><Loader2 className="w-4 h-4 animate-spin" /> Looking up connection details...</>
         ) : (
-          <><Sparkles className="w-4 h-4" /> Ask Superglue for Auth Schema</>
+          <><Sparkles className="w-4 h-4" /> Find connection details</>
         )}
       </button>
       <p className="text-[10px] text-zinc-500 -mt-2">
-        Superglue will find the right auth type &amp; fields for this platform
+        PARWA checks for known connection details; providers without a specific schema can use manual authentication settings.
       </p>
 
       {/* Show Superglue-discovered fields if available */}
       {superglueFields.length > 0 && (
         <div className="rounded-lg border border-purple-500/20 bg-purple-500/5 p-3 space-y-2">
-          <p className="text-xs text-purple-300 font-medium">Superglue discovered these fields:</p>
+          <p className="text-xs text-purple-300 font-medium">Connection details found:</p>
           {superglueFields.map((field) => (
             <div key={fieldId(field)}>
               <label className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium block mb-1">
@@ -225,6 +252,21 @@ export function CustomIntegrationForm({ onSaved }: CustomIntegrationFormProps) {
           ))}
         </div>
       )}
+
+      {/* What PARWA should use this provider for */}
+      <div>
+        <label className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium block mb-1">
+          What should PARWA use this provider for? (optional)
+        </label>
+        <textarea
+          value={useCase}
+          onChange={(e) => setUseCase(e.target.value)}
+          placeholder="e.g., Read customer profiles and order status for support requests"
+          rows={2}
+          maxLength={500}
+          className="w-full px-3 py-2 rounded-lg bg-white/[0.03] border border-white/[0.08] text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-orange-500/40 transition-colors"
+        />
+      </div>
 
       {/* Base URL */}
       <div>
@@ -274,25 +316,27 @@ export function CustomIntegrationForm({ onSaved }: CustomIntegrationFormProps) {
         </div>
       )}
 
-      {/* Test URL (optional) */}
+      {/* Authenticated provider-specific test URL */}
       <div>
         <label className="text-[10px] text-zinc-500 uppercase tracking-wider font-medium block mb-1">
-          Test URL (optional — used to verify credentials)
+          Authenticated test endpoint *
         </label>
         <input
-          type="text"
+          type="url"
           value={testUrl}
           onChange={(e) => setTestUrl(e.target.value)}
-          placeholder="https://api.example.com/v1/health"
+          placeholder="https://api.example.com/v1/me"
           maxLength={500}
+          required
           className="w-full px-3 py-2 rounded-lg bg-white/[0.03] border border-white/[0.08] text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-orange-500/40 transition-colors"
         />
+        <p className="text-[10px] text-zinc-500 mt-1">Use a provider API endpoint that requires these credentials. PARWA will not treat a public API homepage as proof of connection.</p>
       </div>
 
       {/* Save & Verify button */}
       <button
         onClick={handleSave}
-        disabled={saving}
+        disabled={saving || !testUrl.trim()}
         className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-orange-500/20 text-orange-400 text-sm font-medium border border-orange-500/30 hover:bg-orange-500/30 transition-colors disabled:opacity-50"
       >
         {saving ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving...</> : <><ShieldCheck className="w-4 h-4" /> Save & Verify</>}

@@ -2666,6 +2666,7 @@ def _fetch_connected_databases(tenant_id: str) -> List[Dict[str, Any]]:
     try:
         from database.base import SessionLocal
         from database.models.integration import DBConnection, Integration
+        from app.core.schema_metadata import has_discovered_schema_objects
 
         db = SessionLocal()
         try:
@@ -2686,6 +2687,10 @@ def _fetch_connected_databases(tenant_id: str) -> List[Dict[str, Any]]:
                     Integration.company_id == tenant_id,
                     Integration.name == conn.name,
                 ).first()
+                schema_ready = (
+                    has_discovered_schema_objects(schema)
+                    and schema.get("source") != "fallback"
+                )
                 db_info = {
                     "id": str(conn.id),
                     "system_id": linked_integration.integration_type if linked_integration else conn.name,
@@ -2693,8 +2698,8 @@ def _fetch_connected_databases(tenant_id: str) -> List[Dict[str, Any]]:
                     "db_type": conn.db_type,
                     "readonly": conn.is_readonly,
                     "status": conn.status,
-                    "schema": schema,
-                    "schema_ready": bool(schema and schema.get("source") != "fallback"),
+                    "schema": schema if schema_ready else None,
+                    "schema_ready": schema_ready,
                 }
                 result.append(db_info)
 

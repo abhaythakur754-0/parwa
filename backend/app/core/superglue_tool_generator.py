@@ -48,6 +48,7 @@ from app.core.superglue_client import (
     _get_llm_url,
     _session_headers,
     is_configured,
+    namespaced_system_id,
     namespaced_tool_id,
 )
 
@@ -127,6 +128,7 @@ async def generate_tool_for_agent(
             "tool_definition": None,
         }
 
+    tenant_integrations = _namespace_tenant_integrations(tenant_integrations, tenant_id)
     instruction = _build_tool_instruction(
         agent_name, agent_instructions, agent_capabilities, sample_ticket, tenant_integrations
     )
@@ -674,6 +676,7 @@ async def _superglue_llm_ask(system: str, user: str) -> Optional[str]:
                 headers={
                     "Authorization": f"Bearer {_get_llm_key()}",
                     "Content-Type": "application/json",
+                    **_session_headers(),
                 },
                 json={
                     "model": _get_llm_model(),
@@ -760,7 +763,7 @@ async def _trial_run_tool(tool_id: str, inputs: Optional[Dict[str, Any]]) -> Dic
     if res.status_code not in (200, 202):
         return {"success": False, "error": f"trial run HTTP {res.status_code}: {res.text[:200]}"}
     r = res.json()
-    if r.get("status") != "success":
+    if str(r.get("status", "")).lower() != "success":
         errs = [
             sr.get("error") for sr in (r.get("stepResults") or [])
             if isinstance(sr, dict) and not sr.get("success")
@@ -770,29 +773,43 @@ async def _trial_run_tool(tool_id: str, inputs: Optional[Dict[str, Any]]) -> Dic
 
 
 async def _save_tool_to_superglue(tool_def: Dict[str, Any]) -> Dict[str, Any]:
-    """POST a tool definition to Superglue /v1/tools (create).
-
-    Returns the generator result dict (success/tool_id/tool_definition/error).
-    """
+    """Create or update a tenant-owned Superglue tool definition."""
     url, token = _get_config()
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        **_session_headers(),
+    }
+    tool_id = str(tool_def.get("id") or "")
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
         res = await client.post(
             f"{url}/v1/tools",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                **_session_headers(),
-            },
+            headers=headers,
             json=tool_def,
         )
+        if res.status_code == 409 and tool_id.startswith("tenant_") and "__" in tool_id:
+            update_body = {
+                key: tool_def[key]
+                for key in (
+                    "name", "steps", "instruction", "inputSchema",
+                    "outputSchema", "outputTransform", "folder", "responseFilters",
+                )
+                if key in tool_def
+            }
+            update_body["archived"] = False
+            res = await client.put(
+                f"{url}/v1/tools/{tool_id}",
+                headers=headers,
+                json=update_body,
+            )
 
     if res.status_code in (200, 201):
         result = res.json()
-        tool_id = result.get("id") or tool_def.get("id")
-        logger.info("superglue_tool_saved: tool_id=%s", tool_id)
+        saved_tool_id = result.get("id") or tool_id
+        logger.info("superglue_tool_saved: tool_id=%s", saved_tool_id)
         return {
             "success": True,
-            "tool_id": tool_id,
+            "tool_id": saved_tool_id,
             "tool_definition": tool_def,
             "error": None,
         }
@@ -922,6 +939,15 @@ async def _generate_tool_via_superglue_llm(
         # execute_tool()/verify_tool_exists() (which always look the
         # namespaced id up) find it. Saves under RAW ids were 404ing on
         # every execution.
+        try:
+            _scope_tool_system_ids(tool_def, tenant_id)
+        except ValueError as exc:
+            return {
+                "success": False,
+                "error": str(exc),
+                "tool_id": None,
+                "tool_definition": None,
+            }
         if tenant_id and tool_def.get("id"):
             tool_def["id"] = namespaced_tool_id(str(tool_def["id"]), tenant_id)
 
@@ -974,6 +1000,43 @@ async def _generate_tool_via_superglue_llm(
         )
 
     return result
+
+
+def _scope_tool_system_ids(
+    tool_definition: Dict[str, Any],
+    tenant_id: Optional[str],
+) -> None:
+    """Force every stored-system reference in a generated tool into this tenant's namespace."""
+    steps = tool_definition.get("steps") or []
+    system_refs = [
+        step.get("config", {}).get("systemId")
+        for step in steps
+        if isinstance(step, dict) and isinstance(step.get("config"), dict)
+    ]
+    if any(system_refs) and not tenant_id:
+        raise ValueError("Tenant context is required for tools that use connected systems")
+    if not tenant_id:
+        return
+    for step in steps:
+        config = step.get("config") if isinstance(step, dict) else None
+        if isinstance(config, dict) and config.get("systemId"):
+            config["systemId"] = namespaced_system_id(str(config["systemId"]), tenant_id)
+
+
+def _namespace_tenant_integrations(
+    integrations: Optional[Dict[str, Any]],
+    tenant_id: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """Map each provider to the OSS System record owned by this tenant."""
+    if not integrations or not tenant_id:
+        return integrations
+    scoped: Dict[str, Any] = {}
+    for integration_id, details in integrations.items():
+        item = dict(details) if isinstance(details, dict) else {}
+        system_id = str(item.get("system_id") or integration_id)
+        item["system_id"] = namespaced_system_id(system_id, tenant_id)
+        scoped[integration_id] = item
+    return scoped
 
 
 def _build_tool_instruction(
@@ -1046,23 +1109,23 @@ def _build_tool_instruction(
     return " ".join(parts)
 
 
-def _format_integrations(integrations: Dict[str, Any]) -> list:
-    """Format tenant integrations for Superglue's Agent API.
-
-    Superglue's Agent needs to know which systems are available so it can
-    pick the right API endpoints when designing the tool.
-    """
+def _format_integrations(
+    integrations: Dict[str, Any],
+    tenant_id: Optional[str] = None,
+) -> list:
+    """Format connected systems without leaking provider credential values."""
     systems = []
     for integ_type, details in integrations.items():
         details = details if isinstance(details, dict) else {}
         system_id = details.get("system_id") or integ_type
+        if tenant_id:
+            system_id = namespaced_system_id(str(system_id), tenant_id)
         systems.append({
             "id": system_id,
             "type": system_id,
             "credentials": {},
         })
     return systems
-
 
 async def check_tool_status(tool_id: str) -> Dict[str, Any]:
     """Check if a previously-generated tool exists and is active.
@@ -1237,7 +1300,16 @@ Generate ONLY the JSON. No markdown fences, no explanation."""
                     "tool_definition": None,
                 }
 
-        # 2026-09 namespace-at-save (same as the Superglue-LLM path)
+        # Keep both tool IDs and referenced systems inside the authenticated tenant namespace.
+        try:
+            _scope_tool_system_ids(tool_def, tenant_id)
+        except ValueError as exc:
+            return {
+                "success": False,
+                "error": str(exc),
+                "tool_id": None,
+                "tool_definition": None,
+            }
         if tenant_id and tool_def.get("id"):
             tool_def["id"] = namespaced_tool_id(str(tool_def["id"]), tenant_id)
 

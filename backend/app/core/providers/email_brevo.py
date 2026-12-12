@@ -166,7 +166,7 @@ class BrevoProvider(EmailProvider):
             )
 
         except httpx.TimeoutException:
-            return ProviderResult.fail("Brevo send request timed out")
+            return ProviderResult.fail("Brevo send request timed out", outcome_ambiguous=True)
         except Exception as exc:
             logger.exception("Error sending email via Brevo")
-            return ProviderResult.fail(f"Unexpected error: {exc}")
+            return ProviderResult.fail(f"Unexpected error: {exc}", outcome_ambiguous=True)

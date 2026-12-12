@@ -134,6 +134,16 @@ jobs:
           assert {"company_id", "status", "error_message", "created_at", "executed_at"} <= {
               column["name"] for column in inspector.get_columns("ticket_tool_executions")
           }
+          assert inspector.has_table("webhook_events")
+          webhook_indexes = inspector.get_indexes("webhook_events")
+          assert any(
+              index.get("unique")
+              and index.get("column_names") == ["company_id", "provider", "event_id"]
+              for index in webhook_indexes
+          ), webhook_indexes
+          assert "integration_requirements" in {
+              column["name"] for column in inspector.get_columns("crm_analysis_results")
+          }
           assert inspector.has_table("superglue_call_queue")
           queue_columns = {
               column["name"]: column for column in inspector.get_columns("superglue_call_queue")
@@ -313,6 +323,15 @@ jobs:
           assert rls_company_id_tables == company_id_tables, sorted(company_id_tables - rls_company_id_tables)
           assert tenant_accounts_rls is True
           assert tenant_accounts_policies == 4
+          webhook_indexes = inspector.get_indexes("webhook_events")
+          assert any(
+              index.get("unique")
+              and index.get("column_names") == ["company_id", "provider", "event_id"]
+              for index in webhook_indexes
+          ), webhook_indexes
+          assert "integration_requirements" in {
+              column["name"] for column in inspector.get_columns("crm_analysis_results")
+          }
           assert tool_execution_rls is True
           assert tool_execution_policies == 4
           assert call_queue_rls is True
@@ -571,6 +590,15 @@ jobs:
 
       - name: Run Superglue client contract tests (mocked HTTP)
         run: python -m pytest app/tests/test_superglue_client.py -v --tb=short --noconftest
+
+      - name: Run Superglue action safety and execution audit API tests
+        run: python -m pytest app/tests/test_superglue_actions_api.py -v --tb=short --noconftest
+
+      - name: Run integration disconnect cleanup regressions
+        run: python -m pytest app/tests/test_integration_disconnect_cleanup.py -v --tb=short --noconftest
+
+      - name: Run integration router registration regressions
+        run: python -m pytest tests/test_router_registration_integration.py -v --tb=short --noconftest
 
       - name: Live API integration tests (escalation wiring + Phase 2/3 + E2E)
         timeout-minutes: 15

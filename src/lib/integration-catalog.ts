@@ -591,16 +591,15 @@ export const INTEGRATION_CATALOG: IntegrationDefinition[] = [
     category: 'payments',
     tier: 'tier1_prebuilt',
     authSchema: {
-      type: 'bearer',
+      type: 'basic_auth',
       fields: [
-        { name: 'api_key', label: 'Key ID', type: 'password', required: true, placeholder: 'rzp_live_xxx' },
+        { name: 'api_key', label: 'Key ID', type: 'text', required: true, placeholder: 'rzp_test_xxx' },
         { name: 'api_secret', label: 'Key Secret', type: 'password', required: true, placeholder: '••••••••' },
       ],
     },
     testConnection: {
       method: 'GET',
-      urlTemplate: 'https://api.razorpay.com/v1/payments',
-      headersTemplate: { 'Authorization': 'Basic {api_key}:{api_secret}' },
+      urlTemplate: 'https://api.razorpay.com/v1/payments?count=1',
       successCheck: 'status_200',
       successMessage: 'Connected to Razorpay',
     },

@@ -13,7 +13,7 @@
  */
 
 import React from 'react';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { SuperglueIntegrationsSection } from '../SuperglueIntegrationsSection';
 
@@ -22,9 +22,9 @@ import { SuperglueIntegrationsSection } from '../SuperglueIntegrationsSection';
 const MOCK_CATALOG = {
   success: true,
   systems: [
-    { id: 'shopify', name: 'Shopify', icon: '🛒', url_hint: 'https://{store}.myshopify.com', category: 'E-commerce' },
-    { id: 'gmail', name: 'Gmail', icon: '📧', url_hint: 'https://gmail.googleapis.com', category: 'Email' },
-    { id: 'slack', name: 'Slack', icon: '💬', url_hint: 'https://slack.com/api', category: 'Communication' },
+    { id: 'shopify', name: 'Shopify', icon: '🛒', url_hint: 'https://{store}.myshopify.com', category: 'E-commerce', auth_type: 'api_key' },
+    { id: 'gmail', name: 'Gmail', icon: '📧', url_hint: 'https://gmail.googleapis.com', category: 'Email', auth_type: 'oauth', connection_supported: false, unsupported_reason: 'Managed OAuth is not available yet.' },
+    { id: 'slack', name: 'Slack', icon: '💬', url_hint: 'https://slack.com/api', category: 'Communication', auth_type: 'oauth', connection_supported: false, unsupported_reason: 'Managed OAuth is not available yet.' },
   ],
 };
 
@@ -87,7 +87,8 @@ describe('SuperglueIntegrationsSection', () => {
     expect(screen.getByText('Communication')).toBeInTheDocument();
 
     const connectButtons = screen.getAllByText('Connect');
-    expect(connectButtons).toHaveLength(3);
+    expect(connectButtons).toHaveLength(1);
+    expect(screen.getAllByText('Not available')).toHaveLength(2);
   });
 
   it('shows the Superglue badge', async () => {
@@ -113,7 +114,59 @@ describe('SuperglueIntegrationsSection', () => {
 
     expect(screen.getByPlaceholderText('My Shopify Store')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('https://{store}.myshopify.com')).toBeInTheDocument();
-    expect(screen.getByText('Connect via Superglue')).toBeInTheDocument();
+    expect(screen.getByText('Connect & Verify')).toBeInTheDocument();
+  });
+
+  it('does not offer an OAuth flow that the connected service cannot complete', async () => {
+    render(<SuperglueIntegrationsSection />);
+
+    const gmailCard = await screen.findByTestId('integration-card-gmail');
+    expect(within(gmailCard).getByText('Not available')).toBeInTheDocument();
+    expect(within(gmailCard).getByText('Not available').closest('button')).toBeNull();
+    expect(screen.getAllByText('Not available')).toHaveLength(2);
+  });
+
+  it('shows the SMTP credential fields without requesting an unrelated API key', async () => {
+    const smtpCatalog = {
+      ...MOCK_CATALOG,
+      systems: [
+        ...MOCK_CATALOG.systems,
+        {
+          id: 'custom-smtp',
+          name: 'Custom SMTP',
+          icon: '✉️',
+          url_hint: 'smtp://{smtp_host}:{smtp_port}',
+          category: 'Email',
+          auth_type: 'smtp',
+          auth_schema: [
+            { key: 'smtp_host', label: 'SMTP Host', type: 'text', required: true, placeholder: 'smtp.gmail.com' },
+            { key: 'smtp_port', label: 'SMTP Port', type: 'text', required: true, placeholder: '587' },
+            { key: 'username', label: 'SMTP Username', type: 'text', required: true, placeholder: 'you@example.com' },
+            { key: 'password', label: 'SMTP App Password', type: 'password', required: true },
+            { key: 'from_email', label: 'Sender Email', type: 'email', required: true, placeholder: 'sender@example.com' },
+          ],
+        },
+      ],
+    };
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/systems/catalog')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(smtpCatalog) });
+      }
+      if (url.endsWith('/systems') || url.includes('/systems?')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(MOCK_CONNECTED) });
+      }
+      return Promise.resolve({ ok: false, json: () => Promise.resolve({ detail: 'Not found' }) });
+    });
+
+    render(<SuperglueIntegrationsSection />);
+    const smtpCard = await screen.findByTestId('integration-card-custom-smtp');
+    fireEvent.click(within(smtpCard).getByText('Connect'));
+
+    expect(await screen.findByText('Connect Custom SMTP')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('smtp.gmail.com')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('587')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('sender@example.com')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('sk_••••••••••••')).not.toBeInTheDocument();
   });
 
   it('closing the modal cancels the connect form', async () => {
@@ -166,8 +219,9 @@ describe('SuperglueIntegrationsSection', () => {
     // Shopify should show "Connected — Click to disconnect" (not "Connect")
     expect(screen.getByText('Connected — Click to disconnect')).toBeInTheDocument();
 
-    // Only 2 Connect buttons (Gmail + Slack — Shopify is connected)
-    expect(screen.getAllByText('Connect')).toHaveLength(2);
+    // OAuth providers are unavailable until a supported OAuth flow exists.
+    expect(screen.getAllByText('Not available')).toHaveLength(2);
+    expect(screen.queryByText('Connect')).not.toBeInTheDocument();
   });
 
   it('handles fetch errors gracefully', async () => {

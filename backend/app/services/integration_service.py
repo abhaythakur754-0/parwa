@@ -40,9 +40,18 @@ STATUS_PENDING = "pending"
 STATUS_ACTIVE = "active"
 STATUS_ERROR = "error"
 STATUS_DISCONNECTED = "disconnected"
+STATUS_DISCONNECT_PENDING = "disconnect_pending"
+STATUS_REVOCATION_FAILED = "revocation_failed"
 STATUS_CONNECTED = "connected"
 STATUS_VERIFIED = "verified"
 CONNECTED_STATUSES = (STATUS_ACTIVE, STATUS_VERIFIED)
+
+
+def _catalog_uses_oauth2(catalog_entry: Any) -> bool:
+    """Return whether a catalog entry requires OAuth2 without assuming test/schema shape."""
+    auth_schema = getattr(catalog_entry, "auth_schema", None)
+    auth_type = getattr(auth_schema, "auth_type", None)
+    return getattr(auth_type, "value", auth_type) == "oauth2"
 
 
 class IntegrationService:
@@ -74,6 +83,16 @@ class IntegrationService:
                 details={"valid_types": valid_keys},
             )
 
+        if _catalog_uses_oauth2(catalog_entry):
+            raise ValidationError(
+                message=(
+                    "This provider requires an OAuth2 authorization and token-refresh flow that is not "
+                    "available in this deployment. Connect it with a provider API token through a supported "
+                    "connector instead."
+                ),
+                details={"integration_type": integration_type, "auth_type": "oauth2"},
+            )
+
         # Validate required fields from catalog auth schema
         required_fields = [f.name for f in catalog_entry.auth_schema.fields if f.required]
         missing_fields = [f for f in required_fields if not config.get(f)]
@@ -96,6 +115,7 @@ class IntegrationService:
             # Keep the integration pending until an explicit provider test succeeds.
             status = STATUS_PENDING
 
+        created_at = datetime.now(timezone.utc)
         integration = Integration(
             company_id=company_id,
             integration_type=integration_type,
@@ -104,9 +124,18 @@ class IntegrationService:
             credentials_encrypted=encrypt_token(json.dumps(config)),
             settings="{}",
             error_message=test_result.get("message") if test_result and not test_result.get("success") else None,
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
+            created_at=created_at,
+            updated_at=created_at,
         )
+        if test_result is not None:
+            # Preserve evidence from the initial credential check. A legacy
+            # active row without this health-check record remains unverified.
+            self.record_test_result(
+                integration,
+                bool(test_result.get("success")),
+                str(test_result.get("message") or "Credential check completed"),
+                created_at,
+            )
 
         # Schema lifecycle is owned by Alembic; never perform DDL or commit
         # unrelated caller work from a service method.
@@ -157,6 +186,91 @@ class IntegrationService:
 
         return self._to_dict(integration, mask_credentials=True)
 
+    def begin_disconnect(self, integration_id: str, company_id: str) -> Optional[Dict[str, Any]]:
+        """Disable credential use before attempting local cleanup or provider revocation."""
+        integration = self._get_integration_row(integration_id, company_id)
+        if not integration:
+            return None
+
+        if integration.status == STATUS_DISCONNECTED:
+            return {
+                "id": integration.id,
+                "type": integration.integration_type,
+                "name": integration.name,
+                "status": STATUS_DISCONNECTED,
+                "already_disconnected": True,
+                "is_superglue_managed": False,
+            }
+
+        settings = self._parse_json(integration.settings) or {}
+        integration.status = STATUS_DISCONNECT_PENDING
+        integration.error_message = None
+        integration.updated_at = datetime.now(timezone.utc)
+        self.db.flush()
+
+        return {
+            "id": integration.id,
+            "type": integration.integration_type,
+            "name": integration.name,
+            "status": STATUS_DISCONNECT_PENDING,
+            "already_disconnected": False,
+            # Superglue-created rows persist auth_type in their settings metadata.
+            # Direct catalogue connections do not, and have no generic revoke API.
+            "is_superglue_managed": bool(settings.get("auth_type")),
+        }
+
+    @staticmethod
+    def set_database_connection_status(
+        db: Session,
+        company_id: str,
+        integration_name: str,
+        status: str,
+    ) -> bool:
+        """Keep a tenant's discovered database out of agent context while disconnecting."""
+        from database.models.integration import DBConnection
+
+        connection = db.query(DBConnection).filter(
+            DBConnection.company_id == str(company_id),
+            DBConnection.name == integration_name,
+        ).first()
+        if not connection:
+            return False
+
+        connection.status = status
+        connection.updated_at = datetime.now(timezone.utc)
+        return True
+
+    def mark_disconnect_failed(
+        self, integration_id: str, company_id: str, error_message: str,
+    ) -> bool:
+        """Keep a failed disconnect disabled and available for a safe retry."""
+        integration = self._get_integration_row(integration_id, company_id)
+        if not integration:
+            return False
+        if integration.status not in (STATUS_DISCONNECT_PENDING, STATUS_REVOCATION_FAILED):
+            raise ValidationError(message="Integration is not in a disconnecting state.")
+
+        integration.status = STATUS_REVOCATION_FAILED
+        integration.error_message = str(error_message)[:500]
+        integration.updated_at = datetime.now(timezone.utc)
+        self.db.flush()
+        return True
+
+    def mark_disconnected(self, integration_id: str, company_id: str) -> bool:
+        """Complete a disconnect only after remote revocation and local cleanup succeed."""
+        integration = self._get_integration_row(integration_id, company_id)
+        if not integration:
+            return False
+        if integration.status != STATUS_DISCONNECT_PENDING:
+            raise ValidationError(message="Integration must be disconnect_pending before completion.")
+
+        integration.status = STATUS_DISCONNECTED
+        integration.credentials_encrypted = None
+        integration.error_message = None
+        integration.updated_at = datetime.now(timezone.utc)
+        self.db.flush()
+        return True
+
     def test_integration(
         self,
         integration_id: str,
@@ -176,25 +290,37 @@ class IntegrationService:
                 details={"integration_id": integration_id},
             )
 
+        if integration.status in (STATUS_DISCONNECT_PENDING, STATUS_REVOCATION_FAILED, STATUS_DISCONNECTED):
+            raise ValidationError(
+                message=(
+                    "This integration is disconnecting or disconnected. "
+                    "Reconnect it with fresh credentials first."
+                )
+            )
+
         config = self._load_credentials(integration) or {}
         result = self._test_credentials(integration.integration_type, config)
 
-        # Update status on the integration record
-        new_status = STATUS_ACTIVE if result.get("success") else STATUS_ERROR
+        # Record only the explicit probe as test evidence; ordinary updates are not tests.
+        tested_at = datetime.now(timezone.utc)
+        success = bool(result.get("success"))
+        message = result.get("message", "Test not performed")
+        new_status = STATUS_ACTIVE if success else STATUS_ERROR
         integration.status = new_status
-        integration.error_message = None if result.get("success") else result.get("message")
-        integration.updated_at = datetime.now(timezone.utc)
+        integration.error_message = None if success else message
+        self.record_test_result(integration, success, message, tested_at)
+        integration.updated_at = tested_at
         self.db.flush()
 
         logger.info("integration_tested id=%s company=%s success=%s",
-                     integration_id, company_id, result.get("success"))
+                     integration_id, company_id, success)
 
         return {
             "integration_id": integration_id,
-            "success": result.get("success", False),
-            "message": result.get("message", "Test not performed"),
+            "success": success,
+            "message": message,
             "status": new_status,
-            "tested_at": datetime.now(timezone.utc).isoformat(),
+            "tested_at": tested_at.isoformat(),
         }
 
     def update_integration(
@@ -216,6 +342,25 @@ class IntegrationService:
                 message="Integration not found.",
                 details={"integration_id": integration_id},
             )
+
+        if integration.status in (STATUS_DISCONNECT_PENDING, STATUS_REVOCATION_FAILED, STATUS_DISCONNECTED):
+            if "status" in updates or "credentials_encrypted" in updates:
+                raise ValidationError(
+                    message="Reconnect with fresh credentials instead of changing a disconnecting integration."
+                )
+
+        if "credentials_encrypted" in updates:
+            catalog_entry = get_integration_by_key(integration.integration_type)
+            if catalog_entry and _catalog_uses_oauth2(catalog_entry):
+                raise ValidationError(
+                    message="OAuth2 credentials cannot be stored as a static token. Complete a supported OAuth flow instead."
+                )
+            updates = dict(updates)
+            updates.setdefault("status", STATUS_PENDING)
+            updates.setdefault("error_message", None)
+            settings = self._parse_json(integration.settings) or {}
+            settings.pop("auth_type", None)
+            integration.settings = json.dumps(settings)
 
         allowed_fields = {"name", "status", "credentials_encrypted", "settings", "error_message"}
         for field, value in updates.items():
@@ -256,6 +401,10 @@ class IntegrationService:
                 message="Integration not found.",
                 details={"integration_id": integration_id},
             )
+        if integration.status != STATUS_DISCONNECTED or integration.credentials_encrypted:
+            raise ValidationError(
+                message="Integration must be fully disconnected and credentials cleared before deletion."
+            )
 
         self.db.delete(integration)
         self.db.flush()
@@ -263,6 +412,15 @@ class IntegrationService:
         logger.info("integration_deleted id=%s company=%s", integration_id, company_id)
 
         return True
+
+    def _get_integration_row(self, integration_id: str, company_id: str) -> Optional[Integration]:
+        """Load a single integration while enforcing tenant ownership."""
+        return self.db.query(Integration).filter(
+            and_(
+                Integration.id == integration_id,
+                Integration.company_id == company_id,
+            )
+        ).first()
 
     def get_active_integrations(self, company_id: str) -> List[Dict[str, Any]]:
         """Get all connected, verified, or active integrations for a company."""
@@ -370,26 +528,36 @@ class IntegrationService:
         # ── SMTP: special-case — test via real SMTP login, not HTTP ──
         if integration_type == "smtp":
             try:
-                import smtplib
-                smtp_host = config.get("smtp_host", "")
-                smtp_port = int(config.get("smtp_port", 587))
-                username = config.get("username", "")
-                password = config.get("password", "")
-                use_tls = str(config.get("use_tls", "true")).lower() in ("true", "1", "yes")
-                with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
-                    server.ehlo()
-                    if use_tls:
-                        server.starttls()
-                        server.ehlo()
-                    if username and password:
-                        server.login(username, password)
-                return {"success": True, "message": "SMTP login successful — credentials verified."}
+                from app.security.outbound_url import verify_public_smtp_login
+
+                verify_public_smtp_login(
+                    host=str(config.get("smtp_host") or ""),
+                    port=int(config.get("smtp_port") or 587),
+                    username=str(config.get("username") or ""),
+                    password=str(config.get("password") or ""),
+                    use_tls=str(config.get("use_tls", "true")).lower() in ("true", "1", "yes"),
+                    timeout=10.0,
+                )
+                return {
+                    "success": True,
+                    "message": "SMTP login verified over TLS; no email was sent.",
+                }
             except Exception as exc:
-                return {"success": False, "message": f"SMTP login failed: {str(exc)[:200]}"}
+                logger.warning("smtp_connection_check_failed error_type=%s", type(exc).__name__)
+                return {
+                    "success": False,
+                    "message": f"SMTP connection or authentication failed ({type(exc).__name__}).",
+                }
 
         catalog_entry = get_integration_by_key(integration_type)
         if not catalog_entry:
             return {"success": False, "message": f"Unknown integration type: {integration_type}"}
+
+        if _catalog_uses_oauth2(catalog_entry):
+            return {
+                "success": False,
+                "message": "OAuth2 authorization is not implemented for this provider in the current deployment.",
+            }
 
         tc = catalog_entry.test_connection
 
@@ -419,32 +587,35 @@ class IntegrationService:
                     headers["Authorization"] = f"Basic {encoded}"
 
         try:
-            with httpx.Client(timeout=10) as client:
-                if tc.method == "POST":
-                    response = client.post(url, headers=headers)
-                else:
-                    response = client.get(url, headers=headers)
+            from app.security.outbound_url import request_public_https_url
 
-                # Check success based on catalog config
-                if tc.success_check == "json_ok_true":
-                    try:
-                        data = response.json()
-                        if data.get("ok"):
-                            return {"success": True, "message": tc.success_message}
-                        else:
-                            return {"success": False, "message": f"API returned error: {data.get('error', 'Unknown')}"}
-                    except Exception:
-                        return {"success": False, "message": f"Invalid JSON response (status {response.status_code})"}
-                elif tc.success_check == "status_200_or_201":
-                    if response.status_code in (200, 201):
+            status_code, _response_headers, response_body = request_public_https_url(
+                tc.method,
+                url,
+                headers=headers,
+                timeout=10.0,
+            )
+
+            # Check success based on catalog config
+            if tc.success_check == "json_ok_true":
+                try:
+                    data = json.loads(response_body)
+                    if data.get("ok"):
                         return {"success": True, "message": tc.success_message}
                     else:
-                        return {"success": False, "message": f"API returned {response.status_code}: {response.text[:200]}"}
-                else:  # status_200
-                    if response.status_code == 200:
-                        return {"success": True, "message": tc.success_message}
-                    else:
-                        return {"success": False, "message": f"API returned {response.status_code}: {response.text[:200]}"}
+                        return {"success": False, "message": f"API returned error: {data.get('error', 'Unknown')}"}
+                except Exception:
+                    return {"success": False, "message": f"Invalid JSON response (status {status_code})"}
+            elif tc.success_check == "status_200_or_201":
+                if status_code in (200, 201):
+                    return {"success": True, "message": tc.success_message}
+                else:
+                    return {"success": False, "message": f"API returned {status_code}: {response_body[:200]}"}
+            else:  # status_200
+                if status_code == 200:
+                    return {"success": True, "message": tc.success_message}
+                else:
+                    return {"success": False, "message": f"API returned {status_code}: {response_body[:200]}"}
 
         except httpx.TimeoutException:
             return {"success": False, "message": f"Connection to {catalog_entry.name} timed out"}
@@ -476,6 +647,7 @@ class IntegrationService:
         """Convert Integration ORM object to dict."""
         config = self._load_credentials(integration) or {}
         settings = self._parse_json(integration.settings) or {}
+        health_check = settings.get("health_check") or {}
 
         if mask_credentials and config:
             config = _mask_config(config)
@@ -488,8 +660,9 @@ class IntegrationService:
             "status": integration.status,
             "config": config,
             "settings": settings,
-            "last_test_at": integration.updated_at.isoformat() if integration.updated_at else None,
-            "last_test_result": integration.error_message,
+            "last_test_at": health_check.get("tested_at"),
+            "last_test_result": health_check.get("message"),
+            "last_test_success": health_check.get("success"),
             "last_sync": integration.last_sync.isoformat() if integration.last_sync else None,
             "error_message": integration.error_message,
             "created_at": integration.created_at.isoformat() if integration.created_at else None,
@@ -497,14 +670,10 @@ class IntegrationService:
         }
 
     @staticmethod
-    def _parse_json(text_field: Optional[str]) -> Optional[Dict[str, Any]]:
-        """Parse legacy JSON or decrypt Fernet-encrypted integration credentials.
-
-        Older IntegrationService rows store JSON directly. Superglue-created
-        rows store the serialized credentials encrypted with token_encryption.
-        Support both formats so all internal integration consumers use the
-        same tenant-scoped credential lookup.
-        """
+    def _parse_json(text_field: Any) -> Optional[Dict[str, Any]]:
+        """Parse legacy JSON, dict settings, or Fernet-encrypted integration credentials."""
+        if isinstance(text_field, dict):
+            return text_field
         if not text_field:
             return None
         try:
@@ -512,10 +681,8 @@ class IntegrationService:
             return value if isinstance(value, dict) else None
         except (json.JSONDecodeError, TypeError):
             pass
-
         try:
             from shared.utils.token_encryption import decrypt_token
-
             decrypted = decrypt_token(text_field)
             value = json.loads(decrypted) if decrypted else None
             return value if isinstance(value, dict) else None
@@ -523,24 +690,47 @@ class IntegrationService:
             logger.warning("integration_credentials_decrypt_failed")
             return None
 
+    @staticmethod
+    def record_test_result(
+        integration: Integration,
+        success: bool,
+        message: str,
+        tested_at: Optional[datetime | str] = None,
+    ) -> None:
+        """Persist the timestamp and outcome of an actual authenticated health check."""
+        timestamp = tested_at.isoformat() if isinstance(tested_at, datetime) else tested_at
+        settings = IntegrationService._parse_json(integration.settings) or {}
+        settings["health_check"] = {
+            "tested_at": timestamp or datetime.now(timezone.utc).isoformat(),
+            "success": bool(success),
+            "message": str(message or "")[:500],
+        }
+        integration.settings = json.dumps(settings)
+
 
 # ── Module-level Helper Functions ───────────────────────────────────
 
 
 def _mask_config(config: Dict[str, Any]) -> Dict[str, Any]:
-    """Mask sensitive fields in config for API responses."""
-    sensitive_keys = {
-        "api_key", "api_token", "token", "access_token", "secret",
-        "password", "refresh_token", "bot_token", "client_secret",
-        "consumer_secret", "private_api_key", "api_secret",
-    }
-    masked = {}
-    for key, value in config.items():
-        if any(s in key.lower() for s in sensitive_keys):
+    """Mask secret-like integration fields recursively before API responses."""
+    sensitive_keys = (
+        "api_key", "apikey", "api_token", "token", "access_key",
+        "secret", "password", "refresh_token", "bot_token", "client_secret",
+        "consumer_secret", "consumer_key", "private_key", "privatekey",
+        "private_api_key", "api_secret", "authorization", "credential",
+        "signature", "jwt",
+    )
+
+    def mask_value(key: str, value: Any) -> Any:
+        normalized_key = key.lower().replace("-", "_")
+        if any(part in normalized_key for part in sensitive_keys):
             if isinstance(value, str) and len(value) > 4:
-                masked[key] = value[:4] + "****"
-            else:
-                masked[key] = "****"
-        else:
-            masked[key] = value
-    return masked
+                return value[:4] + "****"
+            return "****"
+        if isinstance(value, dict):
+            return {nested_key: mask_value(nested_key, nested_value) for nested_key, nested_value in value.items()}
+        if isinstance(value, list):
+            return [mask_value("", item) for item in value]
+        return value
+
+    return {key: mask_value(key, value) for key, value in config.items()}

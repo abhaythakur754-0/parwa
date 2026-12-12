@@ -1,0 +1,255 @@
+name: PARWA Integration Production Readiness
+# Provider-only live retry mode (kept as workflow documentation).
+# Runs live integration checks when integration code changes on branch two,
+# or on manual dispatch. Builder Agent and customer data are never used.
+# Synthetic Superglue systems/tools are removed after read-only probes.
+on:
+  workflow_dispatch:
+    inputs:
+      provider_only:
+        description: Run only the archive-backed synthetic provider lifecycle; skip previously completed CRM and Superglue smoke checks
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: parwa-live-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  integration-sandbox:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PARWA_PROVIDER_ONLY: ${{ (github.event_name == 'workflow_dispatch' && inputs.provider_only) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[provider-only]')) }}
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+
+      - name: Verify live service credentials are available
+        if: env.PARWA_PROVIDER_ONLY != 'true'
+        env:
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
+          CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
+        run: |
+          set -eu
+          missing=""
+          for name in SUPERGLUE_API_URL SUPERGLUE_AUTH_TOKEN CRM_ANALYSER_URL CRM_ANALYSER_API_KEY; do
+            eval "value=\${$name:-}"
+            if [ -z "$value" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Service preflight is blocked; missing runtime values:$missing"
+            exit 1
+          fi
+          case "$SUPERGLUE_API_URL" in
+            https://*) ;;
+            *) echo "::error::SUPERGLUE_API_URL must be an explicit HTTPS deployment endpoint"; exit 1 ;;
+          esac
+
+      - name: Push Superglue credential into CRM Analyser runtime
+        if: env.PARWA_PROVIDER_ONLY != 'true'
+        env:
+          CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
+          CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
+          SUPERGLUE_SESSION_ID: "parwa-runtime"
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          base = os.environ["CRM_ANALYSER_URL"].rstrip("/")
+          payload = {
+              "auth_token": os.environ["SUPERGLUE_AUTH_TOKEN"],
+              "api_url": os.environ["SUPERGLUE_API_URL"],
+              "session_id": os.environ["SUPERGLUE_SESSION_ID"],
+          }
+          request = urllib.request.Request(
+              base + "/api/crm-analyser/admin/superglue-config",
+              data=json.dumps(payload).encode("utf-8"),
+              method="POST",
+              headers={
+                  "X-API-Key": os.environ["CRM_ANALYSER_API_KEY"],
+                  "Content-Type": "application/json",
+              },
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=35) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as exc:
+              # Do not print response bodies: they may contain deployment details.
+              print(f"CRM Analyser runtime credential update failed: HTTP {exc.code}")
+              sys.exit(1)
+          except Exception as exc:
+              print(f"CRM Analyser runtime credential update failed: {type(exc).__name__}")
+              sys.exit(1)
+
+          diagnostic = result.get("superglue") or {}
+          config = result.get("config") or {}
+          count = diagnostic.get("catalog_count", 0)
+          reachable = diagnostic.get("reachable") is True
+          print(json.dumps({
+              "update_ok": result.get("ok") is True,
+              "auth_token_configured": config.get("auth_token_configured") is True,
+              "auth_token_source": config.get("auth_token_source"),
+              "superglue_reachable": reachable,
+              "catalog_count": count,
+              "detail": diagnostic.get("detail"),
+          }))
+          if result.get("ok") is not True or not reachable or not isinstance(count, int) or count <= 0:
+              print("Superglue runtime credential push did not produce a reachable non-empty catalog.")
+              sys.exit(1)
+          PY
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Verify Superglue systems, tools and authentication methods
+        if: env.PARWA_PROVIDER_ONLY != 'true'
+        env:
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          SUPERGLUE_SESSION_ID: "parwa-runtime"
+          PARWA_SUPERGLUE_SMOKE_TENANT_ID: "integration-readiness"
+        run: python scripts/superglue_integration_smoke.py
+
+      - name: Verify Superglue OSS tenant namespace resolution
+        if: always() && env.PARWA_PROVIDER_ONLY != 'true'
+        env:
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          SUPERGLUE_SESSION_ID: "parwa-runtime"
+        run: python scripts/superglue_tenant_isolation_smoke.py
+
+      - name: Install PARWA backend integration test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run live PARWA-to-Superglue backend connection lifecycle
+        working-directory: backend
+        env:
+          ENVIRONMENT: test
+          SECRET_KEY: integration-e2e-only-secret
+          JWT_SECRET_KEY: integration-e2e-jwt-secret-minimum-32-bytes
+          DATABASE_URL: sqlite:///./parwa-live-integration-e2e.db
+          REDIS_URL: redis://127.0.0.1:6379/0
+          DATA_ENCRYPTION_KEY: "12345678901234567890123456789012"
+          PRICING_SIGNING_KEY: integration-e2e-pricing-signing-key
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          SUPERGLUE_SESSION_ID: "parwa-runtime"
+        run: |
+          if [ "$PARWA_PROVIDER_ONLY" = "true" ]; then
+            python scripts/parwa_superglue_api_e2e.py --provider-only
+          else
+            python scripts/parwa_superglue_api_e2e.py
+          fi
+
+      - name: Run isolated live service checks
+        if: always() && env.PARWA_PROVIDER_ONLY != 'true'
+        env:
+          SUPERGLUE_API_URL: ${{ secrets.SUPERGLUE_API_URL }}
+          SUPERGLUE_AUTH_TOKEN: ${{ secrets.SUPERGLUE_AUTH_TOKEN }}
+          CRM_ANALYSER_URL: ${{ secrets.CRM_ANALYSER_URL }}
+          CRM_ANALYSER_API_KEY: ${{ secrets.CRM_ANALYSER_API_KEY }}
+        run: |
+          # CRM + Superglue only. Builder Agent and mutation phases are deliberately
+          # excluded so this verification does not spend Builder credits or modify tools.
+          failed=0
+          python scripts/production_e2e_test.py --phase 0 || failed=1
+          python scripts/production_e2e_test.py --phase 2 || failed=1
+          exit "$failed"
+
+      - name: Publish integration readiness summary
+        if: always() && env.PARWA_PROVIDER_ONLY != 'true'
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          output = Path("scripts/out")
+          reports = [
+              ("Superglue system/tool/auth lifecycle", output / "superglue_integration_smoke.json"),
+              ("Superglue tenant namespace isolation", output / "superglue_tenant_isolation_smoke.json"),
+          ]
+          rows = []
+          for label, path in reports:
+              if not path.exists():
+                  rows.append((label, "NOT RUN"))
+                  continue
+              try:
+                  data = json.loads(path.read_text(encoding="utf-8"))
+                  rows.append((label, "PASS" if data.get("success") is True else "FAIL"))
+              except (OSError, json.JSONDecodeError):
+                  rows.append((label, "INVALID REPORT"))
+          crm_reports = sorted(output.glob("crm_analyser_live_*.json"))
+          if crm_reports:
+              for path in crm_reports:
+                  try:
+                      data = json.loads(path.read_text(encoding="utf-8"))
+                      phase = data.get("analysis") or data.get("result") or {}
+                      passed = data.get("success") is True or data.get("passed") is True
+                      if not passed and isinstance(phase, dict):
+                          passed = phase.get("success") is True or phase.get("passed") is True
+                      rows.append(("CRM Analyser live contract", "PASS" if passed else "CHECK REPORT"))
+                  except (OSError, json.JSONDecodeError):
+                      rows.append(("CRM Analyser live contract", "INVALID REPORT"))
+          else:
+              rows.append(("CRM Analyser live contract", "NOT RUN"))
+
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as stream:
+              stream.write("# PARWA integration readiness checks\n\n")
+              stream.write("| Check | Result |\n|---|---|\n")
+              for label, state in rows:
+                  stream.write(f"| {label} | **{state}** |\n")
+              stream.write("\nSynthetic test data only. Builder Agent was not used. ")
+              stream.write("The run validates only the capabilities exercised by the listed checks.\n")
+          print(json.dumps([{"check": label, "result": state} for label, state in rows], indent=2))
+          PY
+
+      - name: Upload integration reports
+        if: always() && env.PARWA_PROVIDER_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: parwa-live-service-checks-${{ github.run_id }}
+          path: scripts/out/*.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Publish provider-only verification summary
+        if: always() && env.PARWA_PROVIDER_ONLY == 'true'
+        run: |
+          {
+            echo "# PARWA Superglue provider verification"
+            echo
+            echo "Only the synthetic PARWA custom-provider lifecycle was run."
+            echo "Previously completed CRM Analyser, Superglue catalogue, and tenant namespace checks were intentionally skipped."
+            echo "Inspect the provider lifecycle step above for its exact result."
+          } >> "$GITHUB_STEP_SUMMARY"

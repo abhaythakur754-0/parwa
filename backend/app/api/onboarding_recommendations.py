@@ -11,6 +11,7 @@ This is the "brain" of Step 2 of the onboarding wizard.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends
@@ -70,16 +71,14 @@ async def start_crm_analysis(
         # Collect tickets
         tickets = collect_tenant_tickets(db, company_id, days=30)
 
-        # Get connected integrations
-        from app.services.integration_service import IntegrationService
-        integration_service = IntegrationService(db)
-        connected = integration_service.get_active_integrations(company_id)
-        connected_names = [i.get("name", i.get("type", "")) for i in connected]
-
-        # Enqueue to external CRM Analyser (just the enqueue, not the full poll)
+        # Connection state belongs to PARWA, not the independent Analyzer.
+        # The Analyzer must receive only the customer's CRM/support data.
         import httpx
         from datetime import datetime, timezone
         base_url = get_crm_analyser_url()
+        api_key = os.environ.get("CRM_ANALYSER_API_KEY", "").strip()
+        if not api_key:
+            return {"status": "error", "message": "CRM_ANALYSER_API_KEY not configured"}
 
         snapshot = {
             "source": "upload",
@@ -97,13 +96,14 @@ async def start_crm_analysis(
                 "has_ticket_data": len(tickets) > 0,
                 "industries_detected": [], "payment_methods_seen": [],
             },
-            "connected_integrations": connected_names,
+            "connected_integrations": [],
         }
 
         async with httpx.AsyncClient(timeout=15.0) as client:
             r = await client.post(
                 f"{base_url}/api/crm-analyser/analyze",
                 json={"source": "upload", "data": snapshot},
+                headers={"Authorization": f"Bearer {api_key}"},
             )
             r.raise_for_status()
             enqueue_resp = r.json()
@@ -139,10 +139,14 @@ async def get_crm_analysis_status(
         import httpx
 
         base_url = get_crm_analyser_url()
+        api_key = os.environ.get("CRM_ANALYSER_API_KEY", "").strip()
+        if not api_key:
+            return {"status": "error", "message": "CRM_ANALYSER_API_KEY not configured"}
         async with httpx.AsyncClient(timeout=10.0) as client:
             r = await client.get(
                 f"{base_url}/api/crm-analyser/analyze",
                 params={"id": id},
+                headers={"Authorization": f"Bearer {api_key}"},
             )
             r.raise_for_status()
             status_resp = r.json()

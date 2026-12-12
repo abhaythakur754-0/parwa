@@ -180,6 +180,63 @@ class CRMIngestRequest(BaseModel):
 # ── Pipeline Runner ──────────────────────────────────────────
 
 
+def _build_crm_parwa_ticket_id(tenant_id: str, raw_crm_id: Any) -> str:
+    """Build a collision-free PARWA ticket ID within Ticket.id String(36)."""
+    crm_part = str(raw_crm_id or int(time.time())).strip()
+    tenant_tag = hashlib.sha256(str(tenant_id).encode("utf-8")).hexdigest()[:8]
+    candidate = f"TKT-CRM-{tenant_tag}-{crm_part}"
+    if len(candidate) <= 36:
+        return candidate
+    digest = hashlib.sha256(f"{tenant_id}:{crm_part}".encode("utf-8")).hexdigest()[:24]
+    return f"TKT-CRM-{digest}"
+
+
+def _resolve_crm_webhook_tenant(
+    request: Request,
+    provider: str,
+    payload: Dict[str, Any],
+    ticket_data: Dict[str, Any],
+) -> str:
+    """Resolve the target tenant for an inbound CRM webhook.
+
+    Uses explicit query parameters (`company_id` / `tenant_id`) or signed payload
+    fields (`company_id` / `tenant_id`). Production fails closed when missing;
+    non-production retains the legacy `tenant_001` fallback for local sandboxes.
+    """
+    raw_candidate = (
+        request.query_params.get("company_id")
+        or request.query_params.get("tenant_id")
+        or (payload.get("company_id") if isinstance(payload, dict) else None)
+        or (payload.get("tenant_id") if isinstance(payload, dict) else None)
+        or ticket_data.get("company_id")
+        or ticket_data.get("tenant_id")
+    )
+    if raw_candidate is not None:
+        if not isinstance(raw_candidate, str):
+            raise HTTPException(status_code=400, detail="Invalid tenant identifier")
+        tenant_id = raw_candidate.strip()
+        if tenant_id:
+            if len(tenant_id) > 128 or any(ord(ch) < 32 for ch in tenant_id):
+                raise HTTPException(status_code=400, detail="Invalid tenant identifier")
+            return tenant_id
+
+    if get_settings().is_production:
+        logger.error(
+            "%s CRM webhook missing tenant identifier (company_id) — rejecting (fail-closed)",
+            provider,
+        )
+        raise HTTPException(
+            status_code=400,
+            detail="Tenant identification (company_id) is required for CRM webhooks",
+        )
+
+    logger.warning(
+        "%s CRM webhook missing company_id — defaulting to tenant_001 (non-production only)",
+        provider,
+    )
+    return "tenant_001"
+
+
 async def _run_pipeline_from_crm(
     provider: str,
     ticket_data: Dict[str, Any],
@@ -196,7 +253,7 @@ async def _run_pipeline_from_crm(
     # Build pipeline state from CRM ticket data
     from app.core.parwa_pipeline.state_v2 import PipelineV2State
 
-    ticket_id = f"TKT-CRM-{ticket_data.get('ticket_id', str(int(time.time())))}"
+    ticket_id = _build_crm_parwa_ticket_id(tenant_id, ticket_data.get("ticket_id"))
 
     # ── Persist the ticket BEFORE the pipeline runs ──────────────────
     # The whole HumanReplacement loop keys off a real Ticket row with
@@ -276,7 +333,11 @@ async def _run_pipeline_from_crm(
 
             db = SessionLocal()
             try:
-                ticket = db.get(Ticket, ticket_id)
+                ticket = (
+                    db.query(Ticket)
+                    .filter(Ticket.id == ticket_id, Ticket.company_id == tenant_id)
+                    .first()
+                )
                 if ticket is not None:
                     ticket.status = "crm_pending"
                     db.commit()
@@ -330,6 +391,7 @@ async def _apply_resolution_update(
     provider: str,
     payload: Dict[str, Any],
     ticket_data: Dict[str, Any],
+    tenant_id: Optional[str] = None,
 ) -> Optional[CRMWebhookResponse]:
     """Resolution webhook? Apply it and SKIP the pipeline.
 
@@ -373,6 +435,10 @@ async def _apply_resolution_update(
     if not crm_ticket_id:
         return None
 
+    if not tenant_id and get_settings().is_production:
+        logger.error("crm_resolution_webhook_missing_tenant provider=%s", provider)
+        return None
+
     # Best-effort resolution text (what the human did/said).
     text = ""
     for source_dict in (payload, payload.get("ticket") or {}):
@@ -388,7 +454,9 @@ async def _apply_resolution_update(
 
     db = SessionLocal()
     try:
-        ticket = CRMResolutionService.find_ticket_by_crm_id(db, crm_ticket_id)
+        ticket = CRMResolutionService.find_ticket_by_crm_id(
+            db, crm_ticket_id, company_id=tenant_id,
+        )
         if ticket is None or ticket.status not in ("crm_pending", "awaiting_human"):
             return None  # not our crm_pending ticket — normal pipeline path
 
@@ -454,10 +522,11 @@ async def receive_zendesk_webhook(request: Request) -> CRMWebhookResponse:
         raise HTTPException(status_code=400, detail=ingest_result.get("error", "Ingestion failed"))
 
     ticket_data = ingest_result["ticket_data"]
-    logger.info("Zendesk webhook: ticket=%s", ticket_data.get("ticket_id", "?"))
+    tenant_id = _resolve_crm_webhook_tenant(request, "zendesk", payload, ticket_data)
+    logger.info("Zendesk webhook: ticket=%s tenant=%s", ticket_data.get("ticket_id", "?"), tenant_id)
 
     # Resolution update for a crm_pending ticket? Apply + learn, skip pipeline.
-    resolved = await _apply_resolution_update("zendesk", payload, ticket_data)
+    resolved = await _apply_resolution_update("zendesk", payload, ticket_data, tenant_id=tenant_id)
     if resolved is not None:
         return resolved
 
@@ -466,6 +535,7 @@ async def receive_zendesk_webhook(request: Request) -> CRMWebhookResponse:
         result = await _run_pipeline_from_crm(
             provider="zendesk",
             ticket_data=ticket_data,
+            tenant_id=tenant_id,
         )
 
         return CRMWebhookResponse(
@@ -507,15 +577,20 @@ async def receive_hubspot_webhook(request: Request) -> CRMWebhookResponse:
         raise HTTPException(status_code=400, detail=ingest_result.get("error", "Ingestion failed"))
 
     ticket_data = ingest_result["ticket_data"]
-    logger.info("HubSpot webhook: ticket=%s", ticket_data.get("ticket_id", "?"))
+    tenant_id = _resolve_crm_webhook_tenant(request, "hubspot", payload, ticket_data)
+    logger.info("HubSpot webhook: ticket=%s tenant=%s", ticket_data.get("ticket_id", "?"), tenant_id)
 
     # Resolution update for a crm_pending ticket? Apply + learn, skip pipeline.
-    resolved = await _apply_resolution_update("hubspot", payload, ticket_data)
+    resolved = await _apply_resolution_update("hubspot", payload, ticket_data, tenant_id=tenant_id)
     if resolved is not None:
         return resolved
 
     try:
-        result = await _run_pipeline_from_crm(provider="hubspot", ticket_data=ticket_data)
+        result = await _run_pipeline_from_crm(
+            provider="hubspot",
+            ticket_data=ticket_data,
+            tenant_id=tenant_id,
+        )
 
         return CRMWebhookResponse(
             success=True,
@@ -563,15 +638,20 @@ async def receive_generic_webhook(request: Request) -> CRMWebhookResponse:
         raise HTTPException(status_code=400, detail=ingest_result.get("error", "Ingestion failed"))
 
     ticket_data = ingest_result["ticket_data"]
-    logger.info("Generic webhook: ticket=%s", ticket_data.get("ticket_id", "?"))
+    tenant_id = _resolve_crm_webhook_tenant(request, "generic", payload, ticket_data)
+    logger.info("Generic webhook: ticket=%s tenant=%s", ticket_data.get("ticket_id", "?"), tenant_id)
 
     # Resolution update for a crm_pending ticket? Apply + learn, skip pipeline.
-    resolved = await _apply_resolution_update("generic", payload, ticket_data)
+    resolved = await _apply_resolution_update("generic", payload, ticket_data, tenant_id=tenant_id)
     if resolved is not None:
         return resolved
 
     try:
-        result = await _run_pipeline_from_crm(provider="generic", ticket_data=ticket_data)
+        result = await _run_pipeline_from_crm(
+            provider="generic",
+            ticket_data=ticket_data,
+            tenant_id=tenant_id,
+        )
 
         return CRMWebhookResponse(
             success=True,

@@ -103,9 +103,8 @@ interface BuildStatus {
 }
 
 // ── CRM options (only CRM types shown in Phase 1) ────────────────────
-// auth_type "oauth" systems (HubSpot/Salesforce/Zoho) currently use the same
-// paste-a-token form — honest path until the Superglue OAuth redirect ships.
-// auth_schema: extra fields per system (rendered before the API Key field)
+// OAuth providers use Superglue-managed browser consent; provider tokens never
+// pass through PARWA's frontend. auth_schema holds any extra provider fields.
 
 const CRM_OPTIONS: CRMType[] = [
   { id: 'hubspot',    name: 'HubSpot',      icon: '🎯', url_hint: 'https://api.hubapi.com',  auth_type: 'oauth' },
