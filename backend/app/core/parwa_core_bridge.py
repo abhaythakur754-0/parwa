@@ -114,7 +114,7 @@ CATEGORY_CONFIG = {
         "backoff_seconds": [0, 2, 4, 8, 900], "lockout_duration": 900,
     },
     "auth_mfa": {
-        "limit": 10, "window": 60, "scope": "email",
+        "limit": 10, "window": 60, "scope": "ip",
         "backoff_seconds": [0, 2, 4, 8, 900], "lockout_duration": 900,
     },
     "auth_phone_send": {
@@ -234,7 +234,13 @@ class _RateLimiterBridge:
             return "auth_login"
         if path == "/api/auth/register" and method == "POST":
             return "auth_register"
-        if path == "/api/auth/mfa" and method == "POST":
+        if (
+            method.upper() == "POST"
+            and (
+                path == "/api/auth/mfa"
+                or path.startswith("/api/auth/mfa/")
+            )
+        ):
             return "auth_mfa"
         if path == "/api/auth/phone/send" and method == "POST":
             return "auth_phone_send"
@@ -1257,7 +1263,18 @@ def _add_cache_control(
 # ═══════════════════════════════════════════════════════════════════
 
 _CSRF_MAX_AGE = 3600  # 1 hour (same as csrf.py)
-_VERCEL_PATTERN = r"^https://[a-z0-9\-]+(--[a-z0-9\-]+)?\.vercel\.app$"
+
+
+def _is_production_environment() -> bool:
+    """Read the effective Pydantic environment, including env-file values."""
+    try:
+        from app.config import get_settings
+        return get_settings().ENVIRONMENT.lower() == "production"
+    except Exception:
+        # If settings cannot be loaded, prefer production-safe behavior unless
+        # an explicit non-production environment is available.
+        environment = os.environ.get("ENVIRONMENT") or os.environ.get("APP_ENV")
+        return (environment or "production").lower() == "production"
 
 
 class _CSRFValidatorBridge:
@@ -1298,6 +1315,16 @@ class _CSRFValidatorBridge:
         Wraps ``CSRFValidator.is_valid_origin(origin, referer)``.
         Falls back to the same logic as ``CSRFSecurityMiddleware._is_valid_origin``.
         """
+        # An empty allowlist is a local-development convenience only. In
+        # production, never let the Rust or Python fallback interpret missing
+        # origin configuration as permission to accept every browser origin.
+        if (
+            not self._trusted_origins
+            and _is_production_environment()
+        ):
+            logger.critical("csrf_trusted_origins_missing_fail_closed")
+            return False
+
         if self._rust is not None:
             try:
                 return bool(
@@ -1320,11 +1347,6 @@ class _CSRFValidatorBridge:
 
         if not check_origin:
             return False
-
-        # Vercel wildcard
-        import re
-        if re.match(_VERCEL_PATTERN, check_origin):
-            return True
 
         for trusted in self._trusted_origins:
             if check_origin == trusted or check_origin.startswith(trusted + "/"):
