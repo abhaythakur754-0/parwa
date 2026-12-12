@@ -37,7 +37,7 @@ class TestNewlyRegisteredRoutes:
     # (search_term, description)
     ROUTE_CHECKS = [
         ("billing", "Billing CRUD"),
-        ("webhooks/paddle", "Paddle webhooks"),
+        ("billing/razorpay/webhook", "Razorpay billing webhook"),
         ("notification", "Notifications"),
         ("customer", "Customers"),
         ("sla", "SLA policies"),
@@ -148,7 +148,7 @@ class TestMainModuleRouterVars:
 
     EXPECTED_VARS = [
         "billing_router",
-        "billing_webhooks_router",
+        "billing_razorpay_router",
         "notifications_router",
         "customers_router",
         "sla_router",
