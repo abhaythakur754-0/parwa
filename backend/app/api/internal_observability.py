@@ -214,7 +214,7 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                     "fromStartTime": start.isoformat(),
                     "toStartTime": now.isoformat(),
                     "limit": 25,
-                    "fields": "core,basic,usage,metrics",
+                    "fields": "core,basic,usage,metrics,model",
                 },
                 headers=headers,
             )
@@ -277,7 +277,7 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                 safe_observations.append({
                     "id": str(item.get("id", "")),
                     "name": raw_name or "Observation",
-                    "model": str(item.get("providedModelName") or "—"),
+                    "model": str(item.get("providedModelName") or item.get("model") or "—"),
                     "level": str(item.get("level") or "DEFAULT"),
                     "start_time": item.get("startTime"),
                     "latency_ms": (
