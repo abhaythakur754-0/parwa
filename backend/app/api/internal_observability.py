@@ -6,6 +6,7 @@ It never returns prompts, completions, credentials, or customer payloads.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -76,9 +77,18 @@ def _safe_base_url() -> str | None:
     parsed = urlparse(value)
     if parsed.scheme not in {"https", "http"} or not parsed.netloc:
         return None
-    # Permit plain HTTP only for local development.
+    # Permit plain HTTP for loopback, private IPs, and unqualified Docker
+    # service names (for example http://langfuse:3000). Public HTTP hosts
+    # are rejected; production deployments should use HTTPS.
     if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-        return None
+        host = parsed.hostname or ""
+        try:
+            address = ipaddress.ip_address(host)
+            if not address.is_private or address.is_link_local or address.is_multicast:
+                return None
+        except ValueError:
+            if "." in host:
+                return None
     return value
 
 
