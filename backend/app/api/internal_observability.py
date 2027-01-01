@@ -340,8 +340,12 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                         "cost": cost,
                     })
             result["cost_by_model"] = cost_by_model
-            if rows:
+            if rows and cost_by_model:
                 result["total_cost"] = round(sum(item["cost"] for item in cost_by_model), 8)
+            elif rows:
+                # Rows exist, but none contains a valid cost value. Unknown is
+                # not the same as zero spend.
+                result["total_cost"] = None
             else:
                 result["total_cost"] = 0.0
             # Fetch metadata-only recent observations before declaring the
