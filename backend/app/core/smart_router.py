@@ -44,6 +44,8 @@ from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger("parwa.smart_router")
 
+from app.core.observability import safe_observation
+
 # LiteLLM — unified LLM API (BC-007)
 try:
     import litellm
@@ -1851,16 +1853,8 @@ class SmartRouter:
         temperature: float,
         max_tokens: int,
     ) -> dict:
-        """Make a synchronous LLM call via LiteLLM.
-
-        Uses LiteLLM's unified API which handles provider-specific
-        payload formatting, retries, and token counting.
-
-        BC-007: All AI interaction through Smart Router.
-        """
+        """Make a synchronous LiteLLM call and record privacy-safe usage metadata."""
         litellm_model = self._build_litellm_model_name(provider, model_id)
-
-        # Set API keys from environment
         api_key = self._get_api_key(provider)
         kwargs: Dict[str, Any] = {
             "model": litellm_model,
@@ -1872,19 +1866,43 @@ class SmartRouter:
         if api_key:
             kwargs["api_key"] = api_key
 
-        response = litellm.completion(**kwargs)  # type: ignore[union-attr]
-        choice = response.choices[0]
-        content = choice.message.content or ""
-        usage = response.usage
+        with safe_observation(
+            name=f"shobh.llm.{provider.value}",
+            as_type="generation",
+            model=litellm_model,
+            metadata={"provider": provider.value},
+        ) as observation:
+            response = litellm.completion(**kwargs)  # type: ignore[union-attr]
+            choice = response.choices[0]
+            content = choice.message.content or ""
+            usage = response.usage
+            tokens_used = int(getattr(usage, "total_tokens", 0) or 0)
+            prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+            completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+            finish_reason = choice.finish_reason or "stop"
+
+            if observation:
+                observation.update(
+                    usage_details={
+                        "input": prompt_tokens,
+                        "output": completion_tokens,
+                        "total": tokens_used,
+                    },
+                    model_parameters={
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                    },
+                    metadata={"provider": provider.value, "finish_reason": finish_reason},
+                )
 
         return {
             "content": content,
             "model": model_id,
             "provider": provider.value,
-            "finish_reason": choice.finish_reason or "stop",
-            "tokens_used": getattr(usage, 'total_tokens', 0),
-            "prompt_tokens": getattr(usage, 'prompt_tokens', 0),
-            "completion_tokens": getattr(usage, 'completion_tokens', 0),
+            "finish_reason": finish_reason,
+            "tokens_used": tokens_used,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
         }
 
     async def _call_litellm_async(
@@ -1895,12 +1913,8 @@ class SmartRouter:
         temperature: float,
         max_tokens: int,
     ) -> dict:
-        """Make an async LLM call via LiteLLM.
-
-        BC-007: All AI interaction through Smart Router.
-        """
+        """Make an async LiteLLM call and record privacy-safe usage metadata."""
         litellm_model = self._build_litellm_model_name(provider, model_id)
-
         api_key = self._get_api_key(provider)
         kwargs: Dict[str, Any] = {
             "model": litellm_model,
@@ -1912,19 +1926,43 @@ class SmartRouter:
         if api_key:
             kwargs["api_key"] = api_key
 
-        response = await litellm.acompletion(**kwargs)  # type: ignore[union-attr]
-        choice = response.choices[0]
-        content = choice.message.content or ""
-        usage = response.usage
+        with safe_observation(
+            name=f"shobh.llm.{provider.value}",
+            as_type="generation",
+            model=litellm_model,
+            metadata={"provider": provider.value},
+        ) as observation:
+            response = await litellm.acompletion(**kwargs)  # type: ignore[union-attr]
+            choice = response.choices[0]
+            content = choice.message.content or ""
+            usage = response.usage
+            tokens_used = int(getattr(usage, "total_tokens", 0) or 0)
+            prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+            completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+            finish_reason = choice.finish_reason or "stop"
+
+            if observation:
+                observation.update(
+                    usage_details={
+                        "input": prompt_tokens,
+                        "output": completion_tokens,
+                        "total": tokens_used,
+                    },
+                    model_parameters={
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                    },
+                    metadata={"provider": provider.value, "finish_reason": finish_reason},
+                )
 
         return {
             "content": content,
             "model": model_id,
             "provider": provider.value,
-            "finish_reason": choice.finish_reason or "stop",
-            "tokens_used": getattr(usage, 'total_tokens', 0),
-            "prompt_tokens": getattr(usage, 'prompt_tokens', 0),
-            "completion_tokens": getattr(usage, 'completion_tokens', 0),
+            "finish_reason": finish_reason,
+            "tokens_used": tokens_used,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
         }
 
     def _get_api_key(self, provider: ModelProvider) -> Optional[str]:
