@@ -214,7 +214,7 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                     "fromStartTime": start.isoformat(),
                     "toStartTime": now.isoformat(),
                     "limit": 25,
-                    "fields": "core,basic,usage",
+                    "fields": "core,basic,usage,metrics",
                 },
                 headers=headers,
             )
@@ -239,8 +239,11 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
             result["sampled_error_rate"] = (
                 round(sampled_errors / len(observations), 4) if observations else None
             )
+            # Langfuse reports observation latency in seconds; convert to ms
+            # before exposing it to this dashboard.
             latencies = [
-                value for item in observations
+                value * 1000
+                for item in observations
                 if (value := _number(item.get("latency"))) is not None and value >= 0
             ]
             result["sampled_average_latency_ms"] = (
@@ -277,7 +280,11 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                     "model": str(item.get("providedModelName") or "—"),
                     "level": str(item.get("level") or "DEFAULT"),
                     "start_time": item.get("startTime"),
-                    "latency_ms": _number(item.get("latency")),
+                    "latency_ms": (
+                        round(value * 1000, 2)
+                        if (value := _number(item.get("latency"))) is not None and value >= 0
+                        else None
+                    ),
                 })
             result["recent_observations"] = safe_observations
     except httpx.HTTPStatusError as exc:
