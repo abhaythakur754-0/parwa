@@ -16,9 +16,9 @@ The FastAPI endpoint requires:
 
 1. A valid SHOBH session.
 2. `is_platform_admin=True`.
-3. The signed-in user's database ID to be present in the backend-only environment variable `SHOBH_INTERNAL_OBSERVABILITY_ADMIN_USER_IDS`.
+3. The signed-in user's database ID to be present in the backend-only environment variable `SHOBH_INTERNAL_OBSERVABILITY_OWNER_USER_ID`.
 
-Set that variable to a comma-separated list containing only the owner account's user ID. Keep it out of `NEXT_PUBLIC_*` variables. If it is unset, the endpoint fails closed and returns the current platform admin's own user ID to help configure the allowlist.
+Set that variable to the one owner account's user ID. It accepts one ID only. Keep it out of `NEXT_PUBLIC_*` variables. If it is unset, the endpoint fails closed and returns the current platform admin's own user ID to help configure the allowlist.
 
 ## Langfuse backend environment
 
@@ -42,7 +42,7 @@ The dashboard reads summary counts from the latest report. It does not return te
 1. Deploy or run Langfuse separately on your chosen test infrastructure.
 2. Configure the backend-only environment variables above.
 3. Open `/admin/ai-observability` while signed in with the owner account.
-4. Copy the owner User ID shown on first access and set it as the only value in `SHOBH_INTERNAL_OBSERVABILITY_ADMIN_USER_IDS`.
+4. Copy the owner User ID shown on first access and set it as the only value in `SHOBH_INTERNAL_OBSERVABILITY_OWNER_USER_ID`.
 5. Run the DeepEval test suite with results saved to `DEEPEVAL_RESULTS_FOLDER`.
 
 No Render services, databases, or other infrastructure are created by this feature.
