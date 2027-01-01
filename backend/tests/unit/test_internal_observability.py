@@ -93,6 +93,39 @@ def test_deepeval_snapshot_reads_only_summary_counts(tmp_path, monkeypatch):
 
 
 
+def test_record_generation_usage_updates_active_observation_without_content():
+    from app.core.observability import (
+        _ACTIVE_OBSERVATION,
+        _SafeObservation,
+        record_generation_usage,
+    )
+
+    class FakeObservation:
+        def __init__(self):
+            self.updates = []
+
+        def update(self, **kwargs):
+            self.updates.append(kwargs)
+
+    fake = FakeObservation()
+    token = _ACTIVE_OBSERVATION.set(_SafeObservation(fake))
+    try:
+        record_generation_usage(
+            model="mistral-small-latest",
+            input_tokens=120,
+            output_tokens=35,
+        )
+    finally:
+        _ACTIVE_OBSERVATION.reset(token)
+
+    assert fake.updates == [{
+        "model": "mistral-small-latest",
+        "usage_details": {"input": 120, "output": 35},
+    }]
+    assert "prompt" not in json.dumps(fake.updates)
+    assert "completion" not in json.dumps(fake.updates)
+
+
 def test_safe_observation_is_a_noop_when_langfuse_is_not_configured(monkeypatch):
     from app.core.observability import safe_observation
 
