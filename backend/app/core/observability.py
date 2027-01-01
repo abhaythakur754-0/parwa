@@ -17,6 +17,8 @@ from typing import Any, Iterator
 def safe_observation(
     name: str,
     metadata: dict[str, Any] | None = None,
+    as_type: str = "span",
+    model: str | None = None,
 ) -> Iterator[Any | None]:
     """Create a Langfuse span when configured, otherwise behave as a no-op."""
     required = (
@@ -35,11 +37,14 @@ def safe_observation(
     try:
         from langfuse import get_client
 
-        manager = get_client().start_as_current_observation(
-            as_type="span",
-            name=name,
-            metadata=metadata or {},
-        )
+        observation_args: dict[str, Any] = {
+            "as_type": as_type,
+            "name": name,
+            "metadata": metadata or {},
+        }
+        if model:
+            observation_args["model"] = model
+        manager = get_client().start_as_current_observation(**observation_args)
         span = manager.__enter__()
     except Exception:
         # Observability is best-effort; never block a customer ticket.
@@ -48,12 +53,17 @@ def safe_observation(
 
     try:
         yield span
-    except BaseException:
+    except BaseException as exc:
+        expected_interrupt = type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp")
         try:
             span.update(
-                level="ERROR",
-                status_message="Operation failed; inspect server logs.",
-                metadata={"outcome": "error"},
+                level="WARNING" if expected_interrupt else "ERROR",
+                status_message=(
+                    "Operation paused for human input."
+                    if expected_interrupt
+                    else "Operation failed; inspect server logs."
+                ),
+                metadata={"outcome": "interrupted" if expected_interrupt else "error"},
             )
         except Exception:
             pass
