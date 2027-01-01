@@ -4,7 +4,7 @@ This feature is application code only. It does not create infrastructure or depl
 
 ## Routes
 
-- Admin page: `/admin/ai-observability`
+- Admin page: `/admin/ai-observability` (server-side owner guard; tenant users receive a 404)
 - Same-origin Next.js proxy: `/api/internal/ai-observability/overview`
 - FastAPI endpoint (mounted under the platform-admin router): `/api/admin/internal/ai-observability/overview`
 
@@ -29,7 +29,7 @@ Configure these only on the SHOBH backend:
 - `LANGFUSE_SECRET_KEY`: project secret key. Keep it backend-only.
 - `LANGFUSE_PROJECT_ID`: Langfuse project ID used by the dashboard's read API.
 
-The SHOBH support pipeline creates a root observation and child observations for each pipeline node. Only static operation names, tenant/ticket IDs, variant, outcome and error type are recorded; customer prompt/response payloads are not captured. The dashboard uses the Public API v2 for model cost and metadata-only recent observations. It does not request prompt or completion fields. Python SDK v5 requires self-hosted Langfuse v4.59.0 or newer.
+The SHOBH support pipeline creates a root observation and child observations for each pipeline node. SmartRouter's synchronous and asynchronous LiteLLM calls create generation observations with provider, model, token usage and finish reason. Only static operation names, tenant/ticket IDs, variant, model/provider metadata, usage, outcome and error type are recorded; customer prompt/response payloads are not captured. The dashboard uses the Public API v2 for model cost and metadata-only recent observations. It does not request prompt or completion fields. Python SDK v5 requires self-hosted Langfuse v4.59.0 or newer.
 
 ## DeepEval results
 
