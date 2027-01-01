@@ -224,12 +224,14 @@ def _system_snapshot(db: Session) -> dict[str, Any]:
 def _langfuse_snapshot(days: int) -> dict[str, Any]:
     base_url = _safe_base_url()
     secret_key = os.getenv("LANGFUSE_SECRET_KEY", "").strip()
+    public_key = os.getenv("LANGFUSE_PUBLIC_KEY", "").strip()
     project_id = os.getenv("LANGFUSE_PROJECT_ID", "").strip()
 
     if not (base_url and secret_key and project_id):
         return {
             "status": "not_configured",
             "configured": False,
+            "tracing_configured": False,
             "base_url": base_url,
             "project_url": None,
             "window_days": days,
@@ -256,6 +258,7 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
     result: dict[str, Any] = {
         "status": "unavailable",
         "configured": True,
+        "tracing_configured": bool(base_url and public_key and secret_key),
         "base_url": base_url,
         "project_url": f"{base_url}/project/{project_id}",
         "window_days": days,
