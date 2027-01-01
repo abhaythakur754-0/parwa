@@ -710,6 +710,15 @@ def run_parwa_pipeline(initial_state: PipelineV2State) -> PipelineV2State:
         return asyncio.run(_run())
 
 
+def _is_graph_interrupt(exc: BaseException) -> bool:
+    """Recognize LangGraph pause signals so they are not reported as failures."""
+    try:
+        from langgraph.errors import GraphInterrupt
+        return isinstance(exc, GraphInterrupt) or type(exc).__name__ == "GraphBubbleUp"
+    except ImportError:
+        return type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp")
+
+
 def build_parwa_pipeline() -> StateGraph:
     """Build the 8-node PARWA pipeline graph.
 
@@ -744,7 +753,7 @@ def build_parwa_pipeline() -> StateGraph:
                         observation.update(metadata={"outcome": "success"})
                     return result
                 except Exception as exc:
-                    is_graph_interrupt = type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp")
+                    is_graph_interrupt = _is_graph_interrupt(exc)
                     if observation and not is_graph_interrupt:
                         observation.update(
                             level="ERROR",
@@ -753,16 +762,8 @@ def build_parwa_pipeline() -> StateGraph:
                         )
                     # CRITICAL: LangGraph's interrupt() raises GraphInterrupt.
                     # We must NOT catch it — let it propagate so the graph pauses.
-                    try:
-                        from langgraph.errors import GraphInterrupt
-                        if isinstance(exc, GraphInterrupt):
-                            logger.info("%s interrupt() raised — pausing graph", node_name)
-                            raise
-                    except ImportError:
-                        pass
-                    # Also check by name (fallback if import fails)
-                    if type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp"):
-                        logger.info("%s interrupt (by name) — pausing graph", node_name)
+                    if is_graph_interrupt:
+                        logger.info("%s interrupt() raised — pausing graph", node_name)
                         raise
                     logger.error(
                         "%s CRASHED (%s): %s", node_name, type(exc).__name__, exc,
