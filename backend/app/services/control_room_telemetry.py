@@ -182,6 +182,10 @@ def finish_operation_run(
                 if not run:
                     return False
                 started_at = run.started_at or completed_at
+                # SQLite drops timezone metadata on retrieval; normalize to UTC
+                # before duration math so local CI and PostgreSQL behave alike.
+                if started_at.tzinfo is None:
+                    started_at = started_at.replace(tzinfo=timezone.utc)
                 duration_ms = max(0, int((completed_at - started_at).total_seconds() * 1000))
                 run.status = final_status
                 run.completed_at = completed_at
