@@ -690,7 +690,7 @@ def run_parwa_pipeline(initial_state: PipelineV2State) -> PipelineV2State:
                     and os.getenv("LANGFUSE_SECRET_KEY", "").strip()
                 ):
                     from langfuse import get_client
-                    get_client().flush()
+                    await asyncio.to_thread(get_client().flush)
             except Exception as exc:  # observability must never fail a ticket
                 logger.debug("langfuse_flush_skipped: %s", str(exc)[:160])
     
@@ -744,7 +744,8 @@ def build_parwa_pipeline() -> StateGraph:
                         observation.update(metadata={"outcome": "success"})
                     return result
                 except Exception as exc:
-                    if observation:
+                    is_graph_interrupt = type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp")
+                    if observation and not is_graph_interrupt:
                         observation.update(
                             level="ERROR",
                             status_message="Pipeline node failed; fallback handling activated.",
