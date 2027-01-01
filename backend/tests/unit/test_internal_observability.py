@@ -114,3 +114,60 @@ def test_safe_observation_does_not_swallow_pipeline_errors_when_unconfigured(mon
     with pytest.raises(RuntimeError, match="pipeline failure"):
         with safe_observation("shobh.test.operation"):
             raise RuntimeError("pipeline failure")
+
+
+
+def test_safe_observation_span_update_errors_are_swallowed():
+    from app.core.observability import _SafeObservation
+
+    class BrokenSpan:
+        def update(self, **kwargs):
+            raise RuntimeError("telemetry backend unavailable")
+
+    # A failing telemetry update must not fail a live support operation.
+    _SafeObservation(BrokenSpan()).update(metadata={"outcome": "success"})
+
+
+def test_safe_observation_generation_records_model_usage_without_io(monkeypatch):
+    import sys
+    from types import ModuleType
+    from app.core.observability import safe_observation
+
+    calls = {}
+
+    class FakeSpan:
+        def update(self, **kwargs):
+            calls["updates"] = kwargs
+
+    class FakeManager:
+        def __enter__(self):
+            return FakeSpan()
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+    class FakeClient:
+        def start_as_current_observation(self, **kwargs):
+            calls["start"] = kwargs
+            return FakeManager()
+
+    fake_module = ModuleType("langfuse")
+    fake_module.get_client = lambda: FakeClient()
+    monkeypatch.setitem(sys.modules, "langfuse", fake_module)
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://langfuse.example")
+
+    with safe_observation(
+        "shobh.llm.test",
+        as_type="generation",
+        model="provider/test-model",
+        metadata={"provider": "test"},
+    ) as observation:
+        observation.update(usage_details={"input": 12, "output": 4, "total": 16})
+
+    assert calls["start"]["as_type"] == "generation"
+    assert calls["start"]["model"] == "provider/test-model"
+    assert "input" not in calls["start"]
+    assert "output" not in calls["start"]
+    assert calls["updates"]["usage_details"]["total"] == 16
