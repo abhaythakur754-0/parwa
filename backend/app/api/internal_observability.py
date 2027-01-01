@@ -248,6 +248,48 @@ def _safe_observation_label(raw_name: Any, raw_type: Any = None) -> str:
     return str(raw_type or "Observation")[:40]
 
 
+def _summarize_cost_rows(
+    rows: Any, row_limit: int = 100
+) -> tuple[list[dict[str, Any]], float | None, bool, str | None]:
+    """Return model costs and only a complete total, never a partial sum."""
+    if not isinstance(rows, list):
+        raise ValueError("Langfuse metrics response did not contain a data array")
+
+    cost_by_model: list[dict[str, Any]] = []
+    all_rows_have_cost = True
+    for row in rows:
+        if not isinstance(row, dict):
+            all_rows_have_cost = False
+            continue
+        cost = _number(row.get("sum_totalCost"))
+        if cost is None:
+            all_rows_have_cost = False
+            continue
+        cost_by_model.append({
+            "model": str(row.get("providedModelName") or "Unknown model"),
+            "cost": cost,
+        })
+
+    # A full page may be truncated. Without a reliable total-row count from
+    # the API, treat reaching the configured limit as incomplete.
+    reached_row_limit = len(rows) >= row_limit
+    complete = all_rows_have_cost and not reached_row_limit
+    if not rows:
+        total_cost: float | None = 0.0
+    elif complete:
+        total_cost = round(sum(item["cost"] for item in cost_by_model), 8)
+    else:
+        total_cost = None
+
+    warning = None
+    if not complete:
+        warning = (
+            "Cost breakdown may be incomplete: one or more model rows have "
+            "no valid cost, or Langfuse reached the 100-row limit. Total withheld."
+        )
+    return cost_by_model, total_cost, complete, warning
+
+
 def _langfuse_snapshot(days: int) -> dict[str, Any]:
     base_url = _safe_base_url()
     secret_key = os.getenv("LANGFUSE_SECRET_KEY", "").strip()
@@ -269,6 +311,8 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
             "window_days": days,
             "total_cost": None,
             "cost_by_model": [],
+            "cost_data_complete": None,
+            "cost_data_warning": None,
             "recent_observation_count": None,
             "sampled_error_count": None,
             "sampled_error_rate": None,
@@ -298,6 +342,8 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
         "window_days": days,
         "total_cost": None,
         "cost_by_model": [],
+        "cost_data_complete": None,
+        "cost_data_warning": None,
         "recent_observation_count": None,
         "sampled_error_count": None,
         "sampled_error_rate": None,
@@ -328,26 +374,13 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
             )
             metrics_response.raise_for_status()
             metrics_payload = metrics_response.json()
-            rows = metrics_payload.get("data", []) if isinstance(metrics_payload, dict) else []
-            cost_by_model = []
-            for row in rows if isinstance(rows, list) else []:
-                if not isinstance(row, dict):
-                    continue
-                cost = _number(row.get("sum_totalCost"))
-                if cost is not None:
-                    cost_by_model.append({
-                        "model": str(row.get("providedModelName") or "Unknown model"),
-                        "cost": cost,
-                    })
-            result["cost_by_model"] = cost_by_model
-            if rows and cost_by_model:
-                result["total_cost"] = round(sum(item["cost"] for item in cost_by_model), 8)
-            elif rows:
-                # Rows exist, but none contains a valid cost value. Unknown is
-                # not the same as zero spend.
-                result["total_cost"] = None
-            else:
-                result["total_cost"] = 0.0
+            rows = metrics_payload.get("data") if isinstance(metrics_payload, dict) else None
+            (
+                result["cost_by_model"],
+                result["total_cost"],
+                result["cost_data_complete"],
+                result["cost_data_warning"],
+            ) = _summarize_cost_rows(rows, row_limit=100)
             # Fetch metadata-only recent observations before declaring the
             # connection healthy; a partial response is not a healthy snapshot. Do not request input/output,
             # prompt, completion, or customer content fields.
@@ -437,6 +470,8 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
         result["status"] = "unavailable"
         result["total_cost"] = None
         result["cost_by_model"] = []
+        result["cost_data_complete"] = None
+        result["cost_data_warning"] = None
         result["recent_observation_count"] = None
         result["sampled_error_count"] = None
         result["sampled_error_rate"] = None
@@ -449,6 +484,8 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
         result["status"] = "unavailable"
         result["total_cost"] = None
         result["cost_by_model"] = []
+        result["cost_data_complete"] = None
+        result["cost_data_warning"] = None
         result["recent_observation_count"] = None
         result["sampled_error_count"] = None
         result["sampled_error_rate"] = None
