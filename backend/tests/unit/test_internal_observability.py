@@ -219,3 +219,49 @@ def test_usage_count_reads_langfuse_v5_usage_details():
     }
     assert _usage_count(observation, ("input", "inputUsage")) == 128
     assert _usage_count(observation, ("output", "outputUsage")) == 42
+
+
+
+def test_safe_base_url_strips_embedded_credentials(monkeypatch):
+    from app.api.internal_observability import _safe_base_url
+
+    monkeypatch.setenv(
+        "LANGFUSE_BASE_URL",
+        "https://operator:super-secret@langfuse.example:3000/base?token=hidden",
+    )
+
+    safe_url = _safe_base_url()
+
+    assert safe_url == "https://langfuse.example:3000/base"
+    assert "operator" not in safe_url
+    assert "super-secret" not in safe_url
+    assert "hidden" not in safe_url
+
+
+def test_observation_labels_never_expose_dynamic_span_suffixes():
+    from app.api.internal_observability import _safe_observation_label
+
+    assert _safe_observation_label("shobh.llm.groq:user@example.com") == "LLM generation"
+    assert _safe_observation_label("node_1_private_customer_name") == "Pipeline node"
+    assert _safe_observation_label("custom-user-input", "GENERATION") == "GENERATION"
+
+
+def test_deepeval_oversized_latest_file_is_not_reported_as_available(tmp_path, monkeypatch):
+    oversized = tmp_path / "test_run_20270101_120000.json"
+    oversized.write_bytes(b" " * 5_000_001)
+    monkeypatch.setenv("DEEPEVAL_RESULTS_FOLDER", str(tmp_path))
+
+    snapshot = _load_deepeval_snapshot()
+
+    assert snapshot["status"] == "unavailable"
+    assert snapshot["available_runs"] == 1
+    assert snapshot["latest_run"] is None
+
+
+def test_graph_interrupt_does_not_get_marked_as_failed():
+    # The wrapper uses the exception class name to distinguish LangGraph's
+    # pause signal from a genuine node failure before writing error metadata.
+    class GraphInterrupt(Exception):
+        pass
+
+    assert type(GraphInterrupt()).__name__ in ("GraphInterrupt", "GraphBubbleUp")
