@@ -398,7 +398,8 @@ async def lifespan(app: FastAPI):
                     tool_id VARCHAR(200),
                     tool_status VARCHAR(30),
                     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    CONSTRAINT ck_voice_turn_role CHECK (role IN ('customer','agent','system')),                    CONSTRAINT ck_voice_turn_tool_status CHECK (tool_status IS NULL OR tool_status IN ('ok','failed','timeout','refused'))
+                    CONSTRAINT ck_voice_turn_role CHECK (role IN ('customer','agent','system')),
+                    CONSTRAINT ck_voice_turn_tool_status CHECK (tool_status IS NULL OR tool_status IN ('ok','failed','timeout','refused'))
                 )
             """))
             _db.execute(_sql_text(
@@ -797,7 +798,8 @@ async def lifespan(app: FastAPI):
             _db.execute(_sql_text(
                 "CREATE INDEX IF NOT EXISTS ix_jarvis_action_tickets_session ON jarvis_action_tickets (session_id)"
             ))
-            _db.commit()            _lg.info("jarvis_action_tickets_table_ensured")
+            _db.commit()
+            _lg.info("jarvis_action_tickets_table_ensured")
         finally:
             _db.close()
     except Exception as exc:
@@ -1196,7 +1198,8 @@ async def lifespan(app: FastAPI):
                                                 document_id=str(doc.id),
                                                 company_id=str(doc.company_id),
                                                 content=chunk_content,
-                                                chunk_index=i,                                                embedding=None,
+                                                chunk_index=i,
+                                                embedding=None,
                                             )
                                             db.add(chunk)
                                         doc.status = "completed"
@@ -1596,7 +1599,8 @@ async def not_found_handler(request: Request, exc: Exception) -> JSONResponse:
     )
 
 
-@app.exception_handler(422)async def validation_error_handler(
+@app.exception_handler(422)
+async def validation_error_handler(
     request: Request, exc: Exception,
 ) -> JSONResponse:
     """Handle 422 validation errors with structured JSON (BC-012)."""
