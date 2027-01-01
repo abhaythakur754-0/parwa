@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import sys
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Iterator
 
 
@@ -25,6 +26,37 @@ class _SafeObservation:
         except Exception:
             # Export/metadata failures must never fail the customer operation.
             pass
+
+
+_ACTIVE_OBSERVATION: ContextVar[_SafeObservation | None] = ContextVar(
+    "shobh_active_langfuse_observation",
+    default=None,
+)
+
+
+def record_generation_usage(
+    *,
+    model: str | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+) -> None:
+    """Attach provider-reported usage to the active generation without payloads."""
+    observation = _ACTIVE_OBSERVATION.get()
+    if observation is None:
+        return
+
+    usage: dict[str, int] = {}
+    if isinstance(input_tokens, int) and input_tokens >= 0:
+        usage["input"] = input_tokens
+    if isinstance(output_tokens, int) and output_tokens >= 0:
+        usage["output"] = output_tokens
+    update: dict[str, Any] = {}
+    if model:
+        update["model"] = model
+    if usage:
+        update["usage_details"] = usage
+    if update:
+        observation.update(**update)
 
 
 @contextmanager
@@ -65,30 +97,34 @@ def safe_observation(
         yield None
         return
 
+    token = _ACTIVE_OBSERVATION.set(span)
     try:
-        yield span
-    except BaseException as exc:
-        expected_interrupt = type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp")
         try:
-            span.update(
-                level="WARNING" if expected_interrupt else "ERROR",
-                status_message=(
-                    "Operation paused for human input."
-                    if expected_interrupt
-                    else "Operation failed; inspect server logs."
-                ),
-                metadata={"outcome": "interrupted" if expected_interrupt else "error"},
-            )
-        except Exception:
-            pass
-        try:
-            manager.__exit__(*sys.exc_info())
-        except Exception:
-            pass
-        raise
-    else:
-        try:
-            manager.__exit__(None, None, None)
-        except Exception:
-            # SDK export failures must not affect support execution.
-            pass
+            yield span
+        except BaseException as exc:
+            expected_interrupt = type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp")
+            try:
+                span.update(
+                    level="WARNING" if expected_interrupt else "ERROR",
+                    status_message=(
+                        "Operation paused for human input."
+                        if expected_interrupt
+                        else "Operation failed; inspect server logs."
+                    ),
+                    metadata={"outcome": "interrupted" if expected_interrupt else "error"},
+                )
+            except Exception:
+                pass
+            try:
+                manager.__exit__(*sys.exc_info())
+            except Exception:
+                pass
+            raise
+        else:
+            try:
+                manager.__exit__(None, None, None)
+            except Exception:
+                # SDK export failures must not affect support execution.
+                pass
+    finally:
+        _ACTIVE_OBSERVATION.reset(token)
