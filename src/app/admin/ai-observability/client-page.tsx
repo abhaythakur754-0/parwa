@@ -45,6 +45,8 @@ type Overview = {
     window_days: number;
     total_cost: number | null;
     cost_by_model: Array<{ model: string; cost: number }>;
+    cost_data_complete: boolean | null;
+    cost_data_warning: string | null;
     recent_observation_count: number | null;
     sampled_error_count: number | null;
     sampled_error_rate: number | null;
@@ -285,7 +287,7 @@ export default function InternalAIObservabilityPage() {
               <MetricCard
                 label="Recorded LLM cost"
                 value={totalCost === null || totalCost === undefined ? "—" : `${totalCost.toFixed(4)}`}
-                detail={`Last ${days} day${days === 1 ? "" : "s"} · Langfuse-reported cost`}
+                detail={langfuse?.cost_data_warning || `Last ${days} day${days === 1 ? "" : "s"} · Langfuse-reported cost`}
               />
               <MetricCard
                 label="Observations sampled"
@@ -462,6 +464,11 @@ export default function InternalAIObservabilityPage() {
                     </div>
                     <div className="mt-5">
                       <h3 className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-zinc-500">Cost by model</h3>
+                      {langfuse?.cost_data_warning ? (
+                        <p className="mb-3 rounded-lg border border-amber-400/15 bg-amber-400/[0.05] p-3 text-xs leading-5 text-amber-200">
+                          {langfuse.cost_data_warning}
+                        </p>
+                      ) : null}
                       {langfuse?.cost_by_model?.length ? (
                         <div className="space-y-3">
                           {langfuse.cost_by_model.map((item) => (
