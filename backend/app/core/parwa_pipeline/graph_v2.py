@@ -32,7 +32,10 @@ Flow:
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
+from datetime import datetime, timezone
 from typing import Literal
 
 from langgraph.graph import END, StateGraph
@@ -134,6 +137,60 @@ async def _jarvis_awareness(state: PipelineV2State) -> dict:
     except Exception as exc:
         logger.debug("jarvis_awareness_skipped: %s", str(exc)[:200])
         return {}
+
+
+async def _record_control_room_stage(
+    state: PipelineV2State,
+    *,
+    event_type: str,
+    component_name: str,
+    status: str,
+    started_at: datetime,
+    completed_at: datetime | None = None,
+    duration_ms: int | None = None,
+    error_code: str | None = None,
+) -> None:
+    """Persist redacted node events without blocking the LangGraph event loop."""
+    run_id = state.get("control_room_run_id")
+    trace_id = state.get("control_room_trace_id")
+    company_id = state.get("tenant_id")
+    ticket_id = state.get("ticket_id")
+    if not all((run_id, trace_id, company_id, ticket_id)):
+        return
+    try:
+        from app.services.control_room_telemetry import record_operation_event
+        safe_metadata = {
+            key: state.get(key)
+            for key in (
+                "lane", "route_decision", "quality_passed", "quality_score",
+                "delivery_status", "crm_push_status", "loop_count",
+            )
+            if isinstance(state.get(key), (str, int, float, bool))
+        }
+        safe_metadata["attempt_number"] = int(state.get("loop_count", 0) or 0) + 1
+        await asyncio.to_thread(
+            record_operation_event,
+            run_id=run_id,
+            trace_id=trace_id,
+            company_id=company_id,
+            ticket_id=ticket_id,
+            event_type=event_type,
+            component_type="graph_node",
+            component_name=component_name,
+            stage_name=component_name,
+            status=status,
+            started_at=started_at,
+            completed_at=completed_at,
+            duration_ms=duration_ms,
+            error_code=error_code,
+            attempt_number=safe_metadata["attempt_number"],
+            safe_metadata=safe_metadata,
+        )
+    except Exception as telemetry_exc:
+        logger.warning(
+            "control_room_stage_event_failed node=%s error_type=%s",
+            component_name, type(telemetry_exc).__name__,
+        )
 
 
 # ── Edge Functions ────────────────────────────────────────────────
@@ -686,30 +743,55 @@ def build_parwa_pipeline() -> StateGraph:
     import functools
 
     def _safe_node(fn, node_name: str):
-        """Wrap a node function so unhandled exceptions become safe fallbacks."""
+        """Wrap an async or sync graph node with crash safety and telemetry."""
         @functools.wraps(fn)
         async def wrapper(state: PipelineV2State) -> dict:
+            started_at = datetime.now(timezone.utc)
+            await _record_control_room_stage(
+                state, event_type="stage.started", component_name=node_name,
+                status="running", started_at=started_at,
+            )
             try:
-                return await fn(state)
+                node_result = fn(state)
+                result = await node_result if inspect.isawaitable(node_result) else node_result
+                completed_at = datetime.now(timezone.utc)
+                await _record_control_room_stage(
+                    state, event_type="stage.completed", component_name=node_name,
+                    status="completed", started_at=started_at,
+                    completed_at=completed_at,
+                    duration_ms=max(0, int((completed_at - started_at).total_seconds() * 1000)),
+                )
+                return result or {}
             except Exception as exc:
-                # CRITICAL: LangGraph's interrupt() raises GraphInterrupt.
-                # We must NOT catch it — let it propagate so the graph pauses.
                 try:
                     from langgraph.errors import GraphInterrupt
-                    if isinstance(exc, GraphInterrupt):
-                        logger.info("%s interrupt() raised — pausing graph", node_name)
-                        raise
+                    is_interrupt = isinstance(exc, GraphInterrupt)
                 except ImportError:
-                    pass
-                # Also check by name (fallback if import fails)
-                if type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp"):
-                    logger.info("%s interrupt (by name) — pausing graph", node_name)
+                    is_interrupt = False
+                if is_interrupt or type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp"):
+                    completed_at = datetime.now(timezone.utc)
+                    await _record_control_room_stage(
+                        state, event_type="stage.interrupted", component_name=node_name,
+                        status="interrupted", started_at=started_at,
+                        completed_at=completed_at,
+                        duration_ms=max(0, int((completed_at - started_at).total_seconds() * 1000)),
+                        error_code=type(exc).__name__,
+                    )
+                    logger.info("%s interrupt — pausing graph", node_name)
                     raise
+
+                completed_at = datetime.now(timezone.utc)
+                await _record_control_room_stage(
+                    state, event_type="stage.failed", component_name=node_name,
+                    status="failed", started_at=started_at,
+                    completed_at=completed_at,
+                    duration_ms=max(0, int((completed_at - started_at).total_seconds() * 1000)),
+                    error_code=type(exc).__name__,
+                )
                 logger.error(
                     "%s CRASHED (%s): %s", node_name, type(exc).__name__, exc,
                     exc_info=True,
                 )
-                # DLQ: persist failure (BC-008: non-blocking)
                 try:
                     from app.services.langgraph_dlq_service import LanggraphDLQService
                     _dlq_svc = LanggraphDLQService()
@@ -721,17 +803,21 @@ def build_parwa_pipeline() -> StateGraph:
                         graph_id=state.get("ticket_id", ""),
                     )
                 except Exception:
-                    pass  # BC-008: never crash
-                # Return a minimal safe state so downstream nodes don't KeyError
+                    pass
                 return {
                     "errors": [{"node": node_name, "error": str(exc), "type": type(exc).__name__}],
-                    "technique_log": [{"node": node_name.replace("node_", ""), "technique": "CRASH_RECOVERY", "duration_ms": 0, "result_summary": f"recovered from {type(exc).__name__}"}],
+                    "technique_log": [{
+                        "node": node_name.replace("node_", ""),
+                        "technique": "CRASH_RECOVERY",
+                        "duration_ms": 0,
+                        "result_summary": f"recovered from {type(exc).__name__}",
+                    }],
                     "status": "stuck",
                 }
         return wrapper
 
     graph.add_node("node_1", _safe_node(node_1_ingest_classify, "node_1"))
-    graph.add_node("jarvis_awareness", _jarvis_awareness)  # Phase 11: Jarvis bridge
+    graph.add_node("jarvis_awareness", _safe_node(_jarvis_awareness, "jarvis_awareness"))  # Phase 11: Jarvis bridge
     graph.add_node("node_2", _safe_node(node_2_smart_route, "node_2"))
     graph.add_node("node_3", _safe_node(node_3_knowledge_fetch, "node_3"))
     graph.add_node("node_3_5", _safe_node(node_3_5_few_shot_injection, "node_3_5"))  # Phase 8: Few-Shot
@@ -742,9 +828,9 @@ def build_parwa_pipeline() -> StateGraph:
     graph.add_node("node_6_5", _safe_node(node_6_5_deliver, "node_6_5"))  # BC-015: customer delivery
     graph.add_node("node_7", _safe_node(node_7_simple_resolver, "node_7"))
     graph.add_node("node_8", _safe_node(node_8_super_node, "node_8"))
-    graph.add_node("increment_loop", _increment_loop)
-    graph.add_node("finalize_simple", _finalize_simple)
-    graph.add_node("wiki_finalize", _wiki_finalize_complex)  # Phase 7: in-graph wiki write
+    graph.add_node("increment_loop", _safe_node(_increment_loop, "increment_loop"))
+    graph.add_node("finalize_simple", _safe_node(_finalize_simple, "finalize_simple"))
+    graph.add_node("wiki_finalize", _safe_node(_wiki_finalize_complex, "wiki_finalize"))  # Phase 7: in-graph wiki write
 
     # ── Add Edges ─────────────────────────────────────────────────
 

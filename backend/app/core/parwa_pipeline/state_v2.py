@@ -31,6 +31,8 @@ class PipelineV2State(TypedDict, total=False):
     # ── INPUT (populated before graph starts) ──────────────────────
     ticket_id: str
     tenant_id: str
+    control_room_run_id: Optional[str]
+    control_room_trace_id: Optional[str]
     query: str
     channel_type: str                    # email, sms, chat, call
     customer_context: Dict[str, Any]     # from UCB normalization

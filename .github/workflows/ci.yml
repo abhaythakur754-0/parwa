@@ -611,7 +611,7 @@ jobs:
           REDIS_URL: redis://localhost:6379/0
           JWT_SECRET_KEY: fake_jwt_secret_for_ci
           DATA_ENCRYPTION_KEY: 12345678901234567890123456789012
-        run: python -m pytest tests/test_control_room_access.py -v --tb=short --noconftest
+        run: python -m pytest tests/test_control_room_access.py tests/test_control_room_telemetry.py -v --tb=short --noconftest
 
       - name: Run Security Regression Suite (required)
         env:

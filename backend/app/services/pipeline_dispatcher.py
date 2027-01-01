@@ -543,6 +543,12 @@ def _run_pipeline_sync(
     from database.models.core import EmergencyState
 
     db = SessionLocal()
+    control_room_run = None
+    control_room_status = "failed"
+    control_room_ticket_status = None
+    control_room_delivery_status = None
+    control_room_crm_status = None
+    control_room_safe_summary = {}
     try:
         # ── Load ticket ────────────────────────────────────────────────
         ticket = db.query(Ticket).filter(
@@ -631,6 +637,22 @@ def _run_pipeline_sync(
                 "subject": ticket.subject or "",
             },
         }
+
+        # ── Start a durable, redacted Control Room operation record ─────
+        try:
+            from app.services.control_room_telemetry import start_operation_run
+            control_room_run = start_operation_run(
+                company_id=company_id, ticket_id=ticket_id,
+                channel=channel, pipeline_version="v2",
+            )
+            if control_room_run:
+                initial_state["control_room_run_id"] = control_room_run["run_id"]
+                initial_state["control_room_trace_id"] = control_room_run["trace_id"]
+        except Exception as telemetry_exc:
+            logger.warning(
+                "control_room_run_start_unavailable error_type=%s",
+                type(telemetry_exc).__name__,
+            )
 
         # ── Run the 8-node pipeline ───────────────────────────────────
         import asyncio
@@ -742,6 +764,13 @@ def _run_pipeline_sync(
                 ticket_status="crm_pending",
                 model_used="fallback",
             )
+            control_room_status = "degraded"
+            control_room_ticket_status = "crm_pending"
+            control_room_crm_status = (
+                "skipped_no_crm" if crm_create_result.get("skipped")
+                else "success" if crm_create_result.get("push_success")
+                else "failed"
+            )
 
             return {
                 "status": "error",
@@ -838,6 +867,13 @@ def _run_pipeline_sync(
                 ticket_status="crm_pending",
                 model_used="parwa_interrupt",
             )
+            control_room_status = "escalated"
+            control_room_ticket_status = "crm_pending"
+            control_room_crm_status = (
+                "skipped_no_crm" if crm_create_result.get("skipped")
+                else "success" if crm_create_result.get("push_success")
+                else "failed"
+            )
             return {
                 "status": "interrupted",
                 "ticket_id": ticket_id,
@@ -902,6 +938,13 @@ def _run_pipeline_sync(
                 ai_response_html=f"<p>{str(interrupt_question)[:6000]}</p>",
                 ticket_status="crm_pending",
                 model_used="parwa_interrupt",
+            )
+            control_room_status = "escalated"
+            control_room_ticket_status = "crm_pending"
+            control_room_crm_status = (
+                "skipped_no_crm" if crm_create_result.get("skipped")
+                else "success" if crm_create_result.get("push_success")
+                else "failed"
             )
             # Save pipeline state snapshot to DB so resume can restore it
             try:
@@ -1119,6 +1162,13 @@ def _run_pipeline_sync(
             status=new_status,
             crm_data=crm_data,
         )
+        control_room_ticket_status = new_status
+        control_room_status = (
+            "escalated" if new_status != "resolved"
+            else "degraded" if result.get("errors")
+            else "completed"
+        )
+        control_room_delivery_status = result.get("delivery_status") or None
 
         # ── Pipeline diagnostics (readable via ticket metadata_json) ──
         # Temporary (2026-09): live tickets show empty AI answers + leaked
@@ -1219,6 +1269,23 @@ def _run_pipeline_sync(
             model_used=str(model_used),
         )
 
+        control_room_crm_status = (
+            result.get("crm_push_status")
+            or ("skipped_no_crm" if crm_create_result.get("skipped")
+                else "success" if crm_create_result.get("push_success")
+                else "failed" if crm_create_result.get("success")
+                else "failed")
+        )
+        control_room_safe_summary = {
+            "lane": result.get("lane"),
+            "route_decision": result.get("route_decision"),
+            "quality_passed": result.get("quality_passed"),
+            "quality_score": result.get("quality_score"),
+            "delivery_status": control_room_delivery_status,
+            "crm_push_status": control_room_crm_status,
+            "loop_count": result.get("loop_count"),
+        }
+
         logger.info(
             "pipeline_completed_sync",
             extra={
@@ -1246,6 +1313,25 @@ def _run_pipeline_sync(
         }
 
     finally:
+        if control_room_run:
+            try:
+                from app.services.control_room_telemetry import finish_operation_run
+                finish_operation_run(
+                    run_id=control_room_run["run_id"],
+                    trace_id=control_room_run["trace_id"],
+                    company_id=company_id,
+                    ticket_id=ticket_id,
+                    status=control_room_status,
+                    final_ticket_status=control_room_ticket_status,
+                    delivery_status=control_room_delivery_status,
+                    crm_push_status=control_room_crm_status,
+                    safe_summary=control_room_safe_summary,
+                )
+            except Exception as telemetry_exc:
+                logger.warning(
+                    "control_room_run_finish_unavailable error_type=%s",
+                    type(telemetry_exc).__name__,
+                )
         db.close()
 
 
