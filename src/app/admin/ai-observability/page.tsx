@@ -24,6 +24,11 @@ type Overview = {
     total_cost: number | null;
     cost_by_model: Array<{ model: string; cost: number }>;
     recent_observation_count: number | null;
+    sampled_error_count: number | null;
+    sampled_error_rate: number | null;
+    sampled_average_latency_ms: number | null;
+    sampled_input_tokens: number | null;
+    sampled_output_tokens: number | null;
     recent_observations: LangfuseObservation[];
     error_code?: string | null;
   };
@@ -232,13 +237,28 @@ export default function InternalAIObservabilityPage() {
               />
               <MetricCard
                 label="Recorded LLM cost"
-                value={totalCost === null || totalCost === undefined ? "—" : `$${totalCost.toFixed(4)}`}
+                value={totalCost === null || totalCost === undefined ? "—" : `${totalCost.toFixed(4)}`}
                 detail={`Last ${days} day${days === 1 ? "" : "s"} · Langfuse-reported cost`}
               />
               <MetricCard
-                label="Recent observations"
+                label="Observations sampled"
                 value={langfuse?.recent_observation_count === null || langfuse?.recent_observation_count === undefined ? "—" : String(langfuse.recent_observation_count)}
-                detail="Metadata only; no prompts or customer messages"
+                detail="Up to 25 recent metadata rows"
+              />
+              <MetricCard
+                label="Sample error rate"
+                value={langfuse?.sampled_error_rate === null || langfuse?.sampled_error_rate === undefined ? "—" : `${(langfuse.sampled_error_rate * 100).toFixed(1)}%`}
+                detail={langfuse?.sampled_error_count === null || langfuse?.sampled_error_count === undefined ? "No sample available" : `${langfuse.sampled_error_count} error-level observations in the sample`}
+              />
+              <MetricCard
+                label="Avg latency (sample)"
+                value={langfuse?.sampled_average_latency_ms === null || langfuse?.sampled_average_latency_ms === undefined ? "—" : `${langfuse.sampled_average_latency_ms.toFixed(0)} ms`}
+                detail="Recent observations only, not a full-period percentile"
+              />
+              <MetricCard
+                label="Tokens (sample)"
+                value={langfuse?.sampled_input_tokens === null && langfuse?.sampled_output_tokens === null ? "—" : `${langfuse?.sampled_input_tokens ?? "—"} / ${langfuse?.sampled_output_tokens ?? "—"}`}
+                detail="Input / output tokens when recorded by the SDK"
               />
               <MetricCard
                 label="DeepEval result files"
