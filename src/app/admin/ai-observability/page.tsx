@@ -309,7 +309,7 @@ export default function InternalAIObservabilityPage() {
                     <p className="text-[10px] uppercase tracking-[0.16em] text-zinc-500">Redis broker</p>
                     <StatusPill status={overview.system.redis.status} />
                   </div>
-                  <p className="mt-3 text-xl font-semibold text-zinc-100">{overview.system.redis.queue_depths.reduce((sum, item) => sum + item.depth, 0)}</p>
+                  <p className="mt-3 text-xl font-semibold text-zinc-100">{overview.system.redis.status === "connected" ? overview.system.redis.queue_depths.reduce((sum, item) => sum + item.depth, 0) : "—"}</p>
                   <p className="mt-1 text-xs text-zinc-500">Queued messages across configured queues</p>
                 </div>
                 <div className="rounded-xl border border-white/[0.06] bg-[#303036] p-4">
