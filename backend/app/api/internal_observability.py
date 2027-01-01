@@ -362,14 +362,14 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                 value for item in observations
                 if (value := _usage_count(
                     item,
-                    ("inputUsage", "inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
+                    ("input", "inputUsage", "inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
                 )) is not None
             ]
             output_tokens = [
                 value for item in observations
                 if (value := _usage_count(
                     item,
-                    ("outputUsage", "outputTokens", "output_tokens", "completionTokens", "completion_tokens"),
+                    ("output", "outputUsage", "outputTokens", "output_tokens", "completionTokens", "completion_tokens"),
                 )) is not None
             ]
             result["sampled_input_tokens"] = sum(input_tokens) if input_tokens else None
@@ -391,11 +391,11 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                     "start_time": item.get("startTime"),
                     "input_tokens": _usage_count(
                         item,
-                        ("inputUsage", "inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
+                        ("input", "inputUsage", "inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
                     ),
                     "output_tokens": _usage_count(
                         item,
-                        ("outputUsage", "outputTokens", "output_tokens", "completionTokens", "completion_tokens"),
+                        ("output", "outputUsage", "outputTokens", "output_tokens", "completionTokens", "completion_tokens"),
                     ),
                     "latency_ms": (
                         round(value * 1000, 2)
