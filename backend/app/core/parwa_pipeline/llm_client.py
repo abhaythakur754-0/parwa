@@ -29,7 +29,7 @@ import os
 import re
 import time
 
-from app.core.observability import safe_observation
+from app.core.observability import record_generation_usage, safe_observation
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
@@ -592,8 +592,14 @@ async def _call_mistral_direct(messages: list, temperature: float, max_tokens: i
     if r.status_code == 200:
         data = r.json()
         content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+        usage = data.get("usage", {}) or {}
         global _total_tokens
-        _total_tokens += data.get("usage", {}).get("total_tokens", 0)
+        _total_tokens += usage.get("total_tokens", 0)
+        record_generation_usage(
+            model="mistral-small-latest",
+            input_tokens=usage.get("prompt_tokens", usage.get("input_tokens")),
+            output_tokens=usage.get("completion_tokens", usage.get("output_tokens")),
+        )
         return content.strip()
     else:
         raise RuntimeError(f"Mistral API error {r.status_code}: {r.text[:200]}")
@@ -689,8 +695,14 @@ async def _call_groq_direct(messages: list, temperature: float, max_tokens: int,
                 except Exception:
                     import re as _re_strip
                     content = _re_strip.sub(r"<think>[\s\S]*?(</think>|$)", "", content).strip()
+                usage = data.get("usage", {}) or {}
                 global _total_tokens
-                _total_tokens += data.get("usage", {}).get("total_tokens", 0)
+                _total_tokens += usage.get("total_tokens", 0)
+                record_generation_usage(
+                    model=model_id,
+                    input_tokens=usage.get("prompt_tokens", usage.get("input_tokens")),
+                    output_tokens=usage.get("completion_tokens", usage.get("output_tokens")),
+                )
                 if _groq_resolved_model != model_id:
                     logger.info(
                         "Groq model resolved: %s (was %s) — cached for future calls",
@@ -1148,8 +1160,14 @@ async def _call_nvidia_direct(messages: list, temperature: float, max_tokens: in
             if r.status_code == 200:
                 data = r.json()
                 content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                usage = data.get("usage", {}) or {}
                 global _total_tokens
-                _total_tokens += data.get("usage", {}).get("total_tokens", 0)
+                _total_tokens += usage.get("total_tokens", 0)
+                record_generation_usage(
+                    model=_nvidia_model,
+                    input_tokens=usage.get("prompt_tokens", usage.get("input_tokens")),
+                    output_tokens=usage.get("completion_tokens", usage.get("output_tokens")),
+                )
 
                 # 2026-09: nemotron (Llama-3.1 family) is a hybrid reasoner —
                 # strip <think>…</think> (and an unterminated think from a
