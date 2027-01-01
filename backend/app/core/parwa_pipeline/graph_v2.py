@@ -733,42 +733,42 @@ def build_parwa_pipeline() -> StateGraph:
                             status_message="Pipeline node failed; fallback handling activated.",
                             metadata={"outcome": "recovered_error", "error_type": type(exc).__name__},
                         )
-                # CRITICAL: LangGraph's interrupt() raises GraphInterrupt.
-                # We must NOT catch it — let it propagate so the graph pauses.
-                try:
-                    from langgraph.errors import GraphInterrupt
-                    if isinstance(exc, GraphInterrupt):
-                        logger.info("%s interrupt() raised — pausing graph", node_name)
+                    # CRITICAL: LangGraph's interrupt() raises GraphInterrupt.
+                    # We must NOT catch it — let it propagate so the graph pauses.
+                    try:
+                        from langgraph.errors import GraphInterrupt
+                        if isinstance(exc, GraphInterrupt):
+                            logger.info("%s interrupt() raised — pausing graph", node_name)
+                            raise
+                    except ImportError:
+                        pass
+                    # Also check by name (fallback if import fails)
+                    if type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp"):
+                        logger.info("%s interrupt (by name) — pausing graph", node_name)
                         raise
-                except ImportError:
-                    pass
-                # Also check by name (fallback if import fails)
-                if type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp"):
-                    logger.info("%s interrupt (by name) — pausing graph", node_name)
-                    raise
-                logger.error(
-                    "%s CRASHED (%s): %s", node_name, type(exc).__name__, exc,
-                    exc_info=True,
-                )
-                # DLQ: persist failure (BC-008: non-blocking)
-                try:
-                    from app.services.langgraph_dlq_service import LanggraphDLQService
-                    _dlq_svc = LanggraphDLQService()
-                    await _dlq_svc.record_failure(
-                        company_id=state.get("tenant_id", ""),
-                        thread_id=state.get("ticket_id", ""),
-                        error=exc,
-                        state_snapshot={"node": node_name, "status": state.get("status", "")},
-                        graph_id=state.get("ticket_id", ""),
+                    logger.error(
+                        "%s CRASHED (%s): %s", node_name, type(exc).__name__, exc,
+                        exc_info=True,
                     )
-                except Exception:
-                    pass  # BC-008: never crash
-                # Return a minimal safe state so downstream nodes don't KeyError
-                return {
-                    "errors": [{"node": node_name, "error": str(exc), "type": type(exc).__name__}],
-                    "technique_log": [{"node": node_name.replace("node_", ""), "technique": "CRASH_RECOVERY", "duration_ms": 0, "result_summary": f"recovered from {type(exc).__name__}"}],
-                    "status": "stuck",
-                }
+                    # DLQ: persist failure (BC-008: non-blocking)
+                    try:
+                        from app.services.langgraph_dlq_service import LanggraphDLQService
+                        _dlq_svc = LanggraphDLQService()
+                        await _dlq_svc.record_failure(
+                            company_id=state.get("tenant_id", ""),
+                            thread_id=state.get("ticket_id", ""),
+                            error=exc,
+                            state_snapshot={"node": node_name, "status": state.get("status", "")},
+                            graph_id=state.get("ticket_id", ""),
+                        )
+                    except Exception:
+                        pass  # BC-008: never crash
+                    # Return a minimal safe state so downstream nodes don't KeyError
+                    return {
+                        "errors": [{"node": node_name, "error": str(exc), "type": type(exc).__name__}],
+                        "technique_log": [{"node": node_name.replace("node_", ""), "technique": "CRASH_RECOVERY", "duration_ms": 0, "result_summary": f"recovered from {type(exc).__name__}"}],
+                        "status": "stuck",
+                    }
         return wrapper
 
     graph.add_node("node_1", _safe_node(node_1_ingest_classify, "node_1"))
