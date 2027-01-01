@@ -250,9 +250,13 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
 
     now = datetime.now(timezone.utc)
     start = now - timedelta(days=days)
-    # Langfuse Public API uses HTTP Basic Auth:
-    # username = project public key, password = project secret key.
-    headers = {"Accept": "application/json"}
+    # Langfuse Public API uses the project secret as a Bearer token and
+    # the project public key/ID in the langfuse-project-id header.
+    headers = {
+        "Authorization": f"Bearer {secret_key}",
+        "langfuse-project-id": project_id,
+        "Accept": "application/json",
+    }
 
     result: dict[str, Any] = {
         "status": "unavailable",
