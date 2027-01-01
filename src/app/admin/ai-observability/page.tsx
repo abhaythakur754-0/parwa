@@ -1,0 +1,392 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+
+type LangfuseObservation = {
+  id: string;
+  name: string;
+  model: string;
+  level: string;
+  start_time?: string | null;
+  latency_ms?: number | null;
+};
+
+type Overview = {
+  access: "private_owner_only";
+  generated_at: string;
+  window_days: number;
+  langfuse: {
+    status: "not_configured" | "connected" | "unavailable";
+    configured: boolean;
+    base_url?: string | null;
+    project_url?: string | null;
+    window_days: number;
+    total_cost: number | null;
+    cost_by_model: Array<{ model: string; cost: number }>;
+    recent_observation_count: number | null;
+    recent_observations: LangfuseObservation[];
+    error_code?: string | null;
+  };
+  deepeval: {
+    status: "available" | "no_results" | "unavailable";
+    results_folder_configured: boolean;
+    available_runs: number;
+    latest_run: null | {
+      file: string;
+      created_at: string;
+      total_cases: number | null;
+      passed_cases: number | null;
+      failed_cases: number | null;
+    };
+  };
+  privacy: {
+    customer_payloads_returned: false;
+    credentials_returned: false;
+    visible_to_tenant_users: false;
+  };
+};
+
+type ApiError = {
+  detail?: {
+    code?: string;
+    message?: string;
+    owner_user_id?: string;
+  };
+};
+
+function StatusPill({ status }: { status: string }) {
+  const positive = status === "connected" || status === "available";
+  const warning = status === "not_configured" || status === "no_results";
+  const className = positive
+    ? "border-emerald-400/20 bg-emerald-400/10 text-emerald-300"
+    : warning
+      ? "border-amber-400/20 bg-amber-400/10 text-amber-300"
+      : "border-rose-400/20 bg-rose-400/10 text-rose-300";
+
+  const label = status.replaceAll("_", " ");
+  return (
+    <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium capitalize ${className}`}>
+      <span className="mr-2 h-1.5 w-1.5 rounded-full bg-current" />
+      {label}
+    </span>
+  );
+}
+
+function MetricCard({
+  label,
+  value,
+  detail,
+}: {
+  label: string;
+  value: string;
+  detail?: string;
+}) {
+  return (
+    <div className="rounded-2xl border border-white/[0.07] bg-[#303036] p-4 sm:p-5">
+      <p className="text-xs font-medium uppercase tracking-[0.14em] text-zinc-500">{label}</p>
+      <p className="mt-3 text-2xl font-semibold tracking-tight text-zinc-100">{value}</p>
+      {detail ? <p className="mt-1 text-xs text-zinc-500">{detail}</p> : null}
+    </div>
+  );
+}
+
+function formatDate(value?: string | null) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
+}
+
+export default function InternalAIObservabilityPage() {
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [days, setDays] = useState(7);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [ownerUserId, setOwnerUserId] = useState<string | null>(null);
+
+  const loadOverview = useCallback(async (nextDays = days, quiet = false) => {
+    if (quiet) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    setOwnerUserId(null);
+
+    try {
+      const response = await fetch(
+        `/api/internal/ai-observability/overview?days=${nextDays}`,
+        { method: "GET", credentials: "include", cache: "no-store" },
+      );
+      const payload = await response.json().catch(() => ({}));
+
+      if (response.status === 403) {
+        const apiError = payload as ApiError;
+        setOverview(null);
+        setOwnerUserId(apiError.detail?.owner_user_id || null);
+        setError(
+          apiError.detail?.message ||
+          "This internal dashboard is restricted to its authorised owner.",
+        );
+        return;
+      }
+      if (!response.ok) {
+        const apiError = payload as ApiError;
+        setOverview(null);
+        setError(apiError.detail?.message || "Unable to load the private observability overview.");
+        return;
+      }
+
+      setOverview(payload as Overview);
+    } catch {
+      setOverview(null);
+      setError("SHOBH's backend could not be reached. Check the backend connection and try again.");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [days]);
+
+  useEffect(() => {
+    void loadOverview(days);
+  }, [days, loadOverview]);
+
+  const langfuse = overview?.langfuse;
+  const deepeval = overview?.deepeval;
+  const totalCost = langfuse?.total_cost;
+  const latestRun = deepeval?.latest_run;
+
+  return (
+    <main className="min-h-screen bg-[#252529] px-4 py-6 text-zinc-100 sm:px-8 sm:py-9">
+      <div className="mx-auto max-w-7xl">
+        <header className="mb-8 flex flex-col gap-5 border-b border-white/[0.07] pb-6 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <div className="mb-3 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-500">
+              <span>SHOBH</span>
+              <span className="text-zinc-700">/</span>
+              <span>Internal systems</span>
+              <span className="rounded-full border border-amber-400/20 bg-amber-400/10 px-2 py-0.5 text-[10px] text-amber-300">Private</span>
+            </div>
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">AI observability</h1>
+            <p className="mt-2 max-w-2xl text-sm text-zinc-400">
+              Internal view of SHOBH's AI activity and evaluation runs. This page is not part of any customer workspace.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="sr-only" htmlFor="observability-window">Time window</label>
+            <select
+              id="observability-window"
+              value={days}
+              onChange={(event) => setDays(Number(event.target.value))}
+              className="h-10 rounded-xl border border-white/10 bg-[#303036] px-3 text-sm text-zinc-200 outline-none focus:border-zinc-500"
+            >
+              <option value={1}>Last 24 hours</option>
+              <option value={7}>Last 7 days</option>
+              <option value={30}>Last 30 days</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => void loadOverview(days, true)}
+              disabled={loading || refreshing}
+              className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-4 text-sm font-medium text-zinc-200 transition hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {refreshing ? "Refreshing…" : "Refresh"}
+            </button>
+          </div>
+        </header>
+
+        {loading ? (
+          <div className="rounded-2xl border border-white/[0.07] bg-[#303036] p-8 text-sm text-zinc-400">
+            Loading private AI observability data…
+          </div>
+        ) : error ? (
+          <section className="rounded-2xl border border-amber-400/20 bg-amber-400/[0.06] p-5 sm:p-6">
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-amber-300" />
+              <h2 className="text-sm font-semibold text-amber-200">Private access setup required</h2>
+            </div>
+            <p className="mt-3 max-w-3xl text-sm leading-6 text-zinc-300">{error}</p>
+            {ownerUserId ? (
+              <div className="mt-4 rounded-xl border border-white/10 bg-black/20 p-4">
+                <p className="text-xs text-zinc-500">Your authenticated platform-admin User ID</p>
+                <code className="mt-2 block break-all text-sm text-zinc-100">{ownerUserId}</code>
+                <p className="mt-3 text-xs leading-5 text-zinc-500">
+                  Add this exact value to the backend environment variable
+                  <code className="mx-1 rounded bg-white/[0.06] px-1.5 py-0.5 text-zinc-300">SHOBH_INTERNAL_OBSERVABILITY_ADMIN_USER_IDS</code>
+                  before opening this page again. Do not put it in frontend variables.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void navigator.clipboard?.writeText(ownerUserId)}
+                  className="mt-3 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/[0.06]"
+                >
+                  Copy User ID
+                </button>
+              </div>
+            ) : null}
+          </section>
+        ) : overview ? (
+          <>
+            <section className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <MetricCard
+                label="Langfuse connection"
+                value={langfuse?.status === "connected" ? "Connected" : langfuse?.status === "not_configured" ? "Not configured" : "Unavailable"}
+                detail={langfuse?.base_url || "Set the backend-only Langfuse environment variables"}
+              />
+              <MetricCard
+                label="Recorded LLM cost"
+                value={totalCost === null || totalCost === undefined ? "—" : `$${totalCost.toFixed(4)}`}
+                detail={`Last ${days} day${days === 1 ? "" : "s"} · Langfuse-reported cost`}
+              />
+              <MetricCard
+                label="Recent observations"
+                value={langfuse?.recent_observation_count === null || langfuse?.recent_observation_count === undefined ? "—" : String(langfuse.recent_observation_count)}
+                detail="Metadata only; no prompts or customer messages"
+              />
+              <MetricCard
+                label="DeepEval result files"
+                value={String(deepeval?.available_runs ?? 0)}
+                detail={latestRun ? `Latest: ${formatDate(latestRun.created_at)}` : "No evaluation result found yet"}
+              />
+            </section>
+
+            <section className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+              <div className="rounded-2xl border border-white/[0.07] bg-[#303036] p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold">Langfuse</h2>
+                    <p className="mt-1 text-xs text-zinc-500">Tracing, model activity and cost</p>
+                  </div>
+                  <StatusPill status={langfuse?.status || "unavailable"} />
+                </div>
+
+                {langfuse?.status === "not_configured" ? (
+                  <div className="mt-6 rounded-xl border border-dashed border-white/10 p-5">
+                    <p className="text-sm font-medium text-zinc-200">Langfuse is not connected yet</p>
+                    <p className="mt-2 text-sm leading-6 text-zinc-500">
+                      Configure LANGFUSE_BASE_URL, LANGFUSE_PROJECT_ID and LANGFUSE_SECRET_KEY on the backend. Keep the secret key out of browser and NEXT_PUBLIC variables.
+                    </p>
+                  </div>
+                ) : langfuse?.status === "unavailable" ? (
+                  <div className="mt-6 rounded-xl border border-rose-400/15 bg-rose-400/[0.04] p-4">
+                    <p className="text-sm text-rose-200">Langfuse could not be queried.</p>
+                    <p className="mt-1 text-xs text-zinc-500">Diagnostic code: {langfuse.error_code || "unknown"}</p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-zinc-500">{langfuse?.base_url}</span>
+                      {langfuse?.project_url ? (
+                        <a
+                          href={langfuse.project_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs font-medium text-zinc-200 underline decoration-white/20 underline-offset-4 hover:text-white"
+                        >
+                          Open Langfuse
+                        </a>
+                      ) : null}
+                    </div>
+                    <div className="mt-5">
+                      <h3 className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-zinc-500">Cost by model</h3>
+                      {langfuse?.cost_by_model?.length ? (
+                        <div className="space-y-3">
+                          {langfuse.cost_by_model.map((item) => (
+                            <div key={item.model} className="flex items-center justify-between gap-4 border-b border-white/[0.05] pb-2 last:border-0">
+                              <span className="truncate text-sm text-zinc-300">{item.model}</span>
+                              <span className="shrink-0 font-mono text-sm text-zinc-100">${item.cost.toFixed(4)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="rounded-xl border border-dashed border-white/10 p-4 text-sm text-zinc-500">
+                          No cost records returned for this time window.
+                        </p>
+                      )}
+                    </div>
+                    <div className="mt-6">
+                      <h3 className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-zinc-500">Recent observations</h3>
+                      {langfuse?.recent_observations?.length ? (
+                        <div className="overflow-x-auto">
+                          <table className="w-full min-w-[460px] text-left text-xs">
+                            <thead className="text-zinc-500">
+                              <tr>
+                                <th className="pb-2 font-medium">Step</th>
+                                <th className="pb-2 font-medium">Model</th>
+                                <th className="pb-2 font-medium">Level</th>
+                                <th className="pb-2 text-right font-medium">Started</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {langfuse.recent_observations.map((item) => (
+                                <tr key={item.id} className="border-t border-white/[0.05]">
+                                  <td className="max-w-[150px] truncate py-2.5 pr-3 text-zinc-300">{item.name}</td>
+                                  <td className="max-w-[140px] truncate py-2.5 pr-3 text-zinc-400">{item.model}</td>
+                                  <td className="py-2.5 pr-3 text-zinc-500">{item.level}</td>
+                                  <td className="py-2.5 text-right text-zinc-500">{formatDate(item.start_time)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <p className="rounded-xl border border-dashed border-white/10 p-4 text-sm text-zinc-500">
+                          No observations found for this time window.
+                        </p>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-white/[0.07] bg-[#303036] p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold">DeepEval</h2>
+                    <p className="mt-1 text-xs text-zinc-500">Offline test runs and regression checks</p>
+                  </div>
+                  <StatusPill status={deepeval?.status || "no_results"} />
+                </div>
+
+                {latestRun ? (
+                  <div className="mt-5 space-y-4">
+                    <div className="rounded-xl border border-white/[0.07] bg-black/10 p-4">
+                      <p className="text-xs text-zinc-500">Latest run</p>
+                      <p className="mt-2 break-all text-sm font-medium text-zinc-200">{latestRun.file}</p>
+                      <p className="mt-1 text-xs text-zinc-500">{formatDate(latestRun.created_at)}</p>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <MetricCard label="Cases" value={latestRun.total_cases === null ? "—" : String(latestRun.total_cases)} />
+                      <MetricCard label="Passed" value={latestRun.passed_cases === null ? "—" : String(latestRun.passed_cases)} />
+                      <MetricCard label="Failed" value={latestRun.failed_cases === null ? "—" : String(latestRun.failed_cases)} />
+                    </div>
+                    <p className="text-xs leading-5 text-zinc-500">
+                      DeepEval writes local test-run JSON files. This panel reads their summary only; test prompts and outputs are not displayed here.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="mt-6 rounded-xl border border-dashed border-white/10 p-5">
+                    <p className="text-sm font-medium text-zinc-200">No DeepEval runs found yet</p>
+                    <p className="mt-2 text-sm leading-6 text-zinc-500">
+                      Once the DeepEval test suite runs and saves its test_run_*.json output to DEEPEVAL_RESULTS_FOLDER, its latest run will appear here.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section className="mt-5 rounded-2xl border border-white/[0.07] bg-[#303036] p-5">
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-emerald-300" />
+                <h2 className="text-sm font-semibold">Private data boundary</h2>
+              </div>
+              <p className="mt-2 text-sm leading-6 text-zinc-400">
+                This page is protected by a platform-admin check and a separate owner User ID allowlist. Langfuse credentials stay on the backend. The dashboard does not request or display customer prompts, replies, or message content.
+              </p>
+            </section>
+            <p className="mt-5 text-right text-[11px] text-zinc-600">
+              Updated {formatDate(overview.generated_at)} · Internal owner view only
+            </p>
+          </>
+        ) : null}
+      </div>
+    </main>
+  );
+}
