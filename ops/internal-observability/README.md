@@ -4,7 +4,8 @@ This feature is application code only. It does not create infrastructure or depl
 
 ## Routes
 
-- Admin page: `/admin/ai-observability` (server-side owner guard; tenant users receive a 404)
+- Admin page: `/admin/ai-observability` (server-side owner guard; non-owner accounts receive a 404 before the dashboard UI renders)
+- Private page access probe: `/api/admin/internal/ai-observability/access`
 - Same-origin Next.js proxy: `/api/internal/ai-observability/overview`
 - FastAPI endpoint (mounted under the platform-admin router): `/api/admin/internal/ai-observability/overview`
 
