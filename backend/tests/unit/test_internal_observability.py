@@ -365,6 +365,7 @@ def test_langfuse_rows_without_valid_cost_report_unknown_not_zero(monkeypatch):
     assert snapshot["status"] == "connected"
     assert snapshot["cost_by_model"] == []
     assert snapshot["total_cost"] is None
+    assert snapshot["cost_data_complete"] is False
 
 
 def test_pipeline_observation_metadata_excludes_tenant_and_ticket_identifiers():
@@ -379,3 +380,44 @@ def test_pipeline_observation_metadata_excludes_tenant_and_ticket_identifiers():
     assert metadata == {"variant": "standard"}
     assert "tenant-private-123" not in json.dumps(metadata)
     assert "ticket-private-456" not in json.dumps(metadata)
+
+
+
+def test_cost_summary_withholds_total_when_any_model_cost_is_missing():
+    from app.api.internal_observability import _summarize_cost_rows
+
+    model_costs, total_cost, complete, warning = _summarize_cost_rows([
+        {"providedModelName": "model-a", "sum_totalCost": 0.25},
+        {"providedModelName": "model-b", "sum_totalCost": None},
+    ])
+
+    assert model_costs == [{"model": "model-a", "cost": 0.25}]
+    assert total_cost is None
+    assert complete is False
+    assert warning and "incomplete" in warning
+
+
+def test_cost_summary_withholds_total_when_metrics_row_limit_is_reached():
+    from app.api.internal_observability import _summarize_cost_rows
+
+    rows = [
+        {"providedModelName": f"model-{index}", "sum_totalCost": 0.01}
+        for index in range(100)
+    ]
+    model_costs, total_cost, complete, warning = _summarize_cost_rows(rows, row_limit=100)
+
+    assert len(model_costs) == 100
+    assert total_cost is None
+    assert complete is False
+    assert warning and "100-row limit" in warning
+
+
+def test_cost_summary_reports_zero_only_for_a_complete_empty_result():
+    from app.api.internal_observability import _summarize_cost_rows
+
+    model_costs, total_cost, complete, warning = _summarize_cost_rows([])
+
+    assert model_costs == []
+    assert total_cost == 0.0
+    assert complete is True
+    assert warning is None
