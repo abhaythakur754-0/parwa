@@ -64,10 +64,6 @@ def safe_observation(
         raise
     else:
         try:
-            span.update(metadata={"outcome": "success"})
-        except Exception:
-            pass
-        try:
             manager.__exit__(None, None, None)
         except Exception:
             # SDK export failures must not affect support execution.
