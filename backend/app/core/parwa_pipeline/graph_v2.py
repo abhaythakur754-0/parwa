@@ -664,36 +664,25 @@ def run_parwa_pipeline(initial_state: PipelineV2State) -> PipelineV2State:
     _untraced_run = _run
 
     async def _run():
-        try:
-            with safe_observation(
-                name="shobh.support_pipeline",
-                metadata={
-                    "tenant_id": str(initial_state.get("tenant_id", "")),
-                    "ticket_id": str(initial_state.get("ticket_id", "")),
-                    "variant": str(initial_state.get("variant_tier", "parwa")),
-                },
-            ) as observation:
-                result = await _untraced_run()
-                if observation:
-                    observation.update(metadata={
-                        "outcome": str(result.get("status", "completed")) if isinstance(result, dict) else "completed",
-                        "quality_passed": bool(result.get("quality_passed", False)) if isinstance(result, dict) else False,
-                    })
-                return result
-        finally:
-            # Celery workers are long-lived, but flushing after a ticket keeps
-            # completed traces visible even when a worker recycles immediately.
-            try:
-                import os
-                if (
-                    os.getenv("LANGFUSE_PUBLIC_KEY", "").strip()
-                    and os.getenv("LANGFUSE_SECRET_KEY", "").strip()
-                ):
-                    from langfuse import get_client
-                    await asyncio.to_thread(get_client().flush)
-            except Exception as exc:  # observability must never fail a ticket
-                logger.debug("langfuse_flush_skipped: %s", str(exc)[:160])
-    
+        # The Langfuse SDK owns a background exporter. The observation context
+        # finalizes spans on exit; do not synchronously flush per ticket because
+        # that adds telemetry network latency to customer-facing operations.
+        with safe_observation(
+            name="shobh.support_pipeline",
+            metadata={
+                "tenant_id": str(initial_state.get("tenant_id", "")),
+                "ticket_id": str(initial_state.get("ticket_id", "")),
+                "variant": str(initial_state.get("variant_tier", "parwa")),
+            },
+        ) as observation:
+            result = await _untraced_run()
+            if observation:
+                observation.update(metadata={
+                    "outcome": str(result.get("status", "completed")) if isinstance(result, dict) else "completed",
+                    "quality_passed": bool(result.get("quality_passed", False)) if isinstance(result, dict) else False,
+                })
+            return result
+
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
