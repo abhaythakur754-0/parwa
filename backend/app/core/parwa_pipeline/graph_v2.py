@@ -37,9 +37,9 @@ from typing import Literal
 
 from langgraph.graph import END, StateGraph
 
-logger = logging.getLogger("parwa.pipeline.graph_v2")
-
 from app.core.observability import safe_observation
+
+logger = logging.getLogger("parwa.pipeline.graph_v2")
 
 # ── Global checkpointer singleton ──────────────────────────────────
 # Shared between initial run and resume call so interrupt() state
