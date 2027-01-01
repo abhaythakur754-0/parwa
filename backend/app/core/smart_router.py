@@ -42,9 +42,9 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
-logger = logging.getLogger("parwa.smart_router")
-
 from app.core.observability import safe_observation
+
+logger = logging.getLogger("parwa.smart_router")
 
 # LiteLLM — unified LLM API (BC-007)
 try:
