@@ -42,6 +42,10 @@ from database.models.core import Company, User
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
+# Private owner-only Langfuse / DeepEval observability dashboard.
+from app.api.internal_observability import router as internal_observability_router
+router.include_router(internal_observability_router)
+
 
 def _serialize_company_with_count(company) -> dict:
     """Serialize company with user count for admin responses."""
