@@ -191,7 +191,7 @@ def _system_snapshot(db: Session) -> dict[str, Any]:
         "workers": [],
     }
     try:
-        inspector = celery_app.control.inspect(timeout=1.0)
+        inspector = celery_app.control.inspect(timeout=0.5)
         stats = inspector.stats() or {}
         active = inspector.active() or {}
         reserved = inspector.reserved() or {}
@@ -272,7 +272,7 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
     }
 
     try:
-        with httpx.Client(timeout=httpx.Timeout(8.0, connect=4.0), follow_redirects=False) as client:
+        with httpx.Client(timeout=httpx.Timeout(3.0, connect=1.5), follow_redirects=False) as client:
             # Metrics API v2: aggregate actual recorded cost by model.
             metrics_query = {
                 "view": "observations",
