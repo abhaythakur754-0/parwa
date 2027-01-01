@@ -20,7 +20,7 @@ from app.api.deps import require_platform_admin
 from database.models.core import User
 
 router = APIRouter(
-    prefix="/api/internal/ai-observability",
+    prefix="/internal/ai-observability",
     tags=["internal-ai-observability"],
 )
 
