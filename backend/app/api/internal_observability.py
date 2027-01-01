@@ -486,6 +486,14 @@ def _load_deepeval_snapshot() -> dict[str, Any]:
         }
 
 
+@router.get("/access")
+def get_private_ai_observability_access(
+    _user: User = Depends(_require_observability_owner),
+) -> dict[str, str]:
+    """Lightweight owner check used before rendering the private page."""
+    return {"access": "private_owner_only"}
+
+
 @router.get("/overview")
 def get_private_ai_observability_overview(
     days: int = Query(7, ge=1, le=30),
