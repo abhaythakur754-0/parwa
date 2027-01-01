@@ -15,7 +15,7 @@ from app.api.internal_observability import (
 
 
 def test_owner_allowlist_fails_closed_and_returns_own_user_id(monkeypatch):
-    monkeypatch.delenv("SHOBH_INTERNAL_OBSERVABILITY_ADMIN_USER_IDS", raising=False)
+    monkeypatch.delenv("SHOBH_INTERNAL_OBSERVABILITY_OWNER_USER_ID", raising=False)
 
     with pytest.raises(HTTPException) as exc:
         _require_observability_owner(SimpleNamespace(id="owner-123"))
@@ -26,7 +26,7 @@ def test_owner_allowlist_fails_closed_and_returns_own_user_id(monkeypatch):
 
 
 def test_owner_allowlist_allows_only_exact_user_id(monkeypatch):
-    monkeypatch.setenv("SHOBH_INTERNAL_OBSERVABILITY_ADMIN_USER_IDS", "owner-123,owner-456")
+    monkeypatch.setenv("SHOBH_INTERNAL_OBSERVABILITY_OWNER_USER_ID", "owner-123")
 
     user = SimpleNamespace(id="owner-123")
     assert _require_observability_owner(user) is user
