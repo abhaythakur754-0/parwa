@@ -171,3 +171,18 @@ def test_safe_observation_generation_records_model_usage_without_io(monkeypatch)
     assert "input" not in calls["start"]
     assert "output" not in calls["start"]
     assert calls["updates"]["usage_details"]["total"] == 16
+
+
+
+def test_usage_count_reads_langfuse_v5_usage_details():
+    from app.api.internal_observability import _usage_count
+
+    observation = {
+        "usageDetails": {
+            "input": 128,
+            "output": 42,
+            "total": 170,
+        }
+    }
+    assert _usage_count(observation, ("input", "inputUsage")) == 128
+    assert _usage_count(observation, ("output", "outputUsage")) == 42
