@@ -654,6 +654,28 @@ def run_parwa_pipeline(initial_state: PipelineV2State) -> PipelineV2State:
             _wiki_write_on_resolve(result)
 
         return result
+
+    # Root trace groups the individual node observations. Inputs and outputs
+    # are intentionally not captured; only opaque ticket/tenant IDs and
+    # operation metadata are attached.
+    _untraced_run = _run
+
+    async def _run():
+        with safe_observation(
+            name="shobh.support_pipeline",
+            metadata={
+                "tenant_id": str(initial_state.get("tenant_id", "")),
+                "ticket_id": str(initial_state.get("ticket_id", "")),
+                "variant": str(initial_state.get("variant_tier", "parwa")),
+            },
+        ) as observation:
+            result = await _untraced_run()
+            if observation:
+                observation.update(metadata={
+                    "outcome": str(result.get("status", "completed")) if isinstance(result, dict) else "completed",
+                    "quality_passed": bool(result.get("quality_passed", False)) if isinstance(result, dict) else False,
+                })
+            return result
     
     try:
         loop = asyncio.get_running_loop()
@@ -663,8 +685,10 @@ def run_parwa_pipeline(initial_state: PipelineV2State) -> PipelineV2State:
     if loop and loop.is_running():
         # Already in async context — create a new thread with its own event loop
         import concurrent.futures
+        import contextvars
+        context = contextvars.copy_context()
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(asyncio.run, _run()).result()
+            return pool.submit(context.run, asyncio.run, _run()).result()
     else:
         return asyncio.run(_run())
 
@@ -689,9 +713,26 @@ def build_parwa_pipeline() -> StateGraph:
         """Wrap a node function so unhandled exceptions become safe fallbacks."""
         @functools.wraps(fn)
         async def wrapper(state: PipelineV2State) -> dict:
-            try:
-                return await fn(state)
-            except Exception as exc:
+            with safe_observation(
+                name=f"shobh.pipeline.{node_name}",
+                metadata={
+                    "tenant_id": str(state.get("tenant_id", "")),
+                    "ticket_id": str(state.get("ticket_id", "")),
+                    "variant": str(state.get("variant_tier", "")),
+                },
+            ) as observation:
+                try:
+                    result = await fn(state)
+                    if observation:
+                        observation.update(metadata={"outcome": "success"})
+                    return result
+                except Exception as exc:
+                    if observation:
+                        observation.update(
+                            level="ERROR",
+                            status_message="Pipeline node failed; fallback handling activated.",
+                            metadata={"outcome": "recovered_error", "error_type": type(exc).__name__},
+                        )
                 # CRITICAL: LangGraph's interrupt() raises GraphInterrupt.
                 # We must NOT catch it — let it propagate so the graph pauses.
                 try:
