@@ -39,6 +39,8 @@ from langgraph.graph import END, StateGraph
 
 logger = logging.getLogger("parwa.pipeline.graph_v2")
 
+from app.core.observability import safe_observation
+
 # ── Global checkpointer singleton ──────────────────────────────────
 # Shared between initial run and resume call so interrupt() state
 # persists across ainvoke() calls. Uses PostgresSaver in production
