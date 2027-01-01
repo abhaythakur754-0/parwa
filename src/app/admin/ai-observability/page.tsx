@@ -233,7 +233,7 @@ export default function InternalAIObservabilityPage() {
                 <code className="mt-2 block break-all text-sm text-zinc-100">{ownerUserId}</code>
                 <p className="mt-3 text-xs leading-5 text-zinc-500">
                   Add this exact value to the backend environment variable
-                  <code className="mx-1 rounded bg-white/[0.06] px-1.5 py-0.5 text-zinc-300">SHOBH_INTERNAL_OBSERVABILITY_ADMIN_USER_IDS</code>
+                  <code className="mx-1 rounded bg-white/[0.06] px-1.5 py-0.5 text-zinc-300">SHOBH_INTERNAL_OBSERVABILITY_OWNER_USER_ID</code>
                   before opening this page again. Do not put it in frontend variables.
                 </p>
                 <button
