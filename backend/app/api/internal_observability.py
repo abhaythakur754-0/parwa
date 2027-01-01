@@ -133,6 +133,11 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
             "total_cost": None,
             "cost_by_model": [],
             "recent_observation_count": None,
+            "sampled_error_count": None,
+            "sampled_error_rate": None,
+            "sampled_average_latency_ms": None,
+            "sampled_input_tokens": None,
+            "sampled_output_tokens": None,
             "recent_observations": [],
             "error_code": None,
         }
