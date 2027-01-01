@@ -669,11 +669,7 @@ def run_parwa_pipeline(initial_state: PipelineV2State) -> PipelineV2State:
         # that adds telemetry network latency to customer-facing operations.
         with safe_observation(
             name="shobh.support_pipeline",
-            metadata={
-                "tenant_id": str(initial_state.get("tenant_id", "")),
-                "ticket_id": str(initial_state.get("ticket_id", "")),
-                "variant": str(initial_state.get("variant_tier", "parwa")),
-            },
+            metadata=_pipeline_observation_metadata(initial_state),
         ) as observation:
             result = await _untraced_run()
             if observation:
@@ -697,6 +693,11 @@ def run_parwa_pipeline(initial_state: PipelineV2State) -> PipelineV2State:
             return pool.submit(context.run, asyncio.run, _run()).result()
     else:
         return asyncio.run(_run())
+
+
+def _pipeline_observation_metadata(state: PipelineV2State) -> dict[str, str]:
+    """Return non-identifying pipeline metadata for external observability."""
+    return {"variant": str(state.get("variant_tier", "parwa"))}
 
 
 def _is_graph_interrupt(exc: BaseException) -> bool:
@@ -730,11 +731,7 @@ def build_parwa_pipeline() -> StateGraph:
         async def wrapper(state: PipelineV2State) -> dict:
             with safe_observation(
                 name=f"shobh.pipeline.{node_name}",
-                metadata={
-                    "tenant_id": str(state.get("tenant_id", "")),
-                    "ticket_id": str(state.get("ticket_id", "")),
-                    "variant": str(state.get("variant_tier", "")),
-                },
+                metadata=_pipeline_observation_metadata(state),
             ) as observation:
                 try:
                     result = await fn(state)
