@@ -221,7 +221,12 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
     base_url = _safe_base_url()
     secret_key = os.getenv("LANGFUSE_SECRET_KEY", "").strip()
     public_key = os.getenv("LANGFUSE_PUBLIC_KEY", "").strip()
-    project_id = os.getenv("LANGFUSE_PROJECT_ID", "").strip()
+    # Langfuse calls the project identifier the Public Key (pk-lf-...).
+    # LANGFUSE_PROJECT_ID remains a compatibility fallback for earlier setups.
+    project_id = (
+        os.getenv("LANGFUSE_PUBLIC_KEY", "")
+        or os.getenv("LANGFUSE_PROJECT_ID", "")
+    ).strip()
 
     if not (base_url and secret_key and project_id):
         return {
@@ -245,11 +250,9 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
 
     now = datetime.now(timezone.utc)
     start = now - timedelta(days=days)
-    headers = {
-        "Authorization": f"Bearer {secret_key}",
-        "langfuse-project-id": project_id,
-        "Accept": "application/json",
-    }
+    # Langfuse Public API uses HTTP Basic Auth:
+    # username = project public key, password = project secret key.
+    headers = {"Accept": "application/json"}
 
     result: dict[str, Any] = {
         "status": "unavailable",
