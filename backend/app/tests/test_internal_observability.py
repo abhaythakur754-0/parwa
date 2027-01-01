@@ -90,3 +90,27 @@ def test_deepeval_snapshot_reads_only_summary_counts(tmp_path, monkeypatch):
     assert snapshot["latest_run"]["failed_cases"] == 1
     assert "private prompt" not in json.dumps(snapshot)
     assert "private output" not in json.dumps(snapshot)
+
+
+
+def test_safe_observation_is_a_noop_when_langfuse_is_not_configured(monkeypatch):
+    from app.core.observability import safe_observation
+
+    for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_HOST"):
+        monkeypatch.delenv(name, raising=False)
+
+    with safe_observation("shobh.test.operation", metadata={"outcome": "test"}) as span:
+        assert span is None
+
+
+def test_safe_observation_does_not_swallow_pipeline_errors_when_unconfigured(monkeypatch):
+    from app.core.observability import safe_observation
+
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_BASE_URL", raising=False)
+    monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+
+    with pytest.raises(RuntimeError, match="pipeline failure"):
+        with safe_observation("shobh.test.operation"):
+            raise RuntimeError("pipeline failure")
