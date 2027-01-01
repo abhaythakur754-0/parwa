@@ -273,7 +273,6 @@ def test_graph_interrupt_does_not_get_marked_as_failed():
 
 def test_langfuse_partial_failure_does_not_return_partial_cost_snapshot(monkeypatch):
     import httpx
-    from app.api.internal_observability import _langfuse_snapshot
 
     monkeypatch.setenv("LANGFUSE_BASE_URL", "https://langfuse.example")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "secret")
@@ -320,3 +319,63 @@ def test_langfuse_partial_failure_does_not_return_partial_cost_snapshot(monkeypa
     assert snapshot["total_cost"] is None
     assert snapshot["cost_by_model"] == []
     assert snapshot["recent_observations"] == []
+
+
+
+def test_langfuse_rows_without_valid_cost_report_unknown_not_zero(monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://langfuse.example")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "secret")
+    monkeypatch.setenv("LANGFUSE_PROJECT_ID", "project-id")
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+
+    class FakeResponse:
+        def __init__(self, payload):
+            self._payload = payload
+            self.request = httpx.Request("GET", "https://langfuse.example")
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            if url.endswith("/metrics"):
+                return FakeResponse({
+                    "data": [{"providedModelName": "test-model", "sum_totalCost": None}]
+                })
+            return FakeResponse({"data": []})
+
+    monkeypatch.setattr("app.api.internal_observability.httpx.Client", FakeClient)
+
+    snapshot = _langfuse_snapshot(days=7)
+
+    assert snapshot["status"] == "connected"
+    assert snapshot["cost_by_model"] == []
+    assert snapshot["total_cost"] is None
+
+
+def test_pipeline_observation_metadata_excludes_tenant_and_ticket_identifiers():
+    from app.core.parwa_pipeline.graph_v2 import _pipeline_observation_metadata
+
+    metadata = _pipeline_observation_metadata({
+        "tenant_id": "tenant-private-123",
+        "ticket_id": "ticket-private-456",
+        "variant_tier": "standard",
+    })
+
+    assert metadata == {"variant": "standard"}
+    assert "tenant-private-123" not in json.dumps(metadata)
+    assert "ticket-private-456" not in json.dumps(metadata)
