@@ -36,6 +36,7 @@ type Overview = {
   langfuse: {
     status: "not_configured" | "connected" | "unavailable";
     configured: boolean;
+    tracing_configured?: boolean;
     base_url?: string | null;
     project_url?: string | null;
     window_days: number;
@@ -410,6 +411,14 @@ export default function InternalAIObservabilityPage() {
                   </div>
                 ) : (
                   <>
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                      <StatusPill status={langfuse?.tracing_configured ? "connected" : "not_configured"} />
+                      <span className="text-xs text-zinc-500">
+                        {langfuse?.tracing_configured
+                          ? "SHOBH pipeline tracing credentials are configured."
+                          : "API is reachable, but SHOBH trace ingestion still needs LANGFUSE_PUBLIC_KEY."}
+                      </span>
+                    </div>
                     <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs text-zinc-500">{langfuse?.base_url}</span>
                       {langfuse?.project_url ? (
