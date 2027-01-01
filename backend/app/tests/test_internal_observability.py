@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from app.api.internal_observability import (
+    _langfuse_snapshot,
+    _load_deepeval_snapshot,
+    _number,
+    _require_observability_owner,
+)
+
+
+def test_owner_allowlist_fails_closed_and_returns_own_user_id(monkeypatch):
+    monkeypatch.delenv("SHOBH_INTERNAL_OBSERVABILITY_ADMIN_USER_IDS", raising=False)
+
+    with pytest.raises(HTTPException) as exc:
+        _require_observability_owner(SimpleNamespace(id="owner-123"))
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "OWNER_ALLOWLIST_NOT_CONFIGURED"
+    assert exc.value.detail["owner_user_id"] == "owner-123"
+
+
+def test_owner_allowlist_allows_only_exact_user_id(monkeypatch):
+    monkeypatch.setenv("SHOBH_INTERNAL_OBSERVABILITY_ADMIN_USER_IDS", "owner-123,owner-456")
+
+    user = SimpleNamespace(id="owner-123")
+    assert _require_observability_owner(user) is user
+
+    with pytest.raises(HTTPException) as exc:
+        _require_observability_owner(SimpleNamespace(id="tenant-user"))
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "PRIVATE_DASHBOARD_FORBIDDEN"
+
+
+def test_langfuse_snapshot_is_not_configured_without_backend_secrets(monkeypatch):
+    for name in ("LANGFUSE_BASE_URL", "LANGFUSE_HOST", "LANGFUSE_SECRET_KEY", "LANGFUSE_PROJECT_ID"):
+        monkeypatch.delenv(name, raising=False)
+
+    snapshot = _langfuse_snapshot(days=7)
+
+    assert snapshot["status"] == "not_configured"
+    assert snapshot["configured"] is False
+    assert snapshot["total_cost"] is None
+    assert snapshot["recent_observations"] == []
+
+
+def test_langfuse_base_url_rejects_plain_http_external_hosts(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "http://example.com")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "secret")
+    monkeypatch.setenv("LANGFUSE_PROJECT_ID", "project")
+
+    snapshot = _langfuse_snapshot(days=7)
+
+    assert snapshot["status"] == "not_configured"
+    assert snapshot["configured"] is False
+
+
+def test_number_rejects_nan_and_infinity():
+    assert _number("12.5") == 12.5
+    assert _number("not-a-number") is None
+    assert _number("NaN") is None
+    assert _number("Infinity") is None
+
+
+def test_deepeval_snapshot_reads_only_summary_counts(tmp_path, monkeypatch):
+    run = {
+        "test_cases": [
+            {"success": True, "input": "private prompt should not be returned"},
+            {"success": False, "actual_output": "private output should not be returned"},
+            {"success": True},
+        ]
+    }
+    (tmp_path / "test_run_20270101_120000.json").write_text(
+        json.dumps(run), encoding="utf-8"
+    )
+    monkeypatch.setenv("DEEPEVAL_RESULTS_FOLDER", str(tmp_path))
+
+    snapshot = _load_deepeval_snapshot()
+
+    assert snapshot["status"] == "available"
+    assert snapshot["available_runs"] == 1
+    assert snapshot["latest_run"]["total_cases"] == 3
+    assert snapshot["latest_run"]["passed_cases"] == 2
+    assert snapshot["latest_run"]["failed_cases"] == 1
+    assert "private prompt" not in json.dumps(snapshot)
+    assert "private output" not in json.dumps(snapshot)
