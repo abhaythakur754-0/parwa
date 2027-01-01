@@ -714,7 +714,7 @@ def _is_graph_interrupt(exc: BaseException) -> bool:
     """Recognize LangGraph pause signals so they are not reported as failures."""
     try:
         from langgraph.errors import GraphInterrupt
-        return isinstance(exc, GraphInterrupt) or type(exc).__name__ == "GraphBubbleUp"
+        return isinstance(exc, GraphInterrupt) or type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp")
     except ImportError:
         return type(exc).__name__ in ("GraphInterrupt", "GraphBubbleUp")
 
