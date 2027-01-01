@@ -64,7 +64,7 @@ function formatDate(value: string | null | undefined): string {
 
 function formatDuration(value: number | null): string {
   if (value === null || value === undefined) return '—';
-  return value < 1000 ? \`\${value} ms\` : \`\${(value / 1000).toFixed(2)} s\`;
+  return value < 1000 ? `${value} ms` : `${(value / 1000).toFixed(2)} s`;
 }
 
 function MetricCard({ label, value, detail }: { label: string; value: number | null; detail: string }) {
@@ -147,7 +147,7 @@ export default async function ControlRoomPage() {
   }
 
   const counts = overview.counts;
-  const windowLabel = overview.window ? \`Last \${overview.window.days} days\` : 'Window unavailable';
+  const windowLabel = overview.window ? `Last ${overview.window.days} days` : 'Window unavailable';
 
   return (
     <main className="min-h-screen bg-[#2C2C31] px-5 py-8 text-[#E4E4E7] sm:px-8">
@@ -253,7 +253,7 @@ export default async function ControlRoomPage() {
                             <td className="px-4 py-4"><StatusText value={operation.crm_push_status} /></td>
                             <td className="px-4 py-4">
                               <Link className="text-xs font-semibold text-[#E4E4E7] underline decoration-[#71717A] underline-offset-4 hover:text-white"
-                                href={\`/admin/control-room/runs/\${encodeURIComponent(operation.run_id)}\`}>
+                                href={`/admin/control-room/runs/${encodeURIComponent(operation.run_id)}`}>
                                 Inspect run
                               </Link>
                             </td>

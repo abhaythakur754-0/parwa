@@ -58,7 +58,7 @@ function formatDate(value: string | null | undefined): string {
 }
 function formatDuration(value: number | null): string {
   if (value === null || value === undefined) return '—';
-  return value < 1000 ? \`\${value} ms\` : \`\${(value / 1000).toFixed(2)} s\`;
+  return value < 1000 ? `${value} ms` : `${(value / 1000).toFixed(2)} s`;
 }
 function Outcome({ label, value }: { label: string; value: string | null }) {
   return (
@@ -88,7 +88,7 @@ export default async function ControlRoomRunPage({
   let response: Response;
   try {
     const upstream = await backendProxy(
-      \`/api/admin/control-room/runs/\${encodeURIComponent(runId)}\`,
+      `/api/admin/control-room/runs/${encodeURIComponent(runId)}`,
       { method: 'GET', authToken: accessToken },
     );
     response = upstream.response;
