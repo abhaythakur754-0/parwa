@@ -755,8 +755,11 @@ def build_parwa_pipeline() -> StateGraph:
                 node_result = fn(state)
                 result = await node_result if inspect.isawaitable(node_result) else node_result
                 completed_at = datetime.now(timezone.utc)
+                telemetry_state = dict(state)
+                if isinstance(result, dict):
+                    telemetry_state.update(result)
                 await _record_control_room_stage(
-                    state, event_type="stage.completed", component_name=node_name,
+                    telemetry_state, event_type="stage.completed", component_name=node_name,
                     status="completed", started_at=started_at,
                     completed_at=completed_at,
                     duration_ms=max(0, int((completed_at - started_at).total_seconds() * 1000)),
