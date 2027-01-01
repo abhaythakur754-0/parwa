@@ -10,6 +10,8 @@ type LangfuseObservation = {
   level: string;
   start_time?: string | null;
   latency_ms?: number | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
 };
 
 type Overview = {
@@ -461,6 +463,8 @@ export default function InternalAIObservabilityPage() {
                                 <th className="pb-2 font-medium">Step</th>
                                 <th className="pb-2 font-medium">Model</th>
                                 <th className="pb-2 font-medium">Level</th>
+                                <th className="pb-2 text-right font-medium">Latency</th>
+                                <th className="pb-2 text-right font-medium">Tokens in/out</th>
                                 <th className="pb-2 text-right font-medium">Started</th>
                               </tr>
                             </thead>
@@ -470,6 +474,8 @@ export default function InternalAIObservabilityPage() {
                                   <td className="max-w-[150px] truncate py-2.5 pr-3 text-zinc-300">{item.name}</td>
                                   <td className="max-w-[140px] truncate py-2.5 pr-3 text-zinc-400">{item.model}</td>
                                   <td className="py-2.5 pr-3 text-zinc-500">{item.level}</td>
+                                  <td className="py-2.5 pr-3 text-right font-mono text-zinc-400">{item.latency_ms === null || item.latency_ms === undefined ? "—" : `${item.latency_ms.toFixed(0)} ms`}</td>
+                                  <td className="py-2.5 pr-3 text-right font-mono text-zinc-400">{item.input_tokens ?? "—"} / {item.output_tokens ?? "—"}</td>
                                   <td className="py-2.5 text-right text-zinc-500">{formatDate(item.start_time)}</td>
                                 </tr>
                               ))}
