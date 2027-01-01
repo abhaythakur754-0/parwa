@@ -119,3 +119,8 @@ from database.models.superglue_action_safety import (  # noqa: F401
 )
 from database.models.qa_score import QAReportCard  # noqa: F401
 from database.models.ghostwriter import GhostwriterDraft  # noqa: F401
+
+from database.models.control_room import (  # noqa: F401
+    PlatformOperationEvent,
+    PlatformOperationRun,
+)
