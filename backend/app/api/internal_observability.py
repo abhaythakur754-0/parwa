@@ -42,28 +42,24 @@ def _require_observability_owner(
     An empty allowlist fails closed and returns the current admin's own ID so the
     operator can configure it in the deployment environment.
     """
-    allowed_ids = {
-        item.strip()
-        for item in os.getenv("SHOBH_INTERNAL_OBSERVABILITY_ADMIN_USER_IDS", "").split(",")
-        if item.strip()
-    }
+    owner_user_id = os.getenv("SHOBH_INTERNAL_OBSERVABILITY_OWNER_USER_ID", "").strip()
     current_id = str(user.id)
 
-    if not allowed_ids:
+    if not owner_user_id:
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "OWNER_ALLOWLIST_NOT_CONFIGURED",
                 "message": (
                     "The private observability owner allowlist is not configured. "
-                    "Set SHOBH_INTERNAL_OBSERVABILITY_ADMIN_USER_IDS to the platform "
+                    "Set SHOBH_INTERNAL_OBSERVABILITY_OWNER_USER_ID to the platform "
                     "admin User ID shown below."
                 ),
                 "owner_user_id": current_id,
             },
         )
 
-    if current_id not in allowed_ids:
+    if current_id != owner_user_id:
         raise HTTPException(
             status_code=403,
             detail={"code": "PRIVATE_DASHBOARD_FORBIDDEN", "message": "Access denied."},
