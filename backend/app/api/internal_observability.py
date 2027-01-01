@@ -9,6 +9,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,23 @@ def _number(value: Any) -> float | None:
         return None
 
 
+def _usage_count(observation: dict[str, Any], keys: tuple[str, ...]) -> int | None:
+    """Read token counts from Langfuse usage field variants without exposing payloads."""
+    sources = [
+        observation.get("usageDetails"),
+        observation.get("usage"),
+        observation,
+    ]
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        for key in keys:
+            value = _number(source.get(key))
+            if value is not None and value >= 0:
+                return int(value)
+    return None
+
+
 def _langfuse_snapshot(days: int) -> dict[str, Any]:
     base_url = _safe_base_url()
     secret_key = os.getenv("LANGFUSE_SECRET_KEY", "").strip()
@@ -136,6 +154,11 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
         "total_cost": None,
         "cost_by_model": [],
         "recent_observation_count": None,
+        "sampled_error_count": None,
+        "sampled_error_rate": None,
+        "sampled_average_latency_ms": None,
+        "sampled_input_tokens": None,
+        "sampled_output_tokens": None,
         "recent_observations": [],
         "error_code": None,
     }
@@ -198,19 +221,60 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                 else []
             )
             observations = observations if isinstance(observations, list) else []
+            observations = [item for item in observations if isinstance(item, dict)]
             result["recent_observation_count"] = len(observations)
-            result["recent_observations"] = [
-                {
+
+            # These are sample-derived values from at most 25 metadata rows,
+            # not whole-period totals. Missing usage fields remain null.
+            sampled_errors = sum(
+                1 for item in observations
+                if str(item.get("level") or "").upper() == "ERROR"
+            )
+            result["sampled_error_count"] = sampled_errors
+            result["sampled_error_rate"] = (
+                round(sampled_errors / len(observations), 4) if observations else None
+            )
+            latencies = [
+                value for item in observations
+                if (value := _number(item.get("latency"))) is not None and value >= 0
+            ]
+            result["sampled_average_latency_ms"] = (
+                round(sum(latencies) / len(latencies), 2) if latencies else None
+            )
+            input_tokens = [
+                value for item in observations
+                if (value := _usage_count(
+                    item,
+                    ("inputUsage", "inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
+                )) is not None
+            ]
+            output_tokens = [
+                value for item in observations
+                if (value := _usage_count(
+                    item,
+                    ("outputUsage", "outputTokens", "output_tokens", "completionTokens", "completion_tokens"),
+                )) is not None
+            ]
+            result["sampled_input_tokens"] = sum(input_tokens) if input_tokens else None
+            result["sampled_output_tokens"] = sum(output_tokens) if output_tokens else None
+
+            safe_observations = []
+            for item in observations:
+                raw_name = str(item.get("name") or "")
+                # Only display fixed SHOBH/LangGraph span labels; a dynamic or
+                # user-provided span name is replaced by its generic type.
+                if not raw_name.startswith(("node_", "parwa.", "pipeline.", "langgraph.")):
+                    raw_name = str(item.get("type") or "Observation")
+                raw_name = re.sub(r"[^A-Za-z0-9_.:/ -]", "", raw_name)[:80]
+                safe_observations.append({
                     "id": str(item.get("id", "")),
-                    "name": str(item.get("name") or item.get("type") or "Observation"),
+                    "name": raw_name or "Observation",
                     "model": str(item.get("providedModelName") or "—"),
                     "level": str(item.get("level") or "DEFAULT"),
                     "start_time": item.get("startTime"),
                     "latency_ms": _number(item.get("latency")),
-                }
-                for item in observations
-                if isinstance(item, dict)
-            ]
+                })
+            result["recent_observations"] = safe_observations
     except httpx.HTTPStatusError as exc:
         result["status"] = "unavailable"
         result["error_code"] = f"langfuse_http_{exc.response.status_code}"
