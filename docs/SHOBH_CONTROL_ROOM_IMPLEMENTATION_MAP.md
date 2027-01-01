@@ -1,9 +1,9 @@
 # SHOBH Control Room — Detailed Implementation Map
 
 **Status:** Architecture and source-code review baseline  
-**Repository:** \`abhaythakur754-0/parwa\`  
-**Branch:** \`main\`  
-**Reviewed main commit:** \`8825b6fe352e0ace15e0245e7fbc5b59ede72b70\`  
+**Repository:** `abhaythakur754-0/parwa`  
+**Branch:** `main`  
+**Reviewed main commit:** `8825b6fe352e0ace15e0245e7fbc5b59ede72b70`  
 **Date:** 1 January 2027  
 **Purpose:** A private, owner-only operations console for observing, diagnosing, controlling and safely recovering the whole SHOBH platform.
 
@@ -41,7 +41,7 @@ The Control Room must connect detection → investigation → explanation → ac
 
 ## 2. Repository-review baseline and evidence labels
 
-Graphify is useful for understanding the code structure, but the indexed repository snapshot was approximately 21 days behind the reviewed \`main\` branch and was structure-only. The important findings below were checked against files from the current GitHub \`main\` commit listed above. Graphify should be re-indexed before using it as a source of truth for later implementation work.
+Graphify is useful for understanding the code structure, but the indexed repository snapshot was approximately 21 days behind the reviewed `main` branch and was structure-only. The important findings below were checked against files from the current GitHub `main` commit listed above. Graphify should be re-indexed before using it as a source of truth for later implementation work.
 
 Use these evidence labels in the UI and in the implementation:
 
@@ -59,10 +59,10 @@ Every data card should expose: source, time window, last updated time, sample co
 
 ### Current main-branch facts
 
-- The current \`main\` commit is \`8825b6f\`.
-- The previous private observability prototype, PR #38 from \`feature/private-ai-ops-dashboard\`, is still open and unmerged. It is not part of \`main\`. Treat it as a reference/prototype, not as an already-installed Control Room.
-- Existing tenant dashboard pages such as \`/dashboard/qa\`, integrations, tickets, agents and Jarvis are not owner-only pages.
-- \`/dashboard/monitoring\` currently redirects to tickets. A finished monitoring dashboard is not already present.
+- The current `main` commit is `8825b6f`.
+- The previous private observability prototype, PR #38 from `feature/private-ai-ops-dashboard`, is still open and unmerged. It is not part of `main`. Treat it as a reference/prototype, not as an already-installed Control Room.
+- Existing tenant dashboard pages such as `/dashboard/qa`, integrations, tickets, agents and Jarvis are not owner-only pages.
+- `/dashboard/monitoring` currently redirects to tickets. A finished monitoring dashboard is not already present.
 - The platform already contains useful operational services and data models. The primary gap is unified, durable instrumentation and secure owner-only APIs, not a lack of business logic.
 
 ---
@@ -71,9 +71,9 @@ Every data card should expose: source, time window, last updated time, sample co
 
 The proposed private UI entry point is:
 
-- **Frontend:** \`/admin/control-room\`
-- **Frontend API proxy namespace:** \`/api/internal/control-room/*\`
-- **Backend owner API namespace:** \`/api/admin/control-room/*\`
+- **Frontend:** `/admin/control-room`
+- **Frontend API proxy namespace:** `/api/internal/control-room/*`
+- **Backend owner API namespace:** `/api/admin/control-room/*`
 
 These are proposed new routes, not claims that these routes already exist.
 
@@ -120,15 +120,15 @@ The Control Room should have one shared owner-only shell, a persistent incident/
 
 | Data | Existing source |
 |---|---|
-| Companies and company status | \`backend/database/models/core.py\` — \`Company\`; \`backend/app/api/admin.py\` — \`GET /api/admin/clients\`, \`GET /api/admin/clients/{company_id}\` |
-| Users and platform-admin flag | \`backend/database/models/core.py\` — \`User\` |
-| Ticket statuses, priority, channel, assignment, reopen count and SLA fields | \`backend/database/models/tickets.py\` — \`Ticket\` |
-| Ticket analytics | \`backend/app/services/ticket_analytics_service.py\`; \`backend/app/api/ticket_analytics.py\` |
-| QA counts and flags | \`backend/database/models/qa_score.py\` — \`QAReportCard\`; \`backend/app/services/qa_service.py\` |
-| Jarvis awareness snapshots | \`backend/database/models/jarvis_cc.py\` — \`JarvisAwarenessSnapshot\` |
-| DLQ totals | \`backend/app/core/parwa_pipeline/dlq.py\`; \`backend/app/api/dlq.py\` |
-| Basic service state | \`backend/app/api/system_health.py\` |
-| Tenant-level monitoring sample | \`backend/app/core/ai_monitoring_service.py\` |
+| Companies and company status | `backend/database/models/core.py` — `Company`; `backend/app/api/admin.py` — `GET /api/admin/clients`, `GET /api/admin/clients/{company_id}` |
+| Users and platform-admin flag | `backend/database/models/core.py` — `User` |
+| Ticket statuses, priority, channel, assignment, reopen count and SLA fields | `backend/database/models/tickets.py` — `Ticket` |
+| Ticket analytics | `backend/app/services/ticket_analytics_service.py`; `backend/app/api/ticket_analytics.py` |
+| QA counts and flags | `backend/database/models/qa_score.py` — `QAReportCard`; `backend/app/services/qa_service.py` |
+| Jarvis awareness snapshots | `backend/database/models/jarvis_cc.py` — `JarvisAwarenessSnapshot` |
+| DLQ totals | `backend/app/core/parwa_pipeline/dlq.py`; `backend/app/api/dlq.py` |
+| Basic service state | `backend/app/api/system_health.py` |
+| Tenant-level monitoring sample | `backend/app/core/ai_monitoring_service.py` |
 
 **Existing limitations**
 
@@ -174,15 +174,15 @@ Acknowledge must not mean resolve. An incident is resolved only after the underl
 
 **Existing sources**
 
-- Ticket and ticket-message records: \`backend/database/models/tickets.py\`.
-- Ticket status transition logic: \`backend/app/services/ticket_state_machine.py\`, \`backend/app/services/ticket_lifecycle_service.py\`, \`backend/app/api/ticket_lifecycle.py\`.
-- Ticket event emission: \`backend/app/core/ticket_events.py\`.
-- Main graph: \`backend/app/core/parwa_pipeline/graph_v2.py\`.
-- Pipeline execution state: \`backend/app/core/parwa_pipeline/state_v2.py\`.
-- Call lifecycle: \`backend/app/core/call_lifecycle.py\`.
-- Delivery: \`backend/app/core/parwa_pipeline/nodes/node_6_5_deliver.py\`.
-- CRM push-back and delivery state fields: \`PipelineV2State\` in \`state_v2.py\`.
-- Realtime frontend health/event store: \`src/lib/system-health-store.ts\`, \`src/components/dashboard/SystemHealthMonitor.tsx\`.
+- Ticket and ticket-message records: `backend/database/models/tickets.py`.
+- Ticket status transition logic: `backend/app/services/ticket_state_machine.py`, `backend/app/services/ticket_lifecycle_service.py`, `backend/app/api/ticket_lifecycle.py`.
+- Ticket event emission: `backend/app/core/ticket_events.py`.
+- Main graph: `backend/app/core/parwa_pipeline/graph_v2.py`.
+- Pipeline execution state: `backend/app/core/parwa_pipeline/state_v2.py`.
+- Call lifecycle: `backend/app/core/call_lifecycle.py`.
+- Delivery: `backend/app/core/parwa_pipeline/nodes/node_6_5_deliver.py`.
+- CRM push-back and delivery state fields: `PipelineV2State` in `state_v2.py`.
+- Realtime frontend health/event store: `src/lib/system-health-store.ts`, `src/components/dashboard/SystemHealthMonitor.tsx`.
 
 **Critical pipeline flow to visualize**
 
@@ -208,15 +208,15 @@ The UI must show which path was actually taken. A skipped node is not a failure.
 
 **What exists but is not enough**
 
-- \`CallLifecycleManager\` records stage executions, timings, retries and events, but its active records and history are held in process memory. History is capped per company and can disappear after a restart.
+- `CallLifecycleManager` records stage executions, timings, retries and events, but its active records and history are held in process memory. History is capped per company and can disappear after a restart.
 - The lifecycle's declared stages are a legacy/high-level lifecycle, not an exact one-to-one trace of every V2 LangGraph node.
-- LangGraph checkpoints use the ticket ID as the thread ID in \`graph_v2.py\`, but a checkpoint alone is not an easy-to-query operational event history.
+- LangGraph checkpoints use the ticket ID as the thread ID in `graph_v2.py`, but a checkpoint alone is not an easy-to-query operational event history.
 - Pipeline state contains valuable data such as selected agent, provider tier, quality details, action audit, delivery status, CRM push status, loop count, errors and escalation reasons. Those values are not yet exposed as one durable run trace for the owner.
 
 **New instrumentation**
 
 - Create a durable run record at pipeline entry.
-- Assign a unique \`run_id\` and \`trace_id\` per execution attempt. Keep the ticket ID as the business object ID; do not use it as the only trace identity because a ticket may be retried or reprocessed.
+- Assign a unique `run_id` and `trace_id` per execution attempt. Keep the ticket ID as the business object ID; do not use it as the only trace identity because a ticket may be retried or reprocessed.
 - Record each graph node's start, end, duration, outcome, retry count and safe result summary.
 - Record graph edge/lane choices and why a path was selected.
 - Record each tool call's name, integration, idempotency key hash, execution result, verification result and external reference ID. Do not store raw credentials or full input payloads.
@@ -256,24 +256,24 @@ The UI must show which path was actually taken. A skipped node is not a failure.
 
 **Existing sources**
 
-- \`backend/app/core/parwa_pipeline/graph_v2.py\`
-- \`backend/app/core/parwa_pipeline/state_v2.py\`
-- \`backend/app/core/parwa_pipeline/nodes/node_1_ingest_classify.py\`
-- \`backend/app/core/parwa_pipeline/nodes/node_2_smart_route.py\`
-- \`backend/app/core/parwa_pipeline/nodes/node_3_knowledge_fetch.py\`
-- \`backend/app/core/parwa_pipeline/nodes/node_4_reasoning_engine.py\`
-- \`backend/app/core/parwa_pipeline/nodes/node_4_5_cove.py\`
-- \`backend/app/core/parwa_pipeline/nodes/node_5_act_verify.py\`
-- \`backend/app/core/parwa_pipeline/nodes/node_6_quality_format.py\`
-- \`backend/app/core/parwa_pipeline/nodes/node_6_5_deliver.py\`
-- \`backend/app/core/parwa_pipeline/nodes/node_7_simple_resolver.py\`
-- \`backend/app/core/parwa_pipeline/nodes/node_8_super_node.py\`
-- \`backend/app/core/parwa_pipeline/dlq.py\`
-- \`backend/database/models/langgraph_dlq.py\` (legacy/related DLQ model; verify actual active writer before combining it with the graph-execution DLQ).
+- `backend/app/core/parwa_pipeline/graph_v2.py`
+- `backend/app/core/parwa_pipeline/state_v2.py`
+- `backend/app/core/parwa_pipeline/nodes/node_1_ingest_classify.py`
+- `backend/app/core/parwa_pipeline/nodes/node_2_smart_route.py`
+- `backend/app/core/parwa_pipeline/nodes/node_3_knowledge_fetch.py`
+- `backend/app/core/parwa_pipeline/nodes/node_4_reasoning_engine.py`
+- `backend/app/core/parwa_pipeline/nodes/node_4_5_cove.py`
+- `backend/app/core/parwa_pipeline/nodes/node_5_act_verify.py`
+- `backend/app/core/parwa_pipeline/nodes/node_6_quality_format.py`
+- `backend/app/core/parwa_pipeline/nodes/node_6_5_deliver.py`
+- `backend/app/core/parwa_pipeline/nodes/node_7_simple_resolver.py`
+- `backend/app/core/parwa_pipeline/nodes/node_8_super_node.py`
+- `backend/app/core/parwa_pipeline/dlq.py`
+- `backend/database/models/langgraph_dlq.py` (legacy/related DLQ model; verify actual active writer before combining it with the graph-execution DLQ).
 
 **Important data modelling issue**
 
-The repository contains more than one DLQ-related model/table shape, including \`graph_execution_dlq\` from the pipeline DLQ service and \`langgraph_dlq_entries\` in \`database/models/langgraph_dlq.py\`. The Control Room must not merge their counts or recovery semantics until their active writers, readers and migration status have been traced. The UI should label the source queue.
+The repository contains more than one DLQ-related model/table shape, including `graph_execution_dlq` from the pipeline DLQ service and `langgraph_dlq_entries` in `database/models/langgraph_dlq.py`. The Control Room must not merge their counts or recovery semantics until their active writers, readers and migration status have been traced. The UI should label the source queue.
 
 **New work**
 
@@ -296,15 +296,15 @@ Keep these three layers separate:
 
 **Existing sources**
 
-- Tenant agent ORM: \`backend/database/models/core.py\` — \`Agent\`.
-- AI agent assignments and Superglue linkage: \`backend/app/api/ai_agent.py\`, \`backend/app/services/agent_assignment_service.py\`.
-- Pipeline selection fields: \`PipelineV2State\` in \`backend/app/core/parwa_pipeline/state_v2.py\`.
-- Pipeline route/selection: \`backend/app/core/parwa_pipeline/nodes/node_2_smart_route.py\`.
-- Builder pipeline: \`backend/app/core/builder_agent/\`.
-- Jarvis command graph: \`backend/app/services/jarvis_agents/command_graph.py\`.
-- Jarvis specialists: \`backend/app/services/jarvis_agents/nodes/\`.
-- Quality recovery agent: \`backend/app/services/jarvis_agents/nodes/quality_recovery_agent.py\`.
-- Tenant frontend agent UI: \`src/app/dashboard/agents/page.tsx\`.
+- Tenant agent ORM: `backend/database/models/core.py` — `Agent`.
+- AI agent assignments and Superglue linkage: `backend/app/api/ai_agent.py`, `backend/app/services/agent_assignment_service.py`.
+- Pipeline selection fields: `PipelineV2State` in `backend/app/core/parwa_pipeline/state_v2.py`.
+- Pipeline route/selection: `backend/app/core/parwa_pipeline/nodes/node_2_smart_route.py`.
+- Builder pipeline: `backend/app/core/builder_agent/`.
+- Jarvis command graph: `backend/app/services/jarvis_agents/command_graph.py`.
+- Jarvis specialists: `backend/app/services/jarvis_agents/nodes/`.
+- Quality recovery agent: `backend/app/services/jarvis_agents/nodes/quality_recovery_agent.py`.
+- Tenant frontend agent UI: `src/app/dashboard/agents/page.tsx`.
 
 **Current limitations**
 
@@ -341,18 +341,18 @@ This is a first-class Control Room section. Do not compress it into one quality 
 
 | Quality area | Current implementation |
 |---|---|
-| Pipeline quality aggregation | \`backend/app/core/parwa_pipeline/nodes/node_6_quality_format.py\` |
-| Claim extraction and KB overlap verification | \`backend/app/core/parwa_pipeline/nodes/node_4_5_cove.py\` |
-| Seven-signal confidence engine | \`backend/app/core/confidence_scoring_engine.py\` |
-| Hallucination detection | \`backend/app/core/hallucination_detector.py\` |
-| Guardrails | \`backend/app/core/guardrails_engine.py\`, \`backend/database/models/ai_pipeline.py\` — \`GuardrailBlock\`, \`GuardrailRule\` |
-| CLARA gate | \`backend/app/core/clara_quality_gate.py\` |
-| Per-conversation QA report | \`backend/app/services/qa_service.py\`, \`backend/database/models/qa_score.py\` — \`QAReportCard\` |
-| QA API | \`backend/app/api/qa_metrics.py\` — \`/api/qa/summary\`, \`/api/qa/conversations\` |
-| QA officer verdict | \`qa_service.py\` — confirm / correct / fail |
-| Technique execution metrics | \`backend/app/core/technique_metrics.py\`, \`backend/app/core/technique_metrics_pipeline.py\` |
-| Ticket feedback and customer outcomes | \`backend/database/models/tickets.py\` — \`TicketFeedback\`; \`TicketAnalyticsService\` |
-| AI confidence persistence model | \`backend/database/models/ai_pipeline.py\` — \`ConfidenceScore\` |
+| Pipeline quality aggregation | `backend/app/core/parwa_pipeline/nodes/node_6_quality_format.py` |
+| Claim extraction and KB overlap verification | `backend/app/core/parwa_pipeline/nodes/node_4_5_cove.py` |
+| Seven-signal confidence engine | `backend/app/core/confidence_scoring_engine.py` |
+| Hallucination detection | `backend/app/core/hallucination_detector.py` |
+| Guardrails | `backend/app/core/guardrails_engine.py`, `backend/database/models/ai_pipeline.py` — `GuardrailBlock`, `GuardrailRule` |
+| CLARA gate | `backend/app/core/clara_quality_gate.py` |
+| Per-conversation QA report | `backend/app/services/qa_service.py`, `backend/database/models/qa_score.py` — `QAReportCard` |
+| QA API | `backend/app/api/qa_metrics.py` — `/api/qa/summary`, `/api/qa/conversations` |
+| QA officer verdict | `qa_service.py` — confirm / correct / fail |
+| Technique execution metrics | `backend/app/core/technique_metrics.py`, `backend/app/core/technique_metrics_pipeline.py` |
+| Ticket feedback and customer outcomes | `backend/database/models/tickets.py` — `TicketFeedback`; `TicketAnalyticsService` |
+| AI confidence persistence model | `backend/database/models/ai_pipeline.py` — `ConfidenceScore` |
 
 **Existing behavior that must be surfaced honestly**
 
@@ -362,7 +362,7 @@ This is a first-class Control Room section. Do not compress it into one quality 
 4. Node 4.5 CoVe splits answer text into claims and checks significant-word overlap with knowledge text. It has a relatively permissive verification threshold (0.30 in its current configuration), and it can regenerate once.
 5. When Node 4.5 has no knowledge text, it returns a verification score of 1.0 with a “skipped_no_kb” result. The Control Room must show this as **not evaluated / skipped**, never as “100% verified”.
 6. Node 6's knowledge grounding also uses term overlap. A high score must not be presented as a factuality guarantee.
-7. CLARA's QA report card is a separate quality mechanism. The QA record is durable in \`qa_report_card\`, but the QA officer review is started with an in-process asynchronous task. That review can be interrupted by a process restart unless it is moved to a durable task queue.
+7. CLARA's QA report card is a separate quality mechanism. The QA record is durable in `qa_report_card`, but the QA officer review is started with an in-process asynchronous task. That review can be interrupted by a process restart unless it is moved to a durable task queue.
 8. Confidence scoring, QA report-card scoring, Node 6 quality, CoVe verification and QA officer verdict are different measurements. Do not average them into one “truth score”.
 9. The current repository does not show a complete, independently versioned regression-evaluation runner connected to the production release process. The QA officer is not a substitute for a fixed evaluation dataset.
 
@@ -418,24 +418,24 @@ Do not let the owner manually edit a historical grade. Corrections should create
 
 **Existing sources**
 
-- Main LLM wrapper and provider pool: \`backend/app/core/parwa_pipeline/llm_client.py\`.
-- Failover manager and circuit breaker: \`backend/app/core/model_failover.py\`.
-- Smart Router: \`backend/app/core/smart_router.py\`.
-- Durable model usage table: \`backend/database/models/ai_pipeline.py\` — \`ModelUsageLog\`.
-- Global provider catalogue: \`backend/database/models/ai_pipeline.py\` — \`APIProvider\`.
-- Tenant provider configuration: \`ServiceConfig\` in \`ai_pipeline.py\`.
-- Existing platform provider catalogue APIs: \`backend/app/api/admin.py\` — \`/api/admin/api-providers\`.
-- Provider debug endpoint: \`backend/app/api/debug.py\` — \`/provider-pool\`, inside the development-only debug router.
+- Main LLM wrapper and provider pool: `backend/app/core/parwa_pipeline/llm_client.py`.
+- Failover manager and circuit breaker: `backend/app/core/model_failover.py`.
+- Smart Router: `backend/app/core/smart_router.py`.
+- Durable model usage table: `backend/database/models/ai_pipeline.py` — `ModelUsageLog`.
+- Global provider catalogue: `backend/database/models/ai_pipeline.py` — `APIProvider`.
+- Tenant provider configuration: `ServiceConfig` in `ai_pipeline.py`.
+- Existing platform provider catalogue APIs: `backend/app/api/admin.py` — `/api/admin/api-providers`.
+- Provider debug endpoint: `backend/app/api/debug.py` — `/provider-pool`, inside the development-only debug router.
 
 **Current limitations**
 
-- The actual \`ProviderPool\` in \`llm_client.py\` keeps counts, cooldowns and last errors in process memory.
-- The separate \`FailoverManager\` also keeps circuit state and failover event lists in memory. Do not assume these two systems are one shared source of truth.
+- The actual `ProviderPool` in `llm_client.py` keeps counts, cooldowns and last errors in process memory.
+- The separate `FailoverManager` also keeps circuit state and failover event lists in memory. Do not assume these two systems are one shared source of truth.
 - The provider-pool debug route is explicitly excluded outside development; it is not a production owner API.
-- \`ModelUsageLog\` is a durable model, but every runtime LLM call must be audited to confirm it writes a complete record. Existence of a table is not proof of complete coverage.
-- Token counts from \`AIMonitoringService\` are estimates from text length, not provider-reported usage.
+- `ModelUsageLog` is a durable model, but every runtime LLM call must be audited to confirm it writes a complete record. Existence of a table is not proof of complete coverage.
+- Token counts from `AIMonitoringService` are estimates from text length, not provider-reported usage.
 - Source comments and active configuration include potentially inconsistent descriptions of the provider backbone and provider enablement. The Control Room must read the actual effective runtime configuration, not duplicate comments or hard-code a provider list.
-- Never return \`ServiceConfig.api_key_encrypted\`, \`api_secret_encrypted\`, raw credentials, environment variables or provider secrets.
+- Never return `ServiceConfig.api_key_encrypted`, `api_secret_encrypted`, raw credentials, environment variables or provider secrets.
 
 **Required UI**
 
@@ -451,7 +451,7 @@ Do not let the owner manually edit a historical grade. Corrections should create
 
 **New instrumentation**
 
-- Instrument the shared \`llm_call\` wrapper and every alternate LLM entry point.
+- Instrument the shared `llm_call` wrapper and every alternate LLM entry point.
 - Capture provider, model, purpose/node, tenant, ticket, run, attempt, latency, status code, retry/fallback, actual usage fields and a redacted error code.
 - Persist provider health transitions and cooldown/circuit events.
 - Add a model-cost pricing table with currency, source, effective-from/effective-to dates and units. If price or token usage is unknown, show cost as unknown, not zero.
@@ -473,16 +473,16 @@ Do not let the owner manually edit a historical grade. Corrections should create
 
 **Existing sources**
 
-- Integration endpoints and catalog: \`backend/app/api/integrations.py\` — \`/api/integrations\`.
-- Integration logic: \`backend/app/services/integration_service.py\`.
-- Integration state and connection model: \`backend/database/models/integration.py\`.
-- Integration connection requirements and verification: \`backend/app/services/integration_requirements.py\`.
-- Provider configurations table is also ensured in startup code in \`backend/app/main.py\`.
-- Customer delivery and fallback: \`backend/app/core/parwa_pipeline/nodes/node_6_5_deliver.py\`.
-- CRM push-back, retries and DLQ: \`node_6_5_deliver.py\`, \`backend/app/core/parwa_pipeline/dlq.py\`.
-- Auto-retry after a missing integration arrives: \`backend/app/services/auto_retry_service.py\`.
-- Email/SMS/voice routes and services: \`backend/app/api/email_channel.py\`, \`sms_channel.py\`, \`voice_channel.py\` and corresponding services.
-- Superglue tool integration: \`backend/app/api/superglue_actions.py\`, \`backend/app/api/superglue_systems.py\`, \`mcp_server/integrations/external_tool_bus.py\`.
+- Integration endpoints and catalog: `backend/app/api/integrations.py` — `/api/integrations`.
+- Integration logic: `backend/app/services/integration_service.py`.
+- Integration state and connection model: `backend/database/models/integration.py`.
+- Integration connection requirements and verification: `backend/app/services/integration_requirements.py`.
+- Provider configurations table is also ensured in startup code in `backend/app/main.py`.
+- Customer delivery and fallback: `backend/app/core/parwa_pipeline/nodes/node_6_5_deliver.py`.
+- CRM push-back, retries and DLQ: `node_6_5_deliver.py`, `backend/app/core/parwa_pipeline/dlq.py`.
+- Auto-retry after a missing integration arrives: `backend/app/services/auto_retry_service.py`.
+- Email/SMS/voice routes and services: `backend/app/api/email_channel.py`, `sms_channel.py`, `voice_channel.py` and corresponding services.
+- Superglue tool integration: `backend/app/api/superglue_actions.py`, `backend/app/api/superglue_systems.py`, `mcp_server/integrations/external_tool_bus.py`.
 
 **Current limitations**
 
@@ -521,16 +521,16 @@ Do not let the owner manually edit a historical grade. Corrections should create
 
 **Existing sources**
 
-- \`Company\`, \`User\`, \`Agent\`, \`EmergencyState\` in \`backend/database/models/core.py\`.
-- Company list/detail and subscription update: \`backend/app/api/admin.py\`.
-- Ticket and usage data: \`database/models/tickets.py\`, billing models and usage tracking service.
-- Company-scoped ticket analytics: \`backend/app/services/ticket_analytics_service.py\`.
-- Company-scoped QA: \`backend/app/services/qa_service.py\`.
-- Integration inventory: \`backend/app/services/integration_service.py\`.
+- `Company`, `User`, `Agent`, `EmergencyState` in `backend/database/models/core.py`.
+- Company list/detail and subscription update: `backend/app/api/admin.py`.
+- Ticket and usage data: `database/models/tickets.py`, billing models and usage tracking service.
+- Company-scoped ticket analytics: `backend/app/services/ticket_analytics_service.py`.
+- Company-scoped QA: `backend/app/services/qa_service.py`.
+- Integration inventory: `backend/app/services/integration_service.py`.
 
 **Existing API status**
 
-- \`GET /api/admin/clients\` and \`GET /api/admin/clients/{company_id}\` require \`require_platform_admin\`.
+- `GET /api/admin/clients` and `GET /api/admin/clients/{company_id}` require `require_platform_admin`.
 - Existing tenant analytics and QA routes are scoped to the signed-in user's company. Do not call them with a target company ID and assume they become cross-tenant.
 
 **Required UI**
@@ -560,24 +560,24 @@ Do not let the owner manually edit a historical grade. Corrections should create
 
 **Existing sources**
 
-- Public health/readiness/metrics routes: \`backend/app/api/health.py\` — \`/health\`, \`/ready\`, \`/health/detail\`, \`/metrics\`.
-- Authenticated system-health API: \`backend/app/api/system_health.py\` — \`/api/system/health\`.
-- Prometheus-compatible registry: \`backend/app/core/metrics.py\`.
-- Health checks: \`backend/app/core/health_check.py\`.
-- Celery worker health: \`backend/app/tasks/celery_health.py\`.
-- Queue and worker tasks: \`backend/app/tasks/\`.
-- Redis health: \`backend/app/core/redis_health_tracker.py\`.
-- Sentry: \`backend/app/core/sentry.py\`.
-- Queue tables created/ensured in startup code: \`backend/app/main.py\` includes \`llm_request_queue\`, \`superglue_call_queue\` and \`jarvis_message_queue\`.
-- Durable graph failure records: \`backend/app/core/parwa_pipeline/dlq.py\`.
+- Public health/readiness/metrics routes: `backend/app/api/health.py` — `/health`, `/ready`, `/health/detail`, `/metrics`.
+- Authenticated system-health API: `backend/app/api/system_health.py` — `/api/system/health`.
+- Prometheus-compatible registry: `backend/app/core/metrics.py`.
+- Health checks: `backend/app/core/health_check.py`.
+- Celery worker health: `backend/app/tasks/celery_health.py`.
+- Queue and worker tasks: `backend/app/tasks/`.
+- Redis health: `backend/app/core/redis_health_tracker.py`.
+- Sentry: `backend/app/core/sentry.py`.
+- Queue tables created/ensured in startup code: `backend/app/main.py` includes `llm_request_queue`, `superglue_call_queue` and `jarvis_message_queue`.
+- Durable graph failure records: `backend/app/core/parwa_pipeline/dlq.py`.
 
 **Existing limitations that must be fixed before relying on the current health card**
 
-- \`/api/system/health\` requires an authenticated user, but not specifically a platform admin.
+- `/api/system/health` requires an authenticated user, but not specifically a platform admin.
 - The API health check reports a fixed 99.9% uptime assumption while the endpoint is responding; that is not measured historical uptime.
 - Database and Redis checks report fixed 99.9% uptime values after a successful probe; they are live availability checks, not historical uptime measurement.
 - Some email/SMS health checks instantiate a service object; that does not prove an external message can be delivered.
-- Queue \`completed\` and \`failed\` fields are currently returned as zero in the system-health queue response, rather than measured totals.
+- Queue `completed` and `failed` fields are currently returned as zero in the system-health queue response, rather than measured totals.
 - Queue inspect can undercount or be unavailable. Show “unavailable” rather than zero when a source cannot be read.
 - The custom metrics registry is process-local. It is not a durable metrics history on its own.
 
@@ -608,20 +608,20 @@ Do not let the owner manually edit a historical grade. Corrections should create
 
 **Existing sources**
 
-- Graph execution DLQ: \`backend/app/core/parwa_pipeline/dlq.py\`.
-- DLQ API: \`backend/app/api/dlq.py\`.
-- Periodic retry task: \`backend/app/tasks/dlq_retry_tasks.py\`.
-- Ticket missing-connection auto-retry: \`backend/app/services/auto_retry_service.py\`.
-- Ticket lifecycle and state machine: \`backend/app/services/ticket_lifecycle_service.py\`, \`ticket_state_machine.py\`.
-- Emergency state: \`EmergencyState\` in \`backend/database/models/core.py\`.
-- Jarvis command service and command graph: \`backend/app/services/jarvis_command_service.py\`, \`backend/app/services/jarvis_agents/command_graph.py\`.
-- Approval queue: \`backend/app/api/approval.py\`.
-- Self-healing service: \`backend/app/services/self_healing_service.py\`.
-- Webhook recovery: \`backend/app/tasks/webhook_recovery.py\`.
+- Graph execution DLQ: `backend/app/core/parwa_pipeline/dlq.py`.
+- DLQ API: `backend/app/api/dlq.py`.
+- Periodic retry task: `backend/app/tasks/dlq_retry_tasks.py`.
+- Ticket missing-connection auto-retry: `backend/app/services/auto_retry_service.py`.
+- Ticket lifecycle and state machine: `backend/app/services/ticket_lifecycle_service.py`, `ticket_state_machine.py`.
+- Emergency state: `EmergencyState` in `backend/database/models/core.py`.
+- Jarvis command service and command graph: `backend/app/services/jarvis_command_service.py`, `backend/app/services/jarvis_agents/command_graph.py`.
+- Approval queue: `backend/app/api/approval.py`.
+- Self-healing service: `backend/app/services/self_healing_service.py`.
+- Webhook recovery: `backend/app/tasks/webhook_recovery.py`.
 
 **Critical recovery warning**
 
-The current \`POST /api/dlq/entries/{entry_id}/retry\` endpoint is documented in the source as a manual retry marker: it increments retry metadata and does **not** re-execute the graph. It must not be labelled “Replay succeeded” or “Retry execution” in the Control Room.
+The current `POST /api/dlq/entries/{entry_id}/retry` endpoint is documented in the source as a manual retry marker: it increments retry metadata and does **not** re-execute the graph. It must not be labelled “Replay succeeded” or “Retry execution” in the Control Room.
 
 The actual graph retry path is handled elsewhere (including the periodic DLQ task and the graph DLQ retry service). A new owner action must call a tested re-execution service and return its real result. Do not simply reuse the marker endpoint.
 
@@ -666,13 +666,13 @@ Also, the current DLQ retry/resolve routes need a dedicated authorization and te
 
 **Existing sources**
 
-- \`ModelUsageLog\` in \`backend/database/models/ai_pipeline.py\`.
-- \`AIMonitoringService\` in \`backend/app/core/ai_monitoring_service.py\`.
-- \`UsageTrackingService\` in \`backend/app/services/usage_tracking_service.py\`.
-- Company and subscription models in \`backend/database/models/core.py\`.
-- Billing and usage models in \`backend/database/models/billing.py\` and \`billing_extended.py\`.
+- `ModelUsageLog` in `backend/database/models/ai_pipeline.py`.
+- `AIMonitoringService` in `backend/app/core/ai_monitoring_service.py`.
+- `UsageTrackingService` in `backend/app/services/usage_tracking_service.py`.
+- Company and subscription models in `backend/database/models/core.py`.
+- Billing and usage models in `backend/database/models/billing.py` and `billing_extended.py`.
 - Ticket analytics service for ticket volume and outcomes.
-- Provider/model registry and LLM calls in \`llm_client.py\` and \`smart_router.py\`.
+- Provider/model registry and LLM calls in `llm_client.py` and `smart_router.py`.
 
 **Current limitations**
 
@@ -704,17 +704,17 @@ Every cost chart must include currency, pricing source and the effective date of
 
 **Existing sources**
 
-- Audit writer: \`backend/app/services/audit_service.py\`.
-- Audit API: \`backend/app/api/audit.py\`.
-- Jarvis command history: \`JarvisCommand\` in \`backend/database/models/jarvis_cc.py\`.
-- Approval queue: \`backend/app/api/approval.py\`.
-- Platform admin authorization: \`require_platform_admin\` in \`backend/app/api/deps.py\`.
-- User platform-admin flag: \`User.is_platform_admin\` in \`backend/database/models/core.py\`.
-- MFA and authentication routes: \`backend/app/api/auth.py\`, \`mfa.py\`.
+- Audit writer: `backend/app/services/audit_service.py`.
+- Audit API: `backend/app/api/audit.py`.
+- Jarvis command history: `JarvisCommand` in `backend/database/models/jarvis_cc.py`.
+- Approval queue: `backend/app/api/approval.py`.
+- Platform admin authorization: `require_platform_admin` in `backend/app/api/deps.py`.
+- User platform-admin flag: `User.is_platform_admin` in `backend/database/models/core.py`.
+- MFA and authentication routes: `backend/app/api/auth.py`, `mfa.py`.
 
 **Existing limitations**
 
-- Audit API's helper treats a user with role \`admin\` as admin for some cross-company queries, in addition to \`is_platform_admin\`. That is not the correct permission boundary for the Control Room.
+- Audit API's helper treats a user with role `admin` as admin for some cross-company queries, in addition to `is_platform_admin`. That is not the correct permission boundary for the Control Room.
 - The existing audit writer expects a company ID. A platform-level action may not naturally belong to one tenant. Do not attach a fake tenant ID to global actions.
 - Jarvis command audit is useful but does not replace an immutable platform-admin action log.
 
@@ -740,12 +740,12 @@ Every cost chart must include currency, pricing source and the effective date of
 
 **Existing sources**
 
-- Global API provider catalogue: \`APIProvider\` and \`/api/admin/api-providers\`.
-- Tenant provider configuration: \`ServiceConfig\`.
-- Tenant feature/technique config: \`backend/app/api/technique_config.py\`.
-- Prompt templates: \`PromptTemplate\` in \`backend/database/models/ai_pipeline.py\`.
-- System emergency state: \`EmergencyState\`.
-- Application settings and runtime environment: \`backend/app/config.py\`.
+- Global API provider catalogue: `APIProvider` and `/api/admin/api-providers`.
+- Tenant provider configuration: `ServiceConfig`.
+- Tenant feature/technique config: `backend/app/api/technique_config.py`.
+- Prompt templates: `PromptTemplate` in `backend/database/models/ai_pipeline.py`.
+- System emergency state: `EmergencyState`.
+- Application settings and runtime environment: `backend/app/config.py`.
 
 **Current limitations**
 
@@ -778,21 +778,21 @@ One row per execution attempt, not one row per ticket.
 
 Minimum fields:
 
-- \`id\` / run ID
-- \`trace_id\`
-- \`company_id\`
-- \`ticket_id\` or conversation ID
-- \`channel\`
-- \`variant_tier\`
-- \`pipeline_version\`
-- \`selected_agent_id\`
-- \`status\`: queued, running, completed, degraded, failed, escalated, cancelled
-- \`started_at\`, \`completed_at\`, \`duration_ms\`
-- \`retry_of_run_id\` (nullable)
-- \`final_ticket_status\`
-- \`delivery_status\`
-- \`crm_push_status\`
-- \`safe_summary_json\`
+- `id` / run ID
+- `trace_id`
+- `company_id`
+- `ticket_id` or conversation ID
+- `channel`
+- `variant_tier`
+- `pipeline_version`
+- `selected_agent_id`
+- `status`: queued, running, completed, degraded, failed, escalated, cancelled
+- `started_at`, `completed_at`, `duration_ms`
+- `retry_of_run_id` (nullable)
+- `final_ticket_status`
+- `delivery_status`
+- `crm_push_status`
+- `safe_summary_json`
 
 ### 5.2 Append-only operational events
 
@@ -802,13 +802,13 @@ One row per meaningful event, with a stable sequence per run.
 
 Minimum fields:
 
-- \`id\`, \`run_id\`, \`trace_id\`, \`company_id\`
-- \`ticket_id\`, \`event_type\`, \`component_type\`, \`component_name\`
-- \`stage_name\`, \`agent_id\`, \`provider\`, \`model\`, \`tool\`, \`integration_id\`
-- \`attempt_number\`, \`status\`, \`started_at\`, \`completed_at\`, \`duration_ms\`
-- \`error_code\`, \`redacted_error_summary\`
-- \`safe_metadata_json\`
-- \`created_at\`
+- `id`, `run_id`, `trace_id`, `company_id`
+- `ticket_id`, `event_type`, `component_type`, `component_name`
+- `stage_name`, `agent_id`, `provider`, `model`, `tool`, `integration_id`
+- `attempt_number`, `status`, `started_at`, `completed_at`, `duration_ms`
+- `error_code`, `redacted_error_summary`
+- `safe_metadata_json`
+- `created_at`
 
 Recommended event types:
 
@@ -877,15 +877,15 @@ Store dataset version, test case ID, model/provider, prompt/config version, pipe
 
 ### 5.6 Existing tables to reuse where valid
 
-- Tickets and ticket messages: \`tickets\`, \`ticket_messages\`.
-- QA: \`qa_report_card\`.
-- Guardrail blocks/rules: \`guardrail_blocks\`, \`guardrail_rules\`.
-- Confidence: \`confidence_scores\`.
-- Provider call usage: \`model_usage_logs\` after verifying writer coverage.
-- Integrations: \`integrations\`, \`db_connections\`, provider configuration tables.
+- Tickets and ticket messages: `tickets`, `ticket_messages`.
+- QA: `qa_report_card`.
+- Guardrail blocks/rules: `guardrail_blocks`, `guardrail_rules`.
+- Confidence: `confidence_scores`.
+- Provider call usage: `model_usage_logs` after verifying writer coverage.
+- Integrations: `integrations`, `db_connections`, provider configuration tables.
 - DLQ: use the actual active graph DLQ writer and clearly separate other legacy DLQ tables.
-- Jarvis command/audit: \`jarvis_commands\`, \`jarvis_awareness_snapshots\`.
-- Tenant-level audit: existing \`audit_trail\` via \`audit_service.py\`.
+- Jarvis command/audit: `jarvis_commands`, `jarvis_awareness_snapshots`.
+- Tenant-level audit: existing `audit_trail` via `audit_service.py`.
 
 ---
 
@@ -897,54 +897,54 @@ All routes in this section that already exist are tenant-facing or have existing
 
 | Source | Existing route / service | Scope and caveat |
 |---|---|---|
-| Company management | \`/api/admin/clients\`, \`/api/admin/clients/{id}\` | Platform admin protected |
-| Provider catalogue | \`/api/admin/api-providers\` | Platform admin protected; catalogue is not live routing state |
-| Basic admin health | \`/api/admin/health\` | Returns a simple status message, not a complete health probe |
-| Detailed system health | \`/api/system/health\` | Authenticated user, not platform-admin-only |
-| Public health and metrics | \`/health\`, \`/ready\`, \`/health/detail\`, \`/metrics\` | Designed not to expose tenant data; public endpoints are not owner controls |
-| Ticket analytics | \`ticket_analytics.py\` router | Tenant-scoped; verify the final mounted prefix when wiring |
-| QA report card | \`/api/qa/summary\`, \`/api/qa/conversations\` | Tenant-scoped |
-| DLQ | \`/api/dlq/entries\`, \`/api/dlq/stats\` | List supports platform-admin cross-tenant filtering; mutation semantics need hardening |
-| Integrations | \`/api/integrations\` | Tenant-scoped and includes a config field requiring secret sanitization |
-| AI agents | \`/api/ai/agents\` | Tenant-scoped |
-| Jarvis operations | \`jarvis_routes.py\` route groups | Authenticated tenant context; not a platform-admin API |
-| Approvals | \`/api/approvals\` | Company-scoped |
-| Audit | \`/api/v1/audit\` | Existing helper's admin definition is broader than the Control Room boundary |
-| Provider pool debug | \`/debug/provider-pool\` under the debug router | Development-only; do not expose in production |
-| Technique config | \`technique_config.py\` | Company-scoped in-memory store |
+| Company management | `/api/admin/clients`, `/api/admin/clients/{id}` | Platform admin protected |
+| Provider catalogue | `/api/admin/api-providers` | Platform admin protected; catalogue is not live routing state |
+| Basic admin health | `/api/admin/health` | Returns a simple status message, not a complete health probe |
+| Detailed system health | `/api/system/health` | Authenticated user, not platform-admin-only |
+| Public health and metrics | `/health`, `/ready`, `/health/detail`, `/metrics` | Designed not to expose tenant data; public endpoints are not owner controls |
+| Ticket analytics | `ticket_analytics.py` router | Tenant-scoped; verify the final mounted prefix when wiring |
+| QA report card | `/api/qa/summary`, `/api/qa/conversations` | Tenant-scoped |
+| DLQ | `/api/dlq/entries`, `/api/dlq/stats` | List supports platform-admin cross-tenant filtering; mutation semantics need hardening |
+| Integrations | `/api/integrations` | Tenant-scoped and includes a config field requiring secret sanitization |
+| AI agents | `/api/ai/agents` | Tenant-scoped |
+| Jarvis operations | `jarvis_routes.py` route groups | Authenticated tenant context; not a platform-admin API |
+| Approvals | `/api/approvals` | Company-scoped |
+| Audit | `/api/v1/audit` | Existing helper's admin definition is broader than the Control Room boundary |
+| Provider pool debug | `/debug/provider-pool` under the debug router | Development-only; do not expose in production |
+| Technique config | `technique_config.py` | Company-scoped in-memory store |
 
 ### New owner-only endpoints
 
-Create these under a new owner router or a carefully separated section of \`backend/app/api/admin.py\`. Do not change the auth requirements of existing tenant APIs to make them “owner APIs”.
+Create these under a new owner router or a carefully separated section of `backend/app/api/admin.py`. Do not change the auth requirements of existing tenant APIs to make them “owner APIs”.
 
 | Proposed endpoint | Purpose |
 |---|---|
-| GET \`/api/admin/control-room/overview\` | Platform summary and freshness metadata |
-| GET \`/api/admin/control-room/incidents\` | Filtered incident list |
-| GET \`/api/admin/control-room/operations\` | Live/recent run feed |
-| GET \`/api/admin/control-room/runs/{run_id}\` | Full sanitized run trace |
-| GET \`/api/admin/control-room/companies/{company_id}\` | Owner-only company operational detail |
-| GET \`/api/admin/control-room/agents\` | Cross-company tenant agent and internal-agent inventory |
-| GET \`/api/admin/control-room/quality/overview\` | Quality aggregates with provenance |
-| GET \`/api/admin/control-room/quality/runs/{run_id}\` | Per-run quality detail |
-| GET \`/api/admin/control-room/evaluations\` | Evaluation history and coverage |
-| POST \`/api/admin/control-room/evaluations/run\` | Start approved synthetic evaluation suite |
-| GET \`/api/admin/control-room/providers\` | Effective provider/model health |
-| POST \`/api/admin/control-room/providers/{provider}/test\` | Safe synthetic connectivity probe |
-| GET \`/api/admin/control-room/integrations\` | Sanitized cross-company integration inventory |
-| POST \`/api/admin/control-room/integrations/{id}/test\` | Safe provider-specific test |
-| GET \`/api/admin/control-room/queues\` | Durable queue and worker measurements |
-| GET \`/api/admin/control-room/dlq\` | Unified, source-labelled DLQ list |
-| POST \`/api/admin/control-room/dlq/{id}/replay\` | Real guarded replay, not a retry marker |
-| POST \`/api/admin/control-room/runs/{id}/retry\` | Retry one eligible run with idempotency protection |
-| POST \`/api/admin/control-room/actions\` | Validated action dispatcher |
-| GET \`/api/admin/control-room/audit\` | Platform owner action log |
+| GET `/api/admin/control-room/overview` | Platform summary and freshness metadata |
+| GET `/api/admin/control-room/incidents` | Filtered incident list |
+| GET `/api/admin/control-room/operations` | Live/recent run feed |
+| GET `/api/admin/control-room/runs/{run_id}` | Full sanitized run trace |
+| GET `/api/admin/control-room/companies/{company_id}` | Owner-only company operational detail |
+| GET `/api/admin/control-room/agents` | Cross-company tenant agent and internal-agent inventory |
+| GET `/api/admin/control-room/quality/overview` | Quality aggregates with provenance |
+| GET `/api/admin/control-room/quality/runs/{run_id}` | Per-run quality detail |
+| GET `/api/admin/control-room/evaluations` | Evaluation history and coverage |
+| POST `/api/admin/control-room/evaluations/run` | Start approved synthetic evaluation suite |
+| GET `/api/admin/control-room/providers` | Effective provider/model health |
+| POST `/api/admin/control-room/providers/{provider}/test` | Safe synthetic connectivity probe |
+| GET `/api/admin/control-room/integrations` | Sanitized cross-company integration inventory |
+| POST `/api/admin/control-room/integrations/{id}/test` | Safe provider-specific test |
+| GET `/api/admin/control-room/queues` | Durable queue and worker measurements |
+| GET `/api/admin/control-room/dlq` | Unified, source-labelled DLQ list |
+| POST `/api/admin/control-room/dlq/{id}/replay` | Real guarded replay, not a retry marker |
+| POST `/api/admin/control-room/runs/{id}/retry` | Retry one eligible run with idempotency protection |
+| POST `/api/admin/control-room/actions` | Validated action dispatcher |
+| GET `/api/admin/control-room/audit` | Platform owner action log |
 
 Each endpoint must enforce both authenticated platform-admin status and the explicit owner allowlist. For the initial single-owner deployment, the allowlist should be configured server-side. The browser must never receive the allowlist secret or provider credentials.
 
 ### Frontend server proxy
 
-Use a Next.js server-side proxy under \`src/app/api/internal/control-room/*\`:
+Use a Next.js server-side proxy under `src/app/api/internal/control-room/*`:
 
 - Read the existing HttpOnly auth cookie server-side.
 - Forward only to the configured backend.
@@ -998,25 +998,25 @@ This table is the engineering task map for connecting the source code to the new
 
 | Code location | Instrumentation to add |
 |---|---|
-| \`graph_v2.py\` pipeline entry/exit | Create run ID and trace ID; persist run start/end/error; link retry-of run |
+| `graph_v2.py` pipeline entry/exit | Create run ID and trace ID; persist run start/end/error; link retry-of run |
 | Graph node functions | Stage start/end/duration, chosen edges, skip reason, retry count, sanitized output summary |
-| \`node_1_ingest_classify.py\` | Classification result, lane, message type and confidence; no raw customer text in event |
-| \`node_2_smart_route.py\` | Chosen tier/provider/agent/tool and route reason |
-| \`node_3_knowledge_fetch.py\` | Retrieval count, source IDs, scores, version, empty/contradictory result; no document body |
-| \`node_4_reasoning_engine.py\` | Model calls, latency, retries, output state references; no prompt/completion body |
-| \`node_4_5_cove.py\` | Claims checked, supported/unsupported/skipped, reason code, verification method and KB source IDs |
-| \`node_5_act_verify.py\` | Each proposed/executed tool action, authorization decision, idempotency status, external receipt and verification result |
-| \`node_6_quality_format.py\` | Every component score, default/fallback used, weight/bonus, rule violation and final decision |
-| \`node_6_5_deliver.py\` | Every channel attempt, fallback, provider message ID, delivery status and CRM push status |
-| \`llm_client.py\` | Every provider call, usage, status, retry, cooldown, fallback and error |
-| \`model_failover.py\` | Circuit state transitions and failover attempts; correlate with the run |
-| \`CallLifecycleManager\` | Bridge lifecycle events to durable events; retain in-memory manager only as a fast view/cache |
-| \`AIMonitoringService\` | Replace or supplement in-memory-only records with durable aggregation |
-| \`TechniqueMetricsCollector\` | Persist technique execution events and time series |
+| `node_1_ingest_classify.py` | Classification result, lane, message type and confidence; no raw customer text in event |
+| `node_2_smart_route.py` | Chosen tier/provider/agent/tool and route reason |
+| `node_3_knowledge_fetch.py` | Retrieval count, source IDs, scores, version, empty/contradictory result; no document body |
+| `node_4_reasoning_engine.py` | Model calls, latency, retries, output state references; no prompt/completion body |
+| `node_4_5_cove.py` | Claims checked, supported/unsupported/skipped, reason code, verification method and KB source IDs |
+| `node_5_act_verify.py` | Each proposed/executed tool action, authorization decision, idempotency status, external receipt and verification result |
+| `node_6_quality_format.py` | Every component score, default/fallback used, weight/bonus, rule violation and final decision |
+| `node_6_5_deliver.py` | Every channel attempt, fallback, provider message ID, delivery status and CRM push status |
+| `llm_client.py` | Every provider call, usage, status, retry, cooldown, fallback and error |
+| `model_failover.py` | Circuit state transitions and failover attempts; correlate with the run |
+| `CallLifecycleManager` | Bridge lifecycle events to durable events; retain in-memory manager only as a fast view/cache |
+| `AIMonitoringService` | Replace or supplement in-memory-only records with durable aggregation |
+| `TechniqueMetricsCollector` | Persist technique execution events and time series |
 | Integration service and external tool bus | Health checks, action attempts, outcome certainty and provider reference |
 | Ticket lifecycle/state machine | State transition event with actor, source and reason |
 | DLQ persistence/retry tasks | DLQ created, replay eligibility, real replay start/end and result |
-| \`audit_service.py\` | Keep tenant audit and add platform owner action audit |
+| `audit_service.py` | Keep tenant audit and add platform owner action audit |
 | System health and Celery health | Real probes, worker heartbeats, queue state and measurable counters |
 
 ### Correlation rules
@@ -1037,7 +1037,7 @@ These should be handled before showing the owner a headline “quality” metric
 
 ### P0 — Fix misleading states
 
-- CoVe with no KB must produce \`not_evaluated\` / \`skipped_no_kb\`, not a successful verification score.
+- CoVe with no KB must produce `not_evaluated` / `skipped_no_kb`, not a successful verification score.
 - Missing or unparseable Reflexion/CRP output must be marked missing/invalid, not silently replaced with a high default score.
 - Expose the exact Node 6 formula, weights, bonuses and floors. Do not conceal calibration behavior.
 - Keep score families separate: Node 6, CoVe, confidence, CLARA checklist, QA officer and independent regression.
@@ -1067,7 +1067,7 @@ These should be handled before showing the owner a headline “quality” metric
 
 **Brand and shell**
 
-- Use SHOBH's actual dark grey palette, including the existing charcoal surfaces around \`#2C2C31\` and related greys, with restrained silver/light-grey accents.
+- Use SHOBH's actual dark grey palette, including the existing charcoal surfaces around `#2C2C31` and related greys, with restrained silver/light-grey accents.
 - Use Archivo body typography and the existing Anton wordmark.
 - Keep the interface operational and information-dense, not a marketing landing page.
 - Design desktop-first for the owner, but make incident and recovery actions usable on smaller screens.
@@ -1094,11 +1094,11 @@ The build should be incremental and testable. Do not attempt to build all 13 scr
 
 ### Phase 0 — Foundation and security
 
-1. Re-index Graphify against current \`main\`.
+1. Re-index Graphify against current `main`.
 2. Trace the active writers/readers for every relevant existing table.
-3. Verify router mount prefixes in \`backend/app/main.py\`.
+3. Verify router mount prefixes in `backend/app/main.py`.
 4. Add owner-only frontend layout and server proxy.
-5. Add backend owner guard: authenticated user + \`is_platform_admin\` + explicit owner allowlist.
+5. Add backend owner guard: authenticated user + `is_platform_admin` + explicit owner allowlist.
 6. Add access-control tests for tenant user, company admin, platform admin not on allowlist and allowlisted owner.
 7. Verify CSRF protection, audit behavior and no secret/customer-content leakage.
 
@@ -1245,4 +1245,4 @@ The first vertical slice should be:
 
 This slice proves the most important architecture before we expand into every screen. It also ensures the Control Room is connected to real SHOBH operations, rather than being a polished mock dashboard.
 
-**Source-of-truth rule:** This implementation map is the blueprint. Before each implementation task, fetch the current relevant files from \`main\` again, because source code may change after this review. Update this document whenever a source, route, data contract, action or status changes.
+**Source-of-truth rule:** This implementation map is the blueprint. Before each implementation task, fetch the current relevant files from `main` again, because source code may change after this review. Update this document whenever a source, route, data contract, action or status changes.
