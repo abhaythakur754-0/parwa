@@ -1,6 +1,5 @@
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
-import { NextResponse } from "next/server";
 import { backendProxy } from "@/lib/backend-proxy";
 import InternalAIObservabilityClientPage from "./client-page";
 
