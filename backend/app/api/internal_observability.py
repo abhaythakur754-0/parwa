@@ -38,7 +38,7 @@ def _require_observability_owner(
 ) -> User:
     """Require both platform-admin status and explicit single-owner allowlisting.
 
-    SHOBH_INTERNAL_OBSERVABILITY_ADMIN_USER_IDS accepts comma-separated user IDs.
+    SHOBH_INTERNAL_OBSERVABILITY_OWNER_USER_ID accepts exactly one user ID.
     An empty allowlist fails closed and returns the current admin's own ID so the
     operator can configure it in the deployment environment.
     """
