@@ -80,6 +80,22 @@ def _safe_base_url() -> str | None:
     parsed = urlparse(value)
     if parsed.scheme not in {"https", "http"} or not parsed.netloc:
         return None
+
+    # Never return URL userinfo to the dashboard. A misconfigured base URL
+    # may contain embedded credentials even though the normal setup uses
+    # backend-only environment variables.
+    try:
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    safe_host = f"[{host}]" if ":" in host else host
+    safe_netloc = f"{safe_host}:{port}" if port is not None else safe_host
+    parsed = parsed._replace(netloc=safe_netloc, query="", fragment="")
+    value = parsed.geturl().rstrip("/")
+
     # Permit plain HTTP for loopback, private IPs, and unqualified Docker
     # service names (for example http://langfuse:3000). Public HTTP hosts
     # are rejected; production deployments should use HTTPS.
@@ -217,6 +233,22 @@ def _system_snapshot(db: Session) -> dict[str, Any]:
     }
 
 
+def _safe_observation_label(raw_name: Any, raw_type: Any = None) -> str:
+    """Map observations to fixed labels; never surface dynamic span names."""
+    name = str(raw_name or "")
+    if name == "shobh.support_pipeline":
+        return "Support pipeline"
+    if name.startswith("shobh.pipeline.") or name.startswith("node_"):
+        return "Pipeline node"
+    if name.startswith("shobh.llm."):
+        return "LLM generation"
+    if name.startswith(("parwa.", "pipeline.")):
+        return "Pipeline operation"
+    if name.startswith("langgraph."):
+        return "LangGraph operation"
+    return str(raw_type or "Observation")[:40]
+
+
 def _langfuse_snapshot(days: int) -> dict[str, Any]:
     base_url = _safe_base_url()
     secret_key = os.getenv("LANGFUSE_SECRET_KEY", "").strip()
@@ -313,9 +345,8 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                 result["total_cost"] = round(sum(item["cost"] for item in cost_by_model), 8)
             else:
                 result["total_cost"] = 0.0
-            result["status"] = "connected"
-
-            # Fetch metadata-only recent observations. Do not request input/output,
+            # Fetch metadata-only recent observations before declaring the
+            # connection healthy; a partial response is not a healthy snapshot. Do not request input/output,
             # prompt, completion, or customer content fields.
             observations_response = client.get(
                 f"{base_url}/api/public/v2/observations",
@@ -377,15 +408,9 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
 
             safe_observations = []
             for item in observations:
-                raw_name = str(item.get("name") or "")
-                # Only display fixed SHOBH/LangGraph span labels; a dynamic or
-                # user-provided span name is replaced by its generic type.
-                if not raw_name.startswith(("node_", "parwa.", "pipeline.", "langgraph.", "shobh.")):
-                    raw_name = str(item.get("type") or "Observation")
-                raw_name = re.sub(r"[^A-Za-z0-9_.:/ -]", "", raw_name)[:80]
                 safe_observations.append({
                     "id": str(item.get("id", "")),
-                    "name": raw_name or "Observation",
+                    "name": _safe_observation_label(item.get("name"), item.get("type")),
                     "model": str(item.get("providedModelName") or item.get("model") or "—"),
                     "level": str(item.get("level") or "DEFAULT"),
                     "start_time": item.get("startTime"),
@@ -404,11 +429,30 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                     ),
                 })
             result["recent_observations"] = safe_observations
+            result["status"] = "connected"
     except httpx.HTTPStatusError as exc:
         result["status"] = "unavailable"
+        result["total_cost"] = None
+        result["cost_by_model"] = []
+        result["recent_observation_count"] = None
+        result["sampled_error_count"] = None
+        result["sampled_error_rate"] = None
+        result["sampled_average_latency_ms"] = None
+        result["sampled_input_tokens"] = None
+        result["sampled_output_tokens"] = None
+        result["recent_observations"] = []
         result["error_code"] = f"langfuse_http_{exc.response.status_code}"
     except (httpx.HTTPError, ValueError, TypeError):
         result["status"] = "unavailable"
+        result["total_cost"] = None
+        result["cost_by_model"] = []
+        result["recent_observation_count"] = None
+        result["sampled_error_count"] = None
+        result["sampled_error_rate"] = None
+        result["sampled_average_latency_ms"] = None
+        result["sampled_input_tokens"] = None
+        result["sampled_output_tokens"] = None
+        result["recent_observations"] = []
         result["error_code"] = "langfuse_connection_or_response_error"
 
     return result
@@ -440,8 +484,9 @@ def _load_deepeval_snapshot() -> dict[str, Any]:
         )
         latest = files[0] if files else None
         latest_summary = None
+        latest_too_large = bool(latest and latest.stat().st_size > 5_000_000)
 
-        if latest and latest.stat().st_size <= 5_000_000:
+        if latest and not latest_too_large:
             try:
                 payload = json.loads(latest.read_text(encoding="utf-8"))
                 if isinstance(payload, dict):
@@ -484,7 +529,7 @@ def _load_deepeval_snapshot() -> dict[str, Any]:
                 }
 
         return {
-            "status": "available" if latest else "no_results",
+            "status": "unavailable" if latest_too_large else "available" if latest else "no_results",
             "results_folder_configured": bool(configured_folder),
             "available_runs": len(files),
             "latest_run": latest_summary,
