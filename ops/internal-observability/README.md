@@ -25,10 +25,11 @@ Set that variable to a comma-separated list containing only the owner account's 
 Configure these only on the SHOBH backend:
 
 - `LANGFUSE_BASE_URL`: base URL of the self-hosted Langfuse instance, without a trailing slash.
-- `LANGFUSE_PROJECT_ID`: the Langfuse project ID.
-- `LANGFUSE_SECRET_KEY`: the Langfuse project secret key. Never expose this to the browser.
+- `LANGFUSE_PUBLIC_KEY`: project public key used by the SHOBH pipeline SDK.
+- `LANGFUSE_SECRET_KEY`: project secret key. Keep it backend-only.
+- `LANGFUSE_PROJECT_ID`: Langfuse project ID used by the dashboard's read API.
 
-The dashboard uses Langfuse's Public API v2 for aggregated model cost and metadata-only recent observations. It does not request prompt or completion fields. Use self-hosted Langfuse v4+ for the v2 Metrics and Observations APIs.
+The SHOBH support pipeline creates a root observation and child observations for each pipeline node. Only static operation names, tenant/ticket IDs, variant, outcome and error type are recorded; customer prompt/response payloads are not captured. The dashboard uses the Public API v2 for model cost and metadata-only recent observations. It does not request prompt or completion fields. Python SDK v5 requires self-hosted Langfuse v4.59.0 or newer.
 
 ## DeepEval results
 
