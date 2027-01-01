@@ -114,25 +114,35 @@ export default async function ControlRoomPage() {
   let operations: Operation[] | null = null;
   let operationsUnavailable = false;
   if (overview.telemetry_status === 'available') {
+    let operationsResponse: Response | null = null;
     try {
       const upstream = await backendProxy('/api/admin/control-room/operations?page=1&per_page=25', {
         method: 'GET',
         authToken: accessToken,
       });
-      const response = upstream.response;
-      if (response.status === 401) redirect('/login');
-      if (response.status === 403 || response.status === 404) notFound();
-      if (response.status === 503) {
+      operationsResponse = upstream.response;
+    } catch {
+      operationsUnavailable = true;
+    }
+
+    // Keep Next.js redirect/notFound control signals outside catch blocks:
+    // both intentionally throw and must not be swallowed as transport errors.
+    if (operationsResponse) {
+      if (operationsResponse.status === 401) redirect('/login');
+      if (operationsResponse.status === 403 || operationsResponse.status === 404) notFound();
+      if (operationsResponse.status === 503) {
         operationsUnavailable = true;
-      } else if (response.ok) {
-        const payload = (await response.json()) as OperationsResponse;
-        operations = payload.telemetry_status === 'available' ? payload.items : null;
-        operationsUnavailable = payload.telemetry_status !== 'available';
+      } else if (operationsResponse.ok) {
+        try {
+          const payload = (await operationsResponse.json()) as OperationsResponse;
+          operations = payload.telemetry_status === 'available' ? payload.items : null;
+          operationsUnavailable = payload.telemetry_status !== 'available';
+        } catch {
+          operationsUnavailable = true;
+        }
       } else {
         operationsUnavailable = true;
       }
-    } catch {
-      operationsUnavailable = true;
     }
   }
 
@@ -157,7 +167,7 @@ export default async function ControlRoomPage() {
           </div>
         </header>
 
-        {overview.telemetry_status === 'unavailable' ? (
+        {overview.telemetry_status !== 'available' ? (
           <section className="mt-8 rounded-xl border border-amber-500/30 bg-[#303036] p-5">
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-amber-300">Operations ledger unavailable</p>
             <h2 className="mt-2 text-xl font-semibold text-[#E4E4E7]">No run metrics are being reported</h2>
@@ -184,7 +194,7 @@ export default async function ControlRoomPage() {
               <div className="rounded-xl border border-[#3A3A40] bg-[#303036] p-5">
                 <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#A1A1AA]">Pipeline activity</p>
                 <p className="mt-2 text-2xl font-semibold tabular-nums">
-                  {overview.total_runs_7d === null ? '—' : overview.total_runs_7d.toLocaleString('en-US')}
+                  {overview.total_runs_7d == null ? '—' : overview.total_runs_7d.toLocaleString('en-US')}
                 </p>
                 <p className="mt-1 text-xs text-[#71717A]">Recorded attempts in {windowLabel.toLowerCase()}</p>
                 <p className="mt-4 text-xs text-[#71717A]">Last run: {formatDate(overview.last_run_at)}</p>
