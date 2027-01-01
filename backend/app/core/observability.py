@@ -13,6 +13,20 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 
+class _SafeObservation:
+    """A failure-isolating proxy around a Langfuse observation."""
+
+    def __init__(self, observation: Any) -> None:
+        self._observation = observation
+
+    def update(self, **kwargs: Any) -> None:
+        try:
+            self._observation.update(**kwargs)
+        except Exception:
+            # Export/metadata failures must never fail the customer operation.
+            pass
+
+
 @contextmanager
 def safe_observation(
     name: str,
@@ -45,7 +59,7 @@ def safe_observation(
         if model:
             observation_args["model"] = model
         manager = get_client().start_as_current_observation(**observation_args)
-        span = manager.__enter__()
+        span = _SafeObservation(manager.__enter__())
     except Exception:
         # Observability is best-effort; never block a customer ticket.
         yield None
