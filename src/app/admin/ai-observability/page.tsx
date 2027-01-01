@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useCallback, useEffect, useState } from "react";
 
 type LangfuseObservation = {
@@ -183,6 +184,7 @@ export default function InternalAIObservabilityPage() {
         <header className="mb-8 flex flex-col gap-5 border-b border-white/[0.07] pb-6 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <div className="mb-3 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-500">
+              <Image src="/shobh-logo.png" alt="SHOBH" width={28} height={28} priority />
               <span style={{ fontFamily: "Anton, sans-serif" }}>SHOBH</span>
               <span className="text-zinc-700">/</span>
               <span>Internal systems</span>
