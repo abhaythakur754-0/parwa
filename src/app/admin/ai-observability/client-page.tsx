@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 type LangfuseObservation = {
   id: string;
@@ -130,12 +130,16 @@ export default function InternalAIObservabilityPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ownerUserId, setOwnerUserId] = useState<string | null>(null);
+  const requestSequence = useRef(0);
 
   const loadOverview = useCallback(async (nextDays = days, quiet = false) => {
+    const requestId = ++requestSequence.current;
     if (quiet) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
-    setOwnerUserId(null);
+    else {
+      setLoading(true);
+      setError(null);
+      setOwnerUserId(null);
+    }
 
     try {
       const response = await fetch(
@@ -143,6 +147,10 @@ export default function InternalAIObservabilityPage() {
         { method: "GET", credentials: "include", cache: "no-store" },
       );
       const payload = await response.json().catch(() => ({}));
+
+      // A slower response for an older time window must never overwrite the
+      // most recently requested window.
+      if (requestId !== requestSequence.current) return;
 
       if (response.status === 403) {
         const apiError = payload as ApiError;
@@ -155,19 +163,27 @@ export default function InternalAIObservabilityPage() {
         return;
       }
       if (!response.ok) {
-        const apiError = payload as ApiError;
-        setOverview(null);
-        setError(apiError.detail?.message || "Unable to load the private observability overview.");
+        if (!quiet) {
+          const apiError = payload as ApiError;
+          setOverview(null);
+          setError(apiError.detail?.message || "Unable to load the private observability overview.");
+        }
         return;
       }
 
       setOverview(payload as Overview);
+      setError(null);
     } catch {
-      setOverview(null);
-      setError("SHOBH's backend could not be reached. Check the backend connection and try again.");
+      // A transient polling failure should not blank a working dashboard.
+      if (!quiet && requestId === requestSequence.current) {
+        setOverview(null);
+        setError("SHOBH's backend could not be reached. Check the backend connection and try again.");
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (requestId === requestSequence.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [days]);
 
