@@ -28,6 +28,8 @@ import logging
 import os
 import re
 import time
+
+from app.core.observability import safe_observation
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
@@ -471,11 +473,41 @@ async def llm_call(
         # Record this call into the shared per-provider RPM window
         _record_rpm_use(provider_name)
 
+        # Trace every primary-provider attempt. The generation span contains
+        # no prompts, completions, API keys, or customer/tool payloads.
+        model_hint = {
+            "mistral": "mistral-small-latest",
+            "groq": (
+                _groq_resolved_model
+                or os.environ.get("GROQ_MODEL", "").strip()
+                or "groq-fallback-chain"
+            ),
+            "nvidia": os.environ.get("NVIDIA_MODEL", "").strip() or "nvidia-provider",
+        }.get(provider_name, provider_name)
         try:
-            result = await provider_fn(messages, temperature, max_tokens, call_id)
+            with safe_observation(
+                name=f"shobh.llm.{provider_name}",
+                as_type="generation",
+                model=model_hint,
+                metadata={
+                    "provider": provider_name,
+                    "call_id": call_id,
+                    "step_type": step_type or "unspecified",
+                    "max_tokens_requested": max_tokens,
+                },
+            ) as observation:
+                result = await provider_fn(messages, temperature, max_tokens, call_id)
+                if observation:
+                    observation.update(metadata={
+                        "outcome": "success" if result and result.strip() else "empty_response",
+                        "response_characters": len(result or ""),
+                        "resolved_model": (
+                            _groq_resolved_model if provider_name == "groq" else model_hint
+                        ) or model_hint,
+                    })
             if result and len(result.strip()) > 0:
                 pool.record_success(provider_name)
-                logger.info("LLM call #%d: %s SUCCESS (%d chars, step=%s, tokens=%d)", 
+                logger.info("LLM call #%d: %s SUCCESS (%d chars, step=%s, tokens=%d)",
                            call_id, provider_name, len(result), step_type, max_tokens)
                 return result
             pool.record_failure(provider_name, status_code=0, error_text="empty response")
@@ -484,7 +516,7 @@ async def llm_call(
             msg = str(exc)
             status_code = _status_from_error(msg)
             pool.record_failure(provider_name, status_code=status_code, error_text=msg)
-            logger.warning("LLM call #%d: %s failed (status=%d): %s", 
+            logger.warning("LLM call #%d: %s failed (status=%d): %s",
                           call_id, provider_name, status_code, str(exc)[:100])
         except Exception as exc:
             # str(httpx.TimeoutException) is EMPTY — record the TYPE so
