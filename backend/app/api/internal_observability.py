@@ -13,13 +13,19 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+from sqlalchemy import text as sql_text
+from sqlalchemy.orm import Session
 from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.api.deps import require_platform_admin
-from database.models.core import User
+from database.models.core import Company, User
+from database.base import get_db
+from app.tasks.celery_app import app as celery_app, QUEUE_NAMES
+import redis
 
 router = APIRouter(
     prefix="/internal/ai-observability",
@@ -116,6 +122,103 @@ def _usage_count(observation: dict[str, Any], keys: tuple[str, ...]) -> int | No
             if value is not None and value >= 0:
                 return int(value)
     return None
+
+
+def _system_snapshot(db: Session) -> dict[str, Any]:
+    """Collect live infrastructure and tenant-account health without secrets."""
+    database: dict[str, Any] = {"status": "unavailable", "companies": None, "users": None}
+    try:
+        db.execute(sql_text("SELECT 1"))
+        database = {
+            "status": "connected",
+            "companies": int(db.query(Company).count()),
+            "users": int(db.query(User).count()),
+        }
+    except Exception:
+        database["error_code"] = "database_probe_failed"
+
+    integrations: dict[str, Any] = {"status": "unavailable", "accounts_by_status": []}
+    try:
+        rows = db.execute(sql_text(
+            "SELECT status, COUNT(*) AS account_count "
+            "FROM superglue_tenant_accounts GROUP BY status ORDER BY status"
+        )).mappings().all()
+        integrations = {
+            "status": "connected",
+            "total_accounts": sum(int(row["account_count"]) for row in rows),
+            "accounts_by_status": [
+                {"status": str(row["status"] or "unknown"), "count": int(row["account_count"])}
+                for row in rows
+            ],
+        }
+    except Exception:
+        # The dashboard reports unavailable rather than inventing a zero count
+        # if the integration-account table is missing or temporarily unreachable.
+        integrations["error_code"] = "integration_account_probe_failed"
+
+    redis_snapshot: dict[str, Any] = {
+        "status": "unavailable",
+        "queue_depths": [],
+    }
+    try:
+        broker_url = str(celery_app.conf.broker_url or "").strip()
+        if broker_url:
+            client = redis.Redis.from_url(
+                broker_url,
+                socket_connect_timeout=1,
+                socket_timeout=1,
+                decode_responses=True,
+            )
+            try:
+                client.ping()
+                redis_snapshot = {
+                    "status": "connected",
+                    "queue_depths": [
+                        {"queue": queue_name, "depth": int(client.llen(queue_name))}
+                        for queue_name in QUEUE_NAMES
+                    ],
+                }
+            finally:
+                client.close()
+    except Exception:
+        redis_snapshot["error_code"] = "redis_probe_failed"
+
+    workers_snapshot: dict[str, Any] = {
+        "status": "unavailable",
+        "worker_count": None,
+        "active_tasks": None,
+        "reserved_tasks": None,
+        "workers": [],
+    }
+    try:
+        inspector = celery_app.control.inspect(timeout=1.0)
+        stats = inspector.stats() or {}
+        active = inspector.active() or {}
+        reserved = inspector.reserved() or {}
+        worker_names = sorted(stats.keys())
+        workers_snapshot = {
+            "status": "connected" if worker_names else "no_workers",
+            "worker_count": len(worker_names),
+            "active_tasks": sum(len(tasks or []) for tasks in active.values()),
+            "reserved_tasks": sum(len(tasks or []) for tasks in reserved.values()),
+            "workers": [
+                {
+                    "name": name,
+                    "pool": (stats.get(name) or {}).get("pool", {}).get("implementation"),
+                    "concurrency": (stats.get(name) or {}).get("pool", {}).get("max-concurrency"),
+                }
+                for name in worker_names
+            ],
+        }
+    except Exception:
+        workers_snapshot["error_code"] = "celery_inspect_failed"
+
+    return {
+        "database": database,
+        "redis": redis_snapshot,
+        "celery": workers_snapshot,
+        "integrations": integrations,
+    }
 
 
 def _langfuse_snapshot(days: int) -> dict[str, Any]:
@@ -385,12 +488,14 @@ def _load_deepeval_snapshot() -> dict[str, Any]:
 def get_private_ai_observability_overview(
     days: int = Query(7, ge=1, le=30),
     _user: User = Depends(_require_observability_owner),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Return a privacy-safe overview for the explicitly allowlisted owner."""
+    """Return a privacy-safe live operations snapshot for the allowlisted owner."""
     return {
         "access": "private_owner_only",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "window_days": days,
+        "system": _system_snapshot(db),
         "langfuse": _langfuse_snapshot(days),
         "deepeval": _load_deepeval_snapshot(),
         "privacy": {
