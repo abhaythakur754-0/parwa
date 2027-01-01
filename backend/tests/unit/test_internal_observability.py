@@ -264,4 +264,59 @@ def test_graph_interrupt_does_not_get_marked_as_failed():
     class GraphInterrupt(Exception):
         pass
 
-    assert type(GraphInterrupt()).__name__ in ("GraphInterrupt", "GraphBubbleUp")
+    from app.core.parwa_pipeline.graph_v2 import _is_graph_interrupt
+
+    assert _is_graph_interrupt(GraphInterrupt()) is True
+    assert _is_graph_interrupt(RuntimeError("ordinary failure")) is False
+
+
+
+def test_langfuse_partial_failure_does_not_return_partial_cost_snapshot(monkeypatch):
+    import httpx
+    from app.api.internal_observability import _langfuse_snapshot
+
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://langfuse.example")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "secret")
+    monkeypatch.setenv("LANGFUSE_PROJECT_ID", "project-id")
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+
+    class FakeResponse:
+        def __init__(self, payload=None, status_code=200, url="https://langfuse.example"):
+            self._payload = payload or {}
+            self.status_code = status_code
+            self.request = httpx.Request("GET", url)
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                response = httpx.Response(self.status_code, request=self.request)
+                raise httpx.HTTPStatusError("request failed", request=self.request, response=response)
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            self.calls = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            self.calls += 1
+            if url.endswith("/metrics"):
+                return FakeResponse({
+                    "data": [{"providedModelName": "test-model", "sum_totalCost": 1.25}]
+                })
+            return FakeResponse(status_code=503, url=url)
+
+    monkeypatch.setattr("app.api.internal_observability.httpx.Client", FakeClient)
+
+    snapshot = _langfuse_snapshot(days=7)
+
+    assert snapshot["status"] == "unavailable"
+    assert snapshot["total_cost"] is None
+    assert snapshot["cost_by_model"] == []
+    assert snapshot["recent_observations"] == []
