@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import (
     require_platform_admin,
 )
+from app.api.internal_observability import router as internal_observability_router
 from app.exceptions import NotFoundError
 from app.schemas.admin import (
     AdminClientResponse,
@@ -43,7 +44,6 @@ from database.models.core import Company, User
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 # Private owner-only Langfuse / DeepEval observability dashboard.
-from app.api.internal_observability import router as internal_observability_router
 router.include_router(internal_observability_router)
 
 
