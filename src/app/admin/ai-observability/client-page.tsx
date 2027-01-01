@@ -175,6 +175,14 @@ export default function InternalAIObservabilityPage() {
     void loadOverview(days);
   }, [days, loadOverview]);
 
+  // Keep the private operations view current without requiring manual refresh.
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      void loadOverview(days, true);
+    }, 30_000);
+    return () => window.clearInterval(interval);
+  }, [days, loadOverview]);
+
   const langfuse = overview?.langfuse;
   const deepeval = overview?.deepeval;
   const totalCost = langfuse?.total_cost;
