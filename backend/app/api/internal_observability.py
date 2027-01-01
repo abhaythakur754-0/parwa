@@ -380,7 +380,7 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                 raw_name = str(item.get("name") or "")
                 # Only display fixed SHOBH/LangGraph span labels; a dynamic or
                 # user-provided span name is replaced by its generic type.
-                if not raw_name.startswith(("node_", "parwa.", "pipeline.", "langgraph.")):
+                if not raw_name.startswith(("node_", "parwa.", "pipeline.", "langgraph.", "shobh.")):
                     raw_name = str(item.get("type") or "Observation")
                 raw_name = re.sub(r"[^A-Za-z0-9_.:/ -]", "", raw_name)[:80]
                 safe_observations.append({
@@ -389,6 +389,14 @@ def _langfuse_snapshot(days: int) -> dict[str, Any]:
                     "model": str(item.get("providedModelName") or item.get("model") or "—"),
                     "level": str(item.get("level") or "DEFAULT"),
                     "start_time": item.get("startTime"),
+                    "input_tokens": _usage_count(
+                        item,
+                        ("inputUsage", "inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
+                    ),
+                    "output_tokens": _usage_count(
+                        item,
+                        ("outputUsage", "outputTokens", "output_tokens", "completionTokens", "completion_tokens"),
+                    ),
                     "latency_ms": (
                         round(value * 1000, 2)
                         if (value := _number(item.get("latency"))) is not None and value >= 0
