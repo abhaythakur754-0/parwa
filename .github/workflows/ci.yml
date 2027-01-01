@@ -603,6 +603,16 @@ jobs:
             --ignore=tests/unit/test_support_service.py \
             --ignore=tests/unit/test_user_service.py
 
+      - name: Run SHOBH Control Room owner access tests
+        env:
+          ENVIRONMENT: test
+          SECRET_KEY: fake_secret_for_ci_only
+          DATABASE_URL: sqlite:///./test.db
+          REDIS_URL: redis://localhost:6379/0
+          JWT_SECRET_KEY: fake_jwt_secret_for_ci
+          DATA_ENCRYPTION_KEY: 12345678901234567890123456789012
+        run: python -m pytest tests/test_control_room_access.py -v --tb=short --noconftest
+
       - name: Run Security Regression Suite (required)
         env:
           ENVIRONMENT: test
@@ -747,7 +757,6 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@v1
         with:
@@ -875,3 +884,4 @@ jobs:
             BUILD_INFO.txt
           if-no-files-found: error
           retention-days: 30
+
