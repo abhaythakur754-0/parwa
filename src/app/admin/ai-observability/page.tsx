@@ -15,6 +15,24 @@ type Overview = {
   access: "private_owner_only";
   generated_at: string;
   window_days: number;
+  system: {
+    database: { status: string; companies: number | null; users: number | null; error_code?: string };
+    redis: { status: string; queue_depths: Array<{ queue: string; depth: number }>; error_code?: string };
+    celery: {
+      status: string;
+      worker_count: number | null;
+      active_tasks: number | null;
+      reserved_tasks: number | null;
+      workers: Array<{ name: string; pool?: string | null; concurrency?: number | null }>;
+      error_code?: string;
+    };
+    integrations: {
+      status: string;
+      total_accounts?: number | null;
+      accounts_by_status: Array<{ status: string; count: number }>;
+      error_code?: string;
+    };
+  };
   langfuse: {
     status: "not_configured" | "connected" | "unavailable";
     configured: boolean;
@@ -159,17 +177,17 @@ export default function InternalAIObservabilityPage() {
   const latestRun = deepeval?.latest_run;
 
   return (
-    <main className="min-h-screen bg-[#252529] px-4 py-6 text-zinc-100 sm:px-8 sm:py-9">
+    <main className="min-h-screen bg-[#2C2C31] px-4 py-6 text-zinc-100 sm:px-8 sm:py-9" style={{ fontFamily: "Archivo, sans-serif" }}>
       <div className="mx-auto max-w-7xl">
         <header className="mb-8 flex flex-col gap-5 border-b border-white/[0.07] pb-6 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <div className="mb-3 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              <span>SHOBH</span>
+              <span style={{ fontFamily: "Anton, sans-serif" }}>SHOBH</span>
               <span className="text-zinc-700">/</span>
               <span>Internal systems</span>
               <span className="rounded-full border border-amber-400/20 bg-amber-400/10 px-2 py-0.5 text-[10px] text-amber-300">Private</span>
             </div>
-            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">AI observability</h1>
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl" style={{ fontFamily: "Archivo, sans-serif" }}>Private operations centre</h1>
             <p className="mt-2 max-w-2xl text-sm text-zinc-400">
               Internal view of SHOBH's AI activity and evaluation runs. This page is not part of any customer workspace.
             </p>
@@ -265,6 +283,107 @@ export default function InternalAIObservabilityPage() {
                 value={String(deepeval?.available_runs ?? 0)}
                 detail={latestRun ? `Latest: ${formatDate(latestRun.created_at)}` : "No evaluation result found yet"}
               />
+            </section>
+
+            <section className="mb-6 rounded-2xl border border-white/[0.07] bg-[#2C2C31] p-5 sm:p-6">
+              <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Runtime infrastructure</p>
+                  <h2 className="mt-1 text-lg font-semibold text-zinc-100" style={{ fontFamily: "Archivo, sans-serif" }}>Live system operations</h2>
+                  <p className="mt-1 text-xs text-zinc-500">Live probes of SHOBH's database, Redis broker, Celery workers and connected integration accounts.</p>
+                </div>
+                <span className="rounded-full border border-white/[0.09] px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-zinc-400">Owner control room</span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                <div className="rounded-xl border border-white/[0.06] bg-[#303036] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] uppercase tracking-[0.16em] text-zinc-500">Database</p>
+                    <StatusPill status={overview.system.database.status} />
+                  </div>
+                  <p className="mt-3 text-xl font-semibold text-zinc-100">{overview.system.database.companies ?? "—"} <span className="text-xs font-normal text-zinc-500">companies</span></p>
+                  <p className="mt-1 text-xs text-zinc-500">{overview.system.database.users ?? "—"} users · SQL connectivity probe</p>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-[#303036] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] uppercase tracking-[0.16em] text-zinc-500">Redis broker</p>
+                    <StatusPill status={overview.system.redis.status} />
+                  </div>
+                  <p className="mt-3 text-xl font-semibold text-zinc-100">{overview.system.redis.queue_depths.reduce((sum, item) => sum + item.depth, 0)}</p>
+                  <p className="mt-1 text-xs text-zinc-500">Queued messages across configured queues</p>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-[#303036] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] uppercase tracking-[0.16em] text-zinc-500">Celery workers</p>
+                    <StatusPill status={overview.system.celery.status} />
+                  </div>
+                  <p className="mt-3 text-xl font-semibold text-zinc-100">{overview.system.celery.worker_count ?? "—"}</p>
+                  <p className="mt-1 text-xs text-zinc-500">{overview.system.celery.active_tasks ?? "—"} active · {overview.system.celery.reserved_tasks ?? "—"} reserved tasks</p>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-[#303036] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] uppercase tracking-[0.16em] text-zinc-500">Integration accounts</p>
+                    <StatusPill status={overview.system.integrations.status} />
+                  </div>
+                  <p className="mt-3 text-xl font-semibold text-zinc-100">{overview.system.integrations.total_accounts ?? "—"}</p>
+                  <p className="mt-1 text-xs text-zinc-500">Tenant connections registered in SHOBH</p>
+                </div>
+              </div>
+
+              <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
+                <div className="rounded-xl border border-white/[0.06] bg-[#303036] p-4">
+                  <h3 className="mb-3 text-xs font-semibold uppercase tracking-[0.15em] text-zinc-400">Background queues</h3>
+                  {overview.system.redis.queue_depths.length ? (
+                    <div className="space-y-3">
+                      {overview.system.redis.queue_depths.map((item) => {
+                        const maxDepth = Math.max(1, ...overview.system.redis.queue_depths.map((entry) => entry.depth));
+                        const width = Math.max(0, Math.min(100, (item.depth / maxDepth) * 100));
+                        return (
+                          <div key={item.queue}>
+                            <div className="mb-1 flex items-center justify-between gap-3 text-xs">
+                              <span className="font-mono text-zinc-400">{item.queue}</span>
+                              <span className="font-mono text-zinc-200">{item.depth}</span>
+                            </div>
+                            <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                              <div className="h-full rounded-full bg-[#A1A1AA]" style={{ width: `${width}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-zinc-500">Queue depths are unavailable until Redis is connected.</p>
+                  )}
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-[#303036] p-4">
+                  <h3 className="mb-3 text-xs font-semibold uppercase tracking-[0.15em] text-zinc-400">Workers & integration status</h3>
+                  {overview.system.celery.workers.length ? (
+                    <div className="mb-4 space-y-2">
+                      {overview.system.celery.workers.map((worker) => (
+                        <div key={worker.name} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-black/10 px-3 py-2 text-xs">
+                          <span className="max-w-[70%] truncate font-mono text-zinc-300">{worker.name}</span>
+                          <span className="text-zinc-500">{worker.concurrency ?? "?"} concurrency</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mb-4 text-sm text-zinc-500">No Celery worker replied to the inspection request.</p>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    {overview.system.integrations.accounts_by_status.map((item) => (
+                      <span key={item.status} className="rounded-lg border border-white/[0.07] bg-black/10 px-3 py-2 text-xs text-zinc-300">
+                        <span className="capitalize">{item.status.replaceAll("_", " ")}</span>
+                        <span className="ml-2 font-mono text-zinc-100">{item.count}</span>
+                      </span>
+                    ))}
+                    {!overview.system.integrations.accounts_by_status.length ? (
+                      <span className="text-xs text-zinc-500">No integration account status records available.</span>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+              <p className="mt-4 text-[11px] leading-5 text-zinc-600">
+                Queue depths are Redis broker list lengths. Worker activity comes from Celery inspection. Unavailable probes are shown as unavailable—not as zero.
+              </p>
             </section>
 
             <section className="grid grid-cols-1 gap-4 xl:grid-cols-2">
