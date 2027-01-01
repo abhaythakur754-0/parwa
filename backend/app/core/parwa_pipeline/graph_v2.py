@@ -90,6 +90,7 @@ def get_checkpointer():
     logger.info("pipeline_checkpointer_initialized (MemorySaver)")
     return _global_checkpointer
 
+from app.core.observability import safe_observation
 from app.core.parwa_pipeline.pipeline_config import (
     MAX_QUALITY_LOOPS,
     PATH_COMPLEX,
