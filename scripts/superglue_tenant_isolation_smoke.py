@@ -264,7 +264,8 @@ def run() -> dict:
         ):
             request_json(
                 base, token, session, "POST", "/v1/systems",
-                _system_body(system_id, label, secret), allowed=(200, 201),
+                _system_body(system_id, label, secret),
+                allowed=(200, 201), include_error_detail=True,
             )
             state["systems"].append(system_id)
         result["system_create"] = "passed"
