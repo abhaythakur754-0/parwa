@@ -100,19 +100,15 @@ def _can_use_efficient_answer_path(state: PipelineV2State) -> bool:
     ticket_type = str(state.get("ticket_type", "general")).strip().lower()
     required_action = str(state.get("required_action", "inform")).strip().lower()
     action_details = state.get("action_details") or {}
-    amount = action_details.get("amount", 0) if isinstance(action_details, dict) else 0
-    try:
-        has_amount = float(amount or 0) != 0
-    except (TypeError, ValueError):
-        has_amount = True
 
     return (
         complexity in {"simple", "medium"}
         and ticket_type in {"faq", "general", "product_information"}
         and required_action in {"", "inform", "provide_info", "none"}
         and not state.get("connected_databases")
+        and not state.get("external_data_required")
         and not state.get("force_human_handoff")
-        and not has_amount
+        and not action_details
     )
 
 
