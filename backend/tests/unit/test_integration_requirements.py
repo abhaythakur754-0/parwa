@@ -422,6 +422,7 @@ def test_onboarding_builder_rejects_active_integration_without_verification(monk
     import pytest
     from fastapi import HTTPException
     from app.api import onboarding_build
+    from database.models.integration import DBConnection, Integration
 
     analysis = SimpleNamespace(
         id="analysis-1",
@@ -458,13 +459,13 @@ def test_onboarding_builder_rejects_active_integration_without_verification(monk
 
     class FakeDB:
         def query(self, model):
-            if model.__name__ == "CRMAnalysisResult":
+            if model is onboarding_build.CRMAnalysisResult:
                 return Query([analysis])
-            if model.__name__ == "Integration":
+            if model is Integration:
                 return Query([unverified_integration])
-            if model.__name__ in {"DBConnection", "AIAgentAssignment"}:
+            if model is DBConnection or model is onboarding_build.AIAgentAssignment:
                 return Query([])
-            raise AssertionError(f"Unexpected query model: {model.__name__}")
+            raise AssertionError(f"Unexpected query model: {model!r}")
 
         def add(self, _row):
             return None
