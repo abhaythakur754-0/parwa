@@ -21,7 +21,7 @@ from database.models.ai_pipeline import APIProvider, ModelUsageLog, ServiceConfi
 from database.models.analytics import QAScore
 from database.models.billing import Transaction
 from database.models.integration import AuditTrail, Integration
-from database.models.tickets import Ticket
+from database.models.tickets import Channel, Ticket
 from database.models.qa_score import QAReportCard
 
 logger = logging.getLogger("parwa.control_room.api")
@@ -81,6 +81,7 @@ def _ledger_unavailable(
         "insights": "model_usage_logs, qa_scores, agents, integrations, audit_trail, transactions",
         "quality": "qa_report_card + companies",
         "models": "api_providers + service_configs + model_usage_logs",
+        "integrations": "integrations + channels + tickets",
     }
     base = {
         "access_scope": "platform_owner",
@@ -104,9 +105,9 @@ def _ledger_unavailable(
             "ticket_counts": None,
             "observed_at": datetime.now(timezone.utc).isoformat(),
         }
-    if operation in ("operations", "agents", "quality", "models"):
+    if operation in ("operations", "agents", "quality", "models", "integrations"):
         payload = {**base, "items": None, "total": None, "page": None, "per_page": None}
-        if operation in ("agents", "quality", "models"):
+        if operation in ("agents", "quality", "models", "integrations"):
             payload["summary"] = None
         if operation == "quality":
             payload["by_channel"] = None
@@ -114,6 +115,10 @@ def _ledger_unavailable(
         if operation == "models":
             payload["providers"] = None
             payload["model_usage"] = None
+        if operation == "integrations":
+            payload["integration_groups"] = None
+            payload["channels"] = None
+            payload["ticket_activity_by_channel"] = None
         return payload
     return {**base, "run": None, "events": None}
 
@@ -903,6 +908,128 @@ def get_control_room_models(
         "latency_note": "Only the average of rows with a stored latency is shown; percentile latency is not persisted by this source.",
         "token_note": "Stored token counters are shown as recorded; their provider-reported versus estimated origin is not encoded in the current schema.",
         "cost_note": "Cost is unknown because no verified provider/model price history is stored.",
+        "mutations_enabled": False,
+    }
+
+
+
+@router.get("/integrations", summary="Owner-only stored integration inventory and channel activity")
+def get_control_room_integrations(
+    response: Response,
+    user: User = Depends(require_control_room_owner),
+    db: Optional[Session] = Depends(get_control_room_db),
+    days: int = Query(30, ge=1, le=365),
+) -> dict:
+    """Aggregate stored integration state without reading credentials or settings."""
+    response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(
+            response, None, "integrations",
+            "platform_reader_not_configured_or_unavailable",
+        )
+
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    since_db = since.replace(tzinfo=None)
+    try:
+        integration_rows = db.query(
+            Integration.integration_type.label("integration_type"),
+            Integration.status.label("stored_status"),
+            func.count(Integration.id).label("integration_count"),
+            func.count(func.distinct(Integration.company_id)).label("tenant_count"),
+            func.max(Integration.last_sync).label("last_sync_recorded_at"),
+            func.max(Integration.updated_at).label("last_configuration_update"),
+        ).group_by(
+            Integration.integration_type,
+            Integration.status,
+        ).order_by(
+            Integration.integration_type.asc(),
+            Integration.status.asc(),
+        ).all()
+
+        integration_totals = db.query(
+            func.count(Integration.id),
+            func.count(func.distinct(Integration.company_id)),
+        ).one()
+
+        channel_rows = db.query(
+            Channel.id,
+            Channel.name,
+            Channel.channel_type,
+            Channel.is_active,
+            Channel.created_at,
+        ).order_by(Channel.channel_type.asc(), Channel.name.asc()).all()
+
+        ticket_rows = db.query(
+            Ticket.channel.label("channel"),
+            func.count(Ticket.id).label("ticket_count"),
+            func.max(Ticket.created_at).label("last_ticket_at"),
+        ).filter(
+            Ticket.created_at >= since_db,
+        ).group_by(Ticket.channel).order_by(Ticket.channel.asc()).all()
+    except (SQLAlchemyError, RuntimeError):
+        return _ledger_unavailable(response, db, "integrations")
+
+    groups = [{
+        "integration_type": row.integration_type or "unknown",
+        "stored_status": row.stored_status or "unknown",
+        "integration_count": int(row.integration_count or 0),
+        "tenant_count": int(row.tenant_count or 0),
+        "last_sync_recorded_at": (
+            row.last_sync_recorded_at.isoformat()
+            if row.last_sync_recorded_at else None
+        ),
+        "last_configuration_update": (
+            row.last_configuration_update.isoformat()
+            if row.last_configuration_update else None
+        ),
+    } for row in integration_rows]
+
+    channels = [{
+        "channel_id": channel_id,
+        "name": name,
+        "channel_type": channel_type,
+        "catalogue_active": bool(is_active),
+        "created_at": created_at.isoformat() if created_at else None,
+    } for channel_id, name, channel_type, is_active, created_at in channel_rows]
+
+    ticket_activity = [{
+        "channel": channel_name or "unknown",
+        "ticket_count": int(ticket_count or 0),
+        "last_ticket_at": last_ticket_at.isoformat() if last_ticket_at else None,
+    } for channel_name, ticket_count, last_ticket_at in ticket_rows]
+
+    return {
+        "access_scope": "platform_owner",
+        "telemetry_status": "available",
+        "data_source": "integrations + channels + tickets",
+        "measurement_type": "stored_configuration_and_ticket_activity",
+        "observed_at": now.isoformat(),
+        "window": {"days": days, "from": since.isoformat(), "to": now.isoformat()},
+        "summary": {
+            "integration_count": int(integration_totals[0] or 0),
+            "integration_type_status_groups": len(groups),
+            "tenants_with_integrations": int(integration_totals[1] or 0),
+            "channel_catalogue_count": len(channels),
+            "active_channel_catalogue_count": sum(1 for item in channels if item["catalogue_active"]),
+            "tickets_seen_in_window": sum(item["ticket_count"] for item in ticket_activity),
+            "channels_with_ticket_activity": len(ticket_activity),
+        },
+        "integration_groups": groups,
+        "channels": channels,
+        "ticket_activity_by_channel": ticket_activity,
+        "integration_status_note": (
+            "Integration status and last_sync are stored fields. They are not a live "
+            "credential test or proof that an external provider is reachable now."
+        ),
+        "channel_activity_note": (
+            "Ticket counts show recorded ticket intake by channel. They do not measure "
+            "message delivery success or Socket.IO event delivery."
+        ),
+        "health_check_note": (
+            "The latest integration test outcome is currently stored inside the general "
+            "settings JSON field. This endpoint deliberately does not read that field."
+        ),
         "mutations_enabled": False,
     }
 

@@ -65,7 +65,7 @@ GRANT SELECT (id, name, subscription_status)
     ON TABLE public.companies TO shobh_control_room_reader;
 GRANT SELECT (id, is_active)
     ON TABLE public.users TO shobh_control_room_reader;
-GRANT SELECT (id, status, created_at)
+GRANT SELECT (id, status, created_at, channel)
     ON TABLE public.tickets TO shobh_control_room_reader;
 GRANT SELECT (id, company_id, agent_name, agent_role, domain, status, superglue_tool_status, approval_required, created_at)
     ON TABLE public.ai_agent_assignments TO shobh_control_room_reader;
@@ -97,8 +97,12 @@ GRANT SELECT (id, company_id, conversation_id, channel, overall_pass, score, fla
     ON TABLE public.qa_report_card TO shobh_control_room_reader;
 
 -- Integration inventory state only; no encrypted credentials/settings/error details.
-GRANT SELECT (id, integration_type, status, last_sync, updated_at)
+GRANT SELECT (id, company_id, integration_type, name, status, last_sync, updated_at)
     ON TABLE public.integrations TO shobh_control_room_reader;
+
+-- Global channel catalogue only; no customer messages or channel credentials.
+GRANT SELECT (id, name, channel_type, is_active, created_at)
+    ON TABLE public.channels TO shobh_control_room_reader;
 
 -- Audit identifiers/action metadata only; no old/new values or network metadata.
 GRANT SELECT (id, company_id, actor_id, actor_type, action, resource_type, resource_id, created_at)

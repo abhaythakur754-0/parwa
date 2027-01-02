@@ -39,6 +39,7 @@ _REQUIRED_PRIVILEGES = (
     "has_column_privilege(current_user, 'public.tickets', 'id', 'SELECT')",
     "has_column_privilege(current_user, 'public.tickets', 'status', 'SELECT')",
     "has_column_privilege(current_user, 'public.tickets', 'created_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.tickets', 'channel', 'SELECT')",
     "has_column_privilege(current_user, 'public.ai_agent_assignments', 'id', 'SELECT')",
     "has_column_privilege(current_user, 'public.ai_agent_assignments', 'company_id', 'SELECT')",
     "has_column_privilege(current_user, 'public.ai_agent_assignments', 'agent_name', 'SELECT')",
@@ -69,7 +70,9 @@ _REQUIRED_PRIVILEGES = (
     "has_column_privilege(current_user, 'public.qa_scores', 'overall', 'SELECT')",
     "has_column_privilege(current_user, 'public.qa_scores', 'created_at', 'SELECT')",
     "has_column_privilege(current_user, 'public.integrations', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.integrations', 'company_id', 'SELECT')",
     "has_column_privilege(current_user, 'public.integrations', 'integration_type', 'SELECT')",
+    "has_column_privilege(current_user, 'public.integrations', 'name', 'SELECT')",
     "has_column_privilege(current_user, 'public.integrations', 'status', 'SELECT')",
     "has_column_privilege(current_user, 'public.integrations', 'last_sync', 'SELECT')",
     "has_column_privilege(current_user, 'public.integrations', 'updated_at', 'SELECT')",
@@ -87,6 +90,11 @@ _REQUIRED_PRIVILEGES = (
     "has_column_privilege(current_user, 'public.transactions', 'status', 'SELECT')",
     "has_column_privilege(current_user, 'public.transactions', 'transaction_type', 'SELECT')",
     "has_column_privilege(current_user, 'public.transactions', 'created_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.channels', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.channels', 'name', 'SELECT')",
+    "has_column_privilege(current_user, 'public.channels', 'channel_type', 'SELECT')",
+    "has_column_privilege(current_user, 'public.channels', 'is_active', 'SELECT')",
+    "has_column_privilege(current_user, 'public.channels', 'created_at', 'SELECT')",
     "has_column_privilege(current_user, 'public.qa_report_card', 'id', 'SELECT')",
     "has_column_privilege(current_user, 'public.qa_report_card', 'company_id', 'SELECT')",
     "has_column_privilege(current_user, 'public.qa_report_card', 'conversation_id', 'SELECT')",
@@ -146,12 +154,13 @@ _READER_VERIFICATION_SQL = f"""SELECT
                   c.relname IN ('platform_operation_runs', 'platform_operation_events')
                   OR (c.relname = 'companies' AND a.attname IN ('id', 'name', 'subscription_status'))
                   OR (c.relname = 'users' AND a.attname IN ('id', 'is_active'))
-                  OR (c.relname = 'tickets' AND a.attname IN ('id', 'status', 'created_at'))
+                  OR (c.relname = 'tickets' AND a.attname IN ('id', 'status', 'created_at', 'channel'))
                   OR (c.relname = 'ai_agent_assignments' AND a.attname IN ('id', 'company_id', 'agent_name', 'agent_role', 'domain', 'status', 'superglue_tool_status', 'approval_required', 'created_at'))
                   OR (c.relname = 'agents' AND a.attname IN ('id', 'variant', 'status', 'capacity_used', 'capacity_max', 'tickets_resolved'))
                   OR (c.relname = 'model_usage_logs' AND a.attname IN ('id', 'provider_name', 'model_name', 'input_tokens', 'output_tokens', 'latency_ms', 'status', 'created_at'))
                   OR (c.relname = 'qa_scores' AND a.attname IN ('id', 'accuracy', 'tone', 'completeness', 'overall', 'created_at'))
-                  OR (c.relname = 'integrations' AND a.attname IN ('id', 'integration_type', 'status', 'last_sync', 'updated_at'))
+                  OR (c.relname = 'integrations' AND a.attname IN ('id', 'company_id', 'integration_type', 'name', 'status', 'last_sync', 'updated_at'))
+                  OR (c.relname = 'channels' AND a.attname IN ('id', 'name', 'channel_type', 'is_active', 'created_at'))
                   OR (c.relname = 'audit_trail' AND a.attname IN ('id', 'company_id', 'actor_id', 'actor_type', 'action', 'resource_type', 'resource_id', 'created_at'))
                   OR (c.relname = 'transactions' AND a.attname IN ('id', 'amount', 'currency', 'status', 'transaction_type', 'created_at'))
                   OR (c.relname = 'qa_report_card' AND a.attname IN ('id', 'company_id', 'conversation_id', 'channel', 'overall_pass', 'score', 'flagged', 'flag_reasons_json', 'officer_status', 'officer_verdict', 'officer_score', 'created_at'))

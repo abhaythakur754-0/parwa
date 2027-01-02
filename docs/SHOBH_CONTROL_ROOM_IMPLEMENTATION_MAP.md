@@ -3,7 +3,7 @@
 **Status:** Implementation in progress — owner-only telemetry, Command Center, filtered Live Operations, agent monitoring, Platform Insights, Quality & Evaluations and read-only Models & AI Providers inventory are in place; live provider health and costs remain outstanding.
 **Repository:** `abhaythakur754-0/parwa`  
 **Branch:** `main`  
-**Reviewed main commit:** `b0a0d6b37a16584c5c46015f199c88550a822fb2`
+**Reviewed main commit:** `2050dfbfc72651722238b18ad697bc5f302329b4`
 **Date:** 2 January 2027  
 **Purpose:** A private, owner-only operations console for observing, diagnosing, controlling and safely recovering the whole SHOBH platform.
 
@@ -20,6 +20,7 @@
 - Platform Insights aggregates existing durable usage, legacy QA scores, configured agents, integrations, audit metadata and transaction totals without claiming live provider availability, costs or incident health.
 - Quality & Evaluations reads `qa_report_card` summary fields, separates deterministic CLARA outcomes from model-judged officer reviews and excludes customer excerpts, evidence/checklists and officer notes.
 - Models & AI Providers reads the global provider catalogue, safe aggregate tenant configuration counts and stored model-usage samples. Live health, circuit state, token provenance, usage-log completeness and model costs remain explicitly unknown.
+- Integrations & Channels aggregates stored integration status and last-sync fields, the global channel catalogue and ticket intake by channel. The platform reader excludes credentials, settings JSON, webhook secrets and free-form integration errors; live delivery/connection health remains uninstrumented.
 - A separate read-only platform-wide PostgreSQL connection. Production access requires dedicated reader/login roles and verification of role attributes, grants and read-only transaction mode. SQLite remains available for local/CI tests.
 
 ### Production setup and verification boundaries
@@ -503,6 +504,13 @@ Do not let the owner manually edit a historical grade. Corrections should create
 ### Screen 07 — Integrations & Channels
 
 **Owner question:** Can SHOBH reliably read from and act through the integrations customers have connected?
+
+**Implemented initial owner view**
+
+- `GET /api/admin/control-room/integrations` and `/admin/control-room/integrations` show integration type/status aggregates, distinct tenant counts, stored last-sync/config-update timestamps, the global channel registry and ticket intake by channel.
+- The platform reader accesses only `Integration.company_id`, type, name, status and timestamps, `Channel` catalogue metadata, and `Ticket.channel` plus the ticket count fields needed for aggregation.
+- Encrypted integration credentials, the free-form `settings` JSON (which currently contains health-check metadata), webhook secrets, endpoints and free-form error messages are excluded.
+- Stored integration status and ticket channel volume are not live connection checks or outbound delivery success measurements.
 
 **Existing sources**
 
@@ -1301,3 +1309,10 @@ The endpoint reports deterministic CLARA checks separately from the LLM officer'
 The owner-only \`GET /api/admin/control-room/models\` endpoint and \`/admin/control-room/models\` page read \`APIProvider\`, safe aggregate columns from \`ServiceConfig\`, and recorded rows from \`ModelUsageLog\`. The platform reader does not receive encrypted credentials, endpoints, provider settings or free-form usage error messages.
 
 This is an inventory and recorded-usage view, not a live provider-health dashboard. The existing provider pool and circuit-breaker state are in-memory, and durable model-usage writer coverage has not been proven complete. Token provenance, latency percentiles and model pricing are not stored in a verifiable rate-card schema, so these remain explicitly unknown.
+
+
+### Integrations & Channels incremental delivery
+
+The owner-only \`GET /api/admin/control-room/integrations\` endpoint and \`/admin/control-room/integrations\` page aggregate \`Integration\`, \`Channel\` and \`Ticket\` records. The reader grants only integration identifiers/company/type/name/status/timestamps, channel catalogue metadata and ticket channel attribution; it does not read credentials, settings JSON, endpoints, webhook secrets or free-form error text.
+
+The current integration service stores health-check metadata inside the general \`Integration.settings\` JSON. That field is intentionally not queried by the Control Room. A separate normalized, append-only integration health event record is required before reliable test history or live connection health can be presented.

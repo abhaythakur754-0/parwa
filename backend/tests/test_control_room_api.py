@@ -989,3 +989,146 @@ def test_models_dashboard_marks_missing_reader_as_unavailable():
     assert payload["model_usage"] is None
 
 
+
+
+def test_integration_inventory_uses_stored_metadata_and_ticket_channel_activity_only():
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.control_room import get_control_room_integrations
+    from database.base import Base
+    from database.models.core import Agent, Company, User
+    from database.models.integration import Integration
+    from database.models.tickets import Channel, Customer, Ticket
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine, tables=[
+        Company.__table__, User.__table__, Agent.__table__, Customer.__table__,
+        Ticket.__table__, Channel.__table__, Integration.__table__,
+    ])
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        with Session(engine) as db:
+            db.add_all([
+                Company(
+                    id="company-integration-a", name="Integration A",
+                    industry="software", subscription_tier="growth",
+                ),
+                Company(
+                    id="company-integration-b", name="Integration B",
+                    industry="software", subscription_tier="growth",
+                ),
+            ])
+            db.add_all([
+                Channel(
+                    id="channel-email", name="Email", channel_type="email",
+                    is_active=True,
+                ),
+                Channel(
+                    id="channel-chat", name="Web chat", channel_type="chat",
+                    is_active=True,
+                ),
+            ])
+            db.flush()
+            db.add_all([
+                Integration(
+                    id="integration-hubspot", company_id="company-integration-a",
+                    integration_type="hubspot", name="HubSpot CRM", status="active",
+                    credentials_encrypted="DO_NOT_RETURN_INTEGRATION_SECRET",
+                    settings='{"health_check":{"message":"DO_NOT_READ_SETTINGS_MESSAGE"}}',
+                    error_message="DO_NOT_RETURN_INTEGRATION_ERROR",
+                    last_sync=now - timedelta(hours=2), updated_at=now,
+                ),
+                Integration(
+                    id="integration-slack", company_id="company-integration-b",
+                    integration_type="slack", name="Slack", status="revocation_failed",
+                    credentials_encrypted="DO_NOT_RETURN_SECOND_SECRET",
+                    settings='{"token":"DO_NOT_READ_SETTINGS_TOKEN"}',
+                    error_message="DO_NOT_RETURN_SECOND_ERROR",
+                    last_sync=None, updated_at=now - timedelta(days=1),
+                ),
+            ])
+            db.add_all([
+                Ticket(
+                    id="ticket-email-1", company_id="company-integration-a",
+                    channel="email", status="open", created_at=now,
+                ),
+                Ticket(
+                    id="ticket-email-2", company_id="company-integration-a",
+                    channel="email", status="resolved", created_at=now - timedelta(hours=1),
+                ),
+                Ticket(
+                    id="ticket-chat-1", company_id="company-integration-b",
+                    channel="chat", status="open", created_at=now - timedelta(hours=2),
+                ),
+            ])
+            db.commit()
+
+            payload = get_control_room_integrations(
+                Response(), SimpleNamespace(), db, days=30,
+            )
+
+        assert payload["telemetry_status"] == "available"
+        assert payload["data_source"] == "integrations + channels + tickets"
+        assert payload["summary"] == {
+            "integration_count": 2,
+            "integration_type_status_groups": 2,
+            "tenants_with_integrations": 2,
+            "channel_catalogue_count": 2,
+            "active_channel_catalogue_count": 2,
+            "tickets_seen_in_window": 3,
+            "channels_with_ticket_activity": 2,
+        }
+        hubspot = next(
+            item for item in payload["integration_groups"]
+            if item["integration_type"] == "hubspot"
+        )
+        assert hubspot["stored_status"] == "active"
+        assert hubspot["integration_count"] == 1
+        assert hubspot["tenant_count"] == 1
+        assert hubspot["last_sync_recorded_at"] is not None
+        assert {item["channel"] for item in payload["ticket_activity_by_channel"]} == {"email", "chat"}
+        assert payload["health_check_note"].startswith("The latest integration test outcome")
+
+        rendered = json.dumps(payload)
+        for sensitive in (
+            "DO_NOT_RETURN_INTEGRATION_SECRET",
+            "DO_NOT_RETURN_INTEGRATION_ERROR",
+            "DO_NOT_RETURN_SECOND_SECRET",
+            "DO_NOT_RETURN_SECOND_ERROR",
+            "DO_NOT_READ_SETTINGS_MESSAGE",
+            "DO_NOT_READ_SETTINGS_TOKEN",
+        ):
+            assert sensitive not in rendered
+        assert "credentials_encrypted" not in rendered
+        assert "settings" not in rendered
+        assert "error_message" not in rendered
+    finally:
+        engine.dispose()
+
+
+def test_integration_inventory_marks_missing_platform_reader_as_unavailable():
+    response = Response()
+    payload = _ledger_unavailable(
+        response,
+        None,
+        "integrations",
+        "platform_reader_not_configured_or_unavailable",
+    )
+
+    assert response.status_code == 503
+    assert payload["telemetry_status"] == "unavailable"
+    assert payload["data_source"] == "integrations + channels + tickets"
+    assert payload["summary"] is None
+    assert payload["integration_groups"] is None
+    assert payload["channels"] is None
+    assert payload["ticket_activity_by_channel"] is None
+
+
