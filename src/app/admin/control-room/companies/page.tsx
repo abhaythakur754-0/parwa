@@ -81,10 +81,14 @@ export default async function ControlRoomCompaniesPage({ searchParams }: { searc
   const params = await searchParams;
   const search = first(params.search);
   const subscriptionStatus = first(params.subscription_status);
+  const requestedPage = Number.parseInt(first(params.page) || '1', 10);
+  const requestedPageSize = Number.parseInt(first(params.per_page) || '25', 10);
+  const page = Number.isFinite(requestedPage) ? Math.max(1, requestedPage) : 1;
+  const perPage = Number.isFinite(requestedPageSize) ? Math.min(100, Math.max(1, requestedPageSize)) : 25;
   const token = (await cookies()).get('parwa_at')?.value;
   if (!token) redirect('/login');
 
-  const query = new URLSearchParams({ page: '1', per_page: '100' });
+  const query = new URLSearchParams({ page: String(page), per_page: String(perPage) });
   if (search.trim()) query.set('search', search.trim());
   if (subscriptionStatus.trim()) query.set('subscription_status', subscriptionStatus.trim());
 
@@ -111,6 +115,16 @@ export default async function ControlRoomCompaniesPage({ searchParams }: { searc
 
   const summary = payload.summary;
   const companies = payload.telemetry_status === 'available' ? payload.items || [] : [];
+  const total = payload.total ?? 0;
+  const currentPage = payload.page ?? page;
+  const currentPageSize = payload.per_page ?? perPage;
+  const totalPages = Math.max(1, Math.ceil(total / currentPageSize));
+  const pageHref = (targetPage: number) => {
+    const next = new URLSearchParams({ page: String(targetPage), per_page: String(currentPageSize) });
+    if (search.trim()) next.set('search', search.trim());
+    if (subscriptionStatus.trim()) next.set('subscription_status', subscriptionStatus.trim());
+    return '/admin/control-room/companies?' + next.toString();
+  };
 
   return (
     <main className="min-h-screen bg-[#2C2C31] px-5 py-8 text-[#E4E4E7] sm:px-8">
@@ -132,6 +146,11 @@ export default async function ControlRoomCompaniesPage({ searchParams }: { searc
             </label>
             <label className="min-w-[180px] text-xs text-[#A1A1AA]">Stored subscription status
               <input name="subscription_status" defaultValue={subscriptionStatus} placeholder="e.g. active, suspended" className="mt-1 w-full rounded-md border border-[#3A3A40] bg-[#2C2C31] px-3 py-2 text-sm" />
+            </label>
+            <label className="min-w-[120px] text-xs text-[#A1A1AA]">Rows per page
+              <select name="per_page" defaultValue={String(perPage)} className="mt-1 w-full rounded-md border border-[#3A3A40] bg-[#2C2C31] px-3 py-2 text-sm">
+                <option value="25">25</option><option value="50">50</option><option value="100">100</option>
+              </select>
             </label>
             <button type="submit" className="rounded-md border border-[#A1A1AA] px-4 py-2 text-xs font-semibold hover:bg-[#3A3A40]">Apply</button>
             <Link href="/admin/control-room/companies" className="rounded-md border border-[#3A3A40] px-4 py-2 text-xs text-[#A1A1AA] hover:bg-[#3A3A40]">Clear</Link>
@@ -207,6 +226,13 @@ export default async function ControlRoomCompaniesPage({ searchParams }: { searc
               </div>
               {companies.length === 0 ? <p className="p-6 text-sm text-[#A1A1AA]">No companies match this search and subscription filter.</p> : null}
             </section>
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 text-xs text-[#A1A1AA]">
+              <span>{formatNumber(total)} companies · page {currentPage} of {totalPages} · {currentPageSize} per page</span>
+              <div className="flex gap-2">
+                {currentPage > 1 ? <Link href={pageHref(currentPage - 1)} className="rounded-md border border-[#71717A] px-3 py-2 hover:bg-[#3A3A40]">Previous</Link> : null}
+                {currentPage < totalPages ? <Link href={pageHref(currentPage + 1)} className="rounded-md border border-[#71717A] px-3 py-2 hover:bg-[#3A3A40]">Next</Link> : null}
+              </div>
+            </div>
           </>
         )}
 

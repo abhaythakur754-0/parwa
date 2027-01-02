@@ -1559,4 +1559,32 @@ def test_infrastructure_dashboard_marks_queue_metrics_unknown_without_reader(mon
     assert payload["queue_metrics"]["data"] is None
     assert payload["mutations_enabled"] is False
 
+def test_company_directory_uses_explicit_reader_column_allowlist():
+    import inspect
+
+    from app.api.control_room import list_control_room_companies
+
+    source = inspect.getsource(list_control_room_companies)
+    assert "db.query(Company)" not in source
+    for forbidden in (
+        "Company.paddle_customer_id",
+        "Company.paddle_subscription_id",
+        "Company.updated_at",
+    ):
+        assert forbidden not in source
+    for required in (
+        'Company.id.label("company_id")',
+        'Company.name.label("name")',
+        'Company.industry.label("industry")',
+        'Company.subscription_tier.label("subscription_tier")',
+        'Company.subscription_status.label("subscription_status")',
+        'Company.mode.label("mode")',
+        'Company.created_at.label("created_at")',
+        'Company.is_trial.label("is_trial")',
+        'Company.trial_started_at.label("trial_started_at")',
+        'Company.trial_ends_at.label("trial_ends_at")',
+        'Company.trial_tickets_used.label("trial_tickets_used")',
+    ):
+        assert required in source
+
 

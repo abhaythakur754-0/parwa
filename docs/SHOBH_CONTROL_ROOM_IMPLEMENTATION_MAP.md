@@ -3,7 +3,7 @@
 **Status:** Implementation in progress — owner-only telemetry, Command Center, filtered Live Operations, agent monitoring, Platform Insights, Quality & Evaluations, Models & AI Providers, Integrations & Channels, Companies & Accounts and Infrastructure & Queues are in place; host-resource history, durable DLQ analytics and live provider health/costs remain outstanding.
 **Repository:** `abhaythakur754-0/parwa`  
 **Branch:** `main`  
-**Reviewed main commit:** `4ef5420ed7d38d22291c2722c63524dac45afb73`
+**Reviewed main commit:** `5de71479e8eb8d1a23d3071c814aa993cd3a82a0`
 **Date:** 2 January 2027  
 **Purpose:** A private, owner-only operations console for observing, diagnosing, controlling and safely recovering the whole SHOBH platform.
 
@@ -1346,3 +1346,7 @@ The endpoint returns no user identity, customer data, ticket content, payment-pr
 The owner-only \`GET /api/admin/control-room/infrastructure\` endpoint and \`/admin/control-room/infrastructure\` page perform live point-in-time database, Redis and Celery probes, then aggregate only status/timestamp/retry fields from \`jarvis_message_queue\` and durable status/start fields from \`platform_operation_runs\`.
 
 The dedicated reader is granted only \`id\`, \`status\`, \`queued_at\`, \`processing_started_at\`, \`completed_at\` and \`retry_count\` from the Jarvis queue. No queue content, response, user/session ID, worker ID or error payload is accessible. These probes do not create uptime history; host resource metrics and a durable, reader-safe DLQ remain future work.
+
+### Production-hardening follow-up — Companies & Accounts
+
+The Companies endpoint selects only the approved company columns rather than hydrating the full \`Company\` ORM entity. This is required for PostgreSQL deployments using the Control Room's column-scoped platform reader: billing-provider identifiers and unrelated tenant fields remain inaccessible. The owner UI honours the API's page/per-page contract and provides bounded 25/50/100-row pagination, preserving active search and subscription filters.

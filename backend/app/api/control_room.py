@@ -1060,7 +1060,22 @@ def list_control_room_companies(
     since = now - timedelta(days=30)
     since_db = since.replace(tzinfo=None)
     try:
-        base = db.query(Company)
+        # Do not hydrate the Company ORM entity: the dedicated production reader
+        # has column-level grants and must never select billing identifiers or other
+        # unrelated tenant metadata.
+        base = db.query(
+            Company.id.label("company_id"),
+            Company.name.label("name"),
+            Company.industry.label("industry"),
+            Company.subscription_tier.label("subscription_tier"),
+            Company.subscription_status.label("subscription_status"),
+            Company.mode.label("mode"),
+            Company.created_at.label("created_at"),
+            Company.is_trial.label("is_trial"),
+            Company.trial_started_at.label("trial_started_at"),
+            Company.trial_ends_at.label("trial_ends_at"),
+            Company.trial_tickets_used.label("trial_tickets_used"),
+        )
         if search:
             search_value = search.strip()
             if search_value:
@@ -1141,21 +1156,23 @@ def list_control_room_companies(
 
     items = []
     for (
-        company, users, active_users, tickets_30d, open_backlog, open_sla_breached,
+        company_id, company_name, industry, subscription_tier, subscription_status,
+        mode, created_at, is_trial, trial_started_at, trial_ends_at, trial_tickets_used,
+        users, active_users, tickets_30d, open_backlog, open_sla_breached,
         high_priority_backlog, agents, active_agents, resolved_counter, integrations,
     ) in rows:
         items.append({
-            "company_id": company.id,
-            "name": company.name,
-            "industry": company.industry,
-            "subscription_tier": company.subscription_tier,
-            "subscription_status": company.subscription_status,
-            "mode": company.mode,
-            "created_at": company.created_at.isoformat() if company.created_at else None,
-            "is_trial": bool(company.is_trial),
-            "trial_started_at": company.trial_started_at.isoformat() if company.trial_started_at else None,
-            "trial_ends_at": company.trial_ends_at.isoformat() if company.trial_ends_at else None,
-            "trial_tickets_used": int(company.trial_tickets_used or 0),
+            "company_id": company_id,
+            "name": company_name,
+            "industry": industry,
+            "subscription_tier": subscription_tier,
+            "subscription_status": subscription_status,
+            "mode": mode,
+            "created_at": created_at.isoformat() if created_at else None,
+            "is_trial": bool(is_trial),
+            "trial_started_at": trial_started_at.isoformat() if trial_started_at else None,
+            "trial_ends_at": trial_ends_at.isoformat() if trial_ends_at else None,
+            "trial_tickets_used": int(trial_tickets_used or 0),
             "users": {
                 "total": int(users or 0),
                 "active": int(active_users or 0),
