@@ -171,9 +171,18 @@ async def trigger_build(
     if not analysis:
         raise HTTPException(status_code=404, detail="No CRM analysis found. Run analysis first.")
 
+    # Only a final response from the external CRM Analyser may seed an agent
+    # build. Older/fallback records must be re-analysed before they are used.
+    analysis_profile = analysis.data_profile if isinstance(analysis.data_profile, dict) else {}
+    if analysis_profile.get("crm_analyser_completed") is not True:
+        raise HTTPException(
+            status_code=409,
+            detail="A completed CRM Analyser result is required before building agents. Run the analysis again.",
+        )
+
     # CRM analysis stores integration recommendations separately from the
     # support agents required to handle ticket capabilities.
-    recommendations = (analysis.data_profile or {}).get("recommended_agents") or []
+    recommendations = analysis_profile.get("recommended_agents") or []
     if not isinstance(recommendations, list) or not recommendations:
         recommendations = [
             {"name": name, "capabilities": capabilities, "priority": "medium"}
