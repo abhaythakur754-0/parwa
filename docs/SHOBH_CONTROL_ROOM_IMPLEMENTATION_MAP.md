@@ -1,9 +1,9 @@
 # SHOBH Control Room — Detailed Implementation Map
 
-**Status:** Implementation in progress — owner-only telemetry, Command Center, filtered Live Operations, agent monitoring and Platform Insights are in place; Quality & Evaluations is being added as a separate read-only view.
+**Status:** Implementation in progress — owner-only telemetry, Command Center, filtered Live Operations, agent monitoring, Platform Insights, Quality & Evaluations and read-only Models & AI Providers inventory are in place; live provider health and costs remain outstanding.
 **Repository:** `abhaythakur754-0/parwa`  
 **Branch:** `main`  
-**Reviewed main commit:** `ea7162d2835b494caaa5585857f3458cdc5dc1ae`
+**Reviewed main commit:** `b0a0d6b37a16584c5c46015f199c88550a822fb2`
 **Date:** 2 January 2027  
 **Purpose:** A private, owner-only operations console for observing, diagnosing, controlling and safely recovering the whole SHOBH platform.
 
@@ -19,6 +19,7 @@
 - Agent Monitoring reads actual `ai_agent_assignments` records and durable pipeline executions attributed to the selected agent. Runtime health is explicitly not instrumented, and mutation controls remain disabled.
 - Platform Insights aggregates existing durable usage, legacy QA scores, configured agents, integrations, audit metadata and transaction totals without claiming live provider availability, costs or incident health.
 - Quality & Evaluations reads `qa_report_card` summary fields, separates deterministic CLARA outcomes from model-judged officer reviews and excludes customer excerpts, evidence/checklists and officer notes.
+- Models & AI Providers reads the global provider catalogue, safe aggregate tenant configuration counts and stored model-usage samples. Live health, circuit state, token provenance, usage-log completeness and model costs remain explicitly unknown.
 - A separate read-only platform-wide PostgreSQL connection. Production access requires dedicated reader/login roles and verification of role attributes, grants and read-only transaction mode. SQLite remains available for local/CI tests.
 
 ### Production setup and verification boundaries
@@ -30,7 +31,7 @@
 
 ### Not implemented yet
 
-Agent runtime health/heartbeat and control actions, provider/model availability and cost telemetry, full company/account profiles, integration/channel health checks, infrastructure and queue probes, durable incidents and recovery workflows, usage/cost analytics, security/audit history and global platform configuration remain roadmap work. They must use real sources and explicit evidence/freshness labels, not mock cards.
+Agent runtime health/heartbeat and control actions, live provider health/failover state and cost telemetry, full company/account profiles, integration/channel health checks, infrastructure and queue probes, durable incidents and recovery workflows, usage/cost analytics, security/audit history and global platform configuration remain roadmap work. They must use real sources and explicit evidence/freshness labels, not mock cards.
 
 ---
 
@@ -451,6 +452,13 @@ Do not let the owner manually edit a historical grade. Corrections should create
 - Tenant provider configuration: `ServiceConfig` in `ai_pipeline.py`.
 - Existing platform provider catalogue APIs: `backend/app/api/admin.py` — `/api/admin/api-providers`.
 - Provider debug endpoint: `backend/app/api/debug.py` — `/provider-pool`, inside the development-only debug router.
+
+**Implemented initial owner view**
+
+- `GET /api/admin/control-room/models` and `/admin/control-room/models` expose the global provider catalogue, safe aggregate counts of tenant `ServiceConfig` rows, and model-usage rows recorded in `ModelUsageLog`.
+- The platform reader receives only catalogue metadata and configuration columns needed for counts. Encrypted keys, secrets, endpoints and provider settings are not granted.
+- Recorded usage is labelled as sampled/incompletely verified. The existing schema cannot prove every call was captured or distinguish provider-reported tokens from estimates.
+- Runtime health and circuit/cooldown state remain unavailable because the pool and failover manager are process-local. No live health or failover state is fabricated.
 
 **Current limitations**
 
@@ -1286,3 +1294,10 @@ Provider availability, true agent health, live integration tests, authoritative 
 The owner-only \`GET /api/admin/control-room/quality\` endpoint and \`/admin/control-room/quality\` page use the separately stored \`qa_report_card\` model, not the legacy \`qa_scores\` table used by Platform Insights. Alembic migration \`060_qa_report_card\` creates the missing table and tenant RLS policies. The platform reader is granted only the IDs, company/channel, deterministic score/pass, flagged status, approved flag-reason JSON, officer status/verdict/score and timestamp columns.
 
 The endpoint reports deterministic CLARA checks separately from the LLM officer's model-judged review. It allowlists fixed reason codes and does not select customer excerpts, evidence payloads, checklists or free-form officer notes. These metrics do not establish factual accuracy. The setup SQL must be applied only after migration 060 has been applied.
+
+
+### Models & AI Providers incremental delivery
+
+The owner-only \`GET /api/admin/control-room/models\` endpoint and \`/admin/control-room/models\` page read \`APIProvider\`, safe aggregate columns from \`ServiceConfig\`, and recorded rows from \`ModelUsageLog\`. The platform reader does not receive encrypted credentials, endpoints, provider settings or free-form usage error messages.
+
+This is an inventory and recorded-usage view, not a live provider-health dashboard. The existing provider pool and circuit-breaker state are in-memory, and durable model-usage writer coverage has not been proven complete. Token provenance, latency percentiles and model pricing are not stored in a verifiable rate-card schema, so these remain explicitly unknown.

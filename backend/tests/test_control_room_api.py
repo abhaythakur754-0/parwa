@@ -825,3 +825,167 @@ def test_agent_inventory_marks_missing_platform_reader_as_unavailable():
     assert payload["total"] is None
     assert payload["data_source"] == "ai_agent_assignments + platform_operation_runs"
 
+
+
+def test_models_dashboard_aggregates_catalogue_configuration_and_recorded_usage_safely():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.control_room import get_control_room_models
+    from database.base import Base
+    from database.models.ai_pipeline import APIProvider, ModelUsageLog, ServiceConfig
+    from database.models.core import Agent, Company, User
+    from database.models.tickets import Customer, Ticket
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine, tables=[
+        Company.__table__, User.__table__, Agent.__table__, Customer.__table__,
+        Ticket.__table__, APIProvider.__table__, ServiceConfig.__table__,
+        ModelUsageLog.__table__,
+    ])
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        with Session(engine) as db:
+            db.add_all([
+                Company(
+                    id="company-model-a", name="Model A", industry="software",
+                    subscription_tier="growth",
+                ),
+                Company(
+                    id="company-model-b", name="Model B", industry="software",
+                    subscription_tier="growth",
+                ),
+            ])
+            db.add_all([
+                APIProvider(
+                    id="provider-groq", name="Groq", provider_type="llm",
+                    is_active=True,
+                ),
+                APIProvider(
+                    id="provider-mistral", name="Mistral", provider_type="llm",
+                    is_active=False,
+                ),
+            ])
+            db.flush()
+            db.add_all([
+                ServiceConfig(
+                    id="config-groq-a", provider_id="provider-groq",
+                    company_id="company-model-a", is_active=True,
+                    api_key_encrypted="DO_NOT_RETURN_GROQ_SECRET",
+                    api_secret_encrypted="DO_NOT_RETURN_GROQ_API_SECRET",
+                ),
+                ServiceConfig(
+                    id="config-groq-b", provider_id="provider-groq",
+                    company_id="company-model-b", is_active=False,
+                    api_key_encrypted="DO_NOT_RETURN_SECOND_SECRET",
+                ),
+                ServiceConfig(
+                    id="config-unlinked", provider_id=None,
+                    company_id="company-model-b", is_active=True,
+                    api_key_encrypted="DO_NOT_RETURN_UNLINKED_SECRET",
+                ),
+            ])
+            db.add_all([
+                ModelUsageLog(
+                    id="usage-groq-success", company_id="company-model-a",
+                    provider_name="groq", model_name="llama-test",
+                    input_tokens=100, output_tokens=50, latency_ms=200,
+                    status="success", created_at=now,
+                    error_message="DO_NOT_RETURN_ERROR_MESSAGE",
+                ),
+                ModelUsageLog(
+                    id="usage-groq-timeout", company_id="company-model-a",
+                    provider_name="groq", model_name="llama-test",
+                    input_tokens=120, output_tokens=0, latency_ms=400,
+                    status="timeout", created_at=now,
+                    error_message="DO_NOT_RETURN_SECOND_ERROR",
+                ),
+                ModelUsageLog(
+                    id="usage-mistral-success", company_id="company-model-b",
+                    provider_name="mistral", model_name="mistral-test",
+                    input_tokens=80, output_tokens=40, latency_ms=None,
+                    status="success", created_at=now,
+                ),
+            ])
+            db.commit()
+
+            payload = get_control_room_models(
+                Response(), SimpleNamespace(), db, days=30,
+            )
+
+        assert payload["telemetry_status"] == "available"
+        assert payload["data_source"] == "api_providers + service_configs + model_usage_logs"
+        summary = payload["summary"]
+        assert summary == {
+            "provider_catalogue_count": 2,
+            "catalogue_active_count": 1,
+            "stored_configuration_count": 3,
+            "active_stored_configuration_count": 2,
+            "unlinked_configuration_count": 1,
+            "unlinked_active_configuration_count": 1,
+            "unmatched_configuration_count": 0,
+            "unmatched_active_configuration_count": 0,
+            "configured_tenant_count": 2,
+            "recorded_call_count": 3,
+            "model_count_with_recorded_usage": 2,
+        }
+        groq = next(item for item in payload["providers"] if item["name"] == "Groq")
+        assert groq["catalogue_active"] is True
+        assert groq["stored_configurations"] == {
+            "total": 2, "active": 1, "inactive": 1, "tenant_count": 2,
+        }
+        assert groq["runtime_health"] == "not_instrumented"
+
+        llama = next(item for item in payload["model_usage"] if item["model_name"] == "llama-test")
+        assert llama["recorded_calls"] == 2
+        assert llama["status_counts"] == [
+            {"status": "success", "count": 1},
+            {"status": "timeout", "count": 1},
+        ]
+        assert llama["stored_input_tokens"] == 220
+        assert llama["stored_output_tokens"] == 50
+        assert llama["average_latency_ms"] == 300.0
+        assert llama["latency_sample_count"] == 2
+        assert llama["token_source_status"] == "not_recorded_by_schema"
+        assert payload["coverage"]["completeness"] == "unverified"
+        assert payload["runtime_health"]["status"] == "not_instrumented"
+
+        rendered = json.dumps(payload)
+        for sensitive in (
+            "DO_NOT_RETURN_GROQ_SECRET",
+            "DO_NOT_RETURN_GROQ_API_SECRET",
+            "DO_NOT_RETURN_SECOND_SECRET",
+            "DO_NOT_RETURN_UNLINKED_SECRET",
+            "DO_NOT_RETURN_ERROR_MESSAGE",
+            "DO_NOT_RETURN_SECOND_ERROR",
+        ):
+            assert sensitive not in rendered
+        assert "credentials_encrypted" not in rendered
+        assert "api_key_encrypted" not in rendered
+        assert "api_secret_encrypted" not in rendered
+    finally:
+        engine.dispose()
+
+
+def test_models_dashboard_marks_missing_reader_as_unavailable():
+    response = Response()
+    payload = _ledger_unavailable(
+        response,
+        None,
+        "models",
+        "platform_reader_not_configured_or_unavailable",
+    )
+
+    assert response.status_code == 503
+    assert payload["telemetry_status"] == "unavailable"
+    assert payload["data_source"] == "api_providers + service_configs + model_usage_logs"
+    assert payload["summary"] is None
+    assert payload["providers"] is None
+    assert payload["model_usage"] is None
+
+

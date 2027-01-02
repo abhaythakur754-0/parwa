@@ -17,7 +17,7 @@ from app.core.control_room_db import get_control_room_db
 from database.models.control_room import PlatformOperationEvent, PlatformOperationRun
 from database.models.core import Agent, Company, User
 from database.models.variant_engine import AIAgentAssignment
-from database.models.ai_pipeline import ModelUsageLog
+from database.models.ai_pipeline import APIProvider, ModelUsageLog, ServiceConfig
 from database.models.analytics import QAScore
 from database.models.billing import Transaction
 from database.models.integration import AuditTrail, Integration
@@ -80,6 +80,7 @@ def _ledger_unavailable(
         "run": "platform_operation_runs + platform_operation_events",
         "insights": "model_usage_logs, qa_scores, agents, integrations, audit_trail, transactions",
         "quality": "qa_report_card + companies",
+        "models": "api_providers + service_configs + model_usage_logs",
     }
     base = {
         "access_scope": "platform_owner",
@@ -103,13 +104,16 @@ def _ledger_unavailable(
             "ticket_counts": None,
             "observed_at": datetime.now(timezone.utc).isoformat(),
         }
-    if operation in ("operations", "agents", "quality"):
+    if operation in ("operations", "agents", "quality", "models"):
         payload = {**base, "items": None, "total": None, "page": None, "per_page": None}
-        if operation in ("agents", "quality"):
+        if operation in ("agents", "quality", "models"):
             payload["summary"] = None
         if operation == "quality":
             payload["by_channel"] = None
             payload["top_flag_reasons"] = None
+        if operation == "models":
+            payload["providers"] = None
+            payload["model_usage"] = None
         return payload
     return {**base, "run": None, "events": None}
 
@@ -700,6 +704,206 @@ def get_control_room_quality(
             "The report-card schema does not attribute these records to an agent, model or "
             "pipeline version, so those breakdowns are not available here."
         ),
+    }
+
+
+
+@router.get("/models", summary="Owner-only provider catalogue and recorded model usage")
+def get_control_room_models(
+    response: Response,
+    user: User = Depends(require_control_room_owner),
+    db: Optional[Session] = Depends(get_control_room_db),
+    days: int = Query(30, ge=1, le=365),
+) -> dict:
+    """Read stored provider configuration and usage; do not imply live health."""
+    response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(
+            response, None, "models",
+            "platform_reader_not_configured_or_unavailable",
+        )
+
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    since_db = since.replace(tzinfo=None)
+    try:
+        provider_rows = db.query(
+            APIProvider.id,
+            APIProvider.name,
+            APIProvider.provider_type,
+            APIProvider.is_active,
+            APIProvider.created_at,
+        ).order_by(APIProvider.provider_type.asc(), APIProvider.name.asc()).all()
+
+        config_rows = db.query(
+            ServiceConfig.provider_id.label("provider_id"),
+            func.count(ServiceConfig.id).label("configuration_count"),
+            func.sum(case((ServiceConfig.is_active.is_(True), 1), else_=0)).label("active_count"),
+            func.sum(case((ServiceConfig.is_active.is_(False), 1), else_=0)).label("inactive_count"),
+            func.count(func.distinct(ServiceConfig.company_id)).label("tenant_count"),
+        ).group_by(ServiceConfig.provider_id).all()
+
+        usage_rows = db.query(
+            ModelUsageLog.provider_name.label("provider_name"),
+            ModelUsageLog.model_name.label("model_name"),
+            ModelUsageLog.status.label("status"),
+            func.count(ModelUsageLog.id).label("recorded_calls"),
+            func.sum(ModelUsageLog.input_tokens).label("stored_input_tokens"),
+            func.sum(ModelUsageLog.output_tokens).label("stored_output_tokens"),
+            func.sum(ModelUsageLog.latency_ms).label("latency_total_ms"),
+            func.count(ModelUsageLog.latency_ms).label("latency_sample_count"),
+            func.max(ModelUsageLog.created_at).label("last_recorded_at"),
+        ).filter(
+            ModelUsageLog.created_at >= since_db,
+        ).group_by(
+            ModelUsageLog.provider_name,
+            ModelUsageLog.model_name,
+            ModelUsageLog.status,
+        ).order_by(
+            ModelUsageLog.provider_name.asc(),
+            ModelUsageLog.model_name.asc(),
+            ModelUsageLog.status.asc(),
+        ).all()
+        configured_tenants = db.query(
+            func.count(func.distinct(ServiceConfig.company_id))
+        ).scalar() or 0
+    except (SQLAlchemyError, RuntimeError):
+        return _ledger_unavailable(response, db, "models")
+
+    configs_by_provider: dict[str, dict[str, int]] = {}
+    unlinked_configurations = 0
+    unlinked_active_configurations = 0
+    for row in config_rows:
+        stats = {
+            "total": int(row.configuration_count or 0),
+            "active": int(row.active_count or 0),
+            "inactive": int(row.inactive_count or 0),
+            "tenant_count": int(row.tenant_count or 0),
+        }
+        if row.provider_id is None:
+            unlinked_configurations = stats["total"]
+            unlinked_active_configurations = stats["active"]
+        else:
+            configs_by_provider[str(row.provider_id)] = stats
+
+    providers = []
+    for provider_id, name, provider_type, catalogue_active, created_at in provider_rows:
+        config = configs_by_provider.get(str(provider_id), {
+            "total": 0, "active": 0, "inactive": 0, "tenant_count": 0,
+        })
+        providers.append({
+            "provider_id": provider_id,
+            "name": name,
+            "provider_type": provider_type,
+            "catalogue_active": bool(catalogue_active),
+            "created_at": created_at.isoformat() if created_at else None,
+            "stored_configurations": config,
+            "runtime_health": "not_instrumented",
+        })
+
+    usage_by_model: dict[tuple[str, str], dict] = {}
+    for row in usage_rows:
+        key = (str(row.provider_name), str(row.model_name))
+        entry = usage_by_model.setdefault(key, {
+            "provider_name": row.provider_name,
+            "model_name": row.model_name,
+            "token_source_status": "not_recorded_by_schema",
+            "recorded_calls": 0,
+            "status_counts": {},
+            "stored_input_tokens": 0,
+            "stored_output_tokens": 0,
+            "latency_total_ms": 0,
+            "latency_sample_count": 0,
+            "last_recorded_at": None,
+        })
+        count = int(row.recorded_calls or 0)
+        status_name = str(row.status or "unknown")
+        entry["recorded_calls"] += count
+        entry["status_counts"][status_name] = entry["status_counts"].get(status_name, 0) + count
+        entry["stored_input_tokens"] += int(row.stored_input_tokens or 0)
+        entry["stored_output_tokens"] += int(row.stored_output_tokens or 0)
+        entry["latency_total_ms"] += int(row.latency_total_ms or 0)
+        entry["latency_sample_count"] += int(row.latency_sample_count or 0)
+        if row.last_recorded_at and (
+            entry["last_recorded_at"] is None
+            or row.last_recorded_at > entry["last_recorded_at"]
+        ):
+            entry["last_recorded_at"] = row.last_recorded_at
+
+    models = []
+    for entry in usage_by_model.values():
+        latency_samples = entry.pop("latency_sample_count")
+        latency_total = entry.pop("latency_total_ms")
+        last_recorded_at = entry.pop("last_recorded_at")
+        models.append({
+            **entry,
+            "average_latency_ms": (
+                round(latency_total / latency_samples, 2)
+                if latency_samples else None
+            ),
+            "latency_sample_count": latency_samples,
+            "last_recorded_at": last_recorded_at.isoformat() if last_recorded_at else None,
+            "status_counts": [
+                {"status": status_name, "count": count}
+                for status_name, count in sorted(entry["status_counts"].items())
+            ],
+        })
+
+    catalogue_provider_ids = {str(row[0]) for row in provider_rows}
+    unmatched_configurations = sum(
+        stats["total"] for provider_id, stats in configs_by_provider.items()
+        if provider_id not in catalogue_provider_ids
+    )
+    unmatched_active_configurations = sum(
+        stats["active"] for provider_id, stats in configs_by_provider.items()
+        if provider_id not in catalogue_provider_ids
+    )
+    total_configurations = sum(item["total"] for item in configs_by_provider.values()) + unlinked_configurations
+    active_configurations = sum(item["active"] for item in configs_by_provider.values()) + unlinked_active_configurations
+    recorded_calls = sum(item["recorded_calls"] for item in models)
+
+    return {
+        "access_scope": "platform_owner",
+        "telemetry_status": "available",
+        "data_source": "api_providers + service_configs + model_usage_logs",
+        "measurement_type": "stored_configuration_and_recorded_samples",
+        "observed_at": now.isoformat(),
+        "window": {"days": days, "from": since.isoformat(), "to": now.isoformat()},
+        "summary": {
+            "provider_catalogue_count": len(providers),
+            "catalogue_active_count": sum(1 for item in providers if item["catalogue_active"]),
+            "stored_configuration_count": total_configurations,
+            "active_stored_configuration_count": active_configurations,
+            "unlinked_configuration_count": unlinked_configurations,
+            "unlinked_active_configuration_count": unlinked_active_configurations,
+            "unmatched_configuration_count": unmatched_configurations,
+            "unmatched_active_configuration_count": unmatched_active_configurations,
+            "configured_tenant_count": int(configured_tenants),
+            "recorded_call_count": recorded_calls,
+            "model_count_with_recorded_usage": len(models),
+        },
+        "providers": providers,
+        "model_usage": models,
+        "coverage": {
+            "usage_sample_count": recorded_calls,
+            "completeness": "unverified",
+            "note": (
+                "Rows in model_usage_logs are recorded samples only. The current schema "
+                "does not prove every runtime LLM call is logged or distinguish provider-reported "
+                "tokens from estimates."
+            ),
+        },
+        "runtime_health": {
+            "status": "not_instrumented",
+            "note": (
+                "Provider pool cooldowns and failover circuit state are process-local. "
+                "They are not presented as durable platform-wide health."
+            ),
+        },
+        "latency_note": "Only the average of rows with a stored latency is shown; percentile latency is not persisted by this source.",
+        "token_note": "Stored token counters are shown as recorded; their provider-reported versus estimated origin is not encoded in the current schema.",
+        "cost_note": "Cost is unknown because no verified provider/model price history is stored.",
+        "mutations_enabled": False,
     }
 
 

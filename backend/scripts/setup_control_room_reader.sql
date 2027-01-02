@@ -78,6 +78,15 @@ GRANT SELECT (id, variant, status, capacity_used, capacity_max, tickets_resolved
 GRANT SELECT (id, provider_name, model_name, input_tokens, output_tokens, latency_ms, status, created_at)
     ON TABLE public.model_usage_logs TO shobh_control_room_reader;
 
+-- Global provider catalogue metadata only; no descriptions, endpoints or field schemas.
+GRANT SELECT (id, name, provider_type, is_active, created_at)
+    ON TABLE public.api_providers TO shobh_control_room_reader;
+
+-- Tenant provider configuration counts only; no encrypted credentials,
+-- endpoints, settings or customer-visible provider secrets.
+GRANT SELECT (id, provider_id, company_id, is_active, created_at)
+    ON TABLE public.service_configs TO shobh_control_room_reader;
+
 -- Stored QA score fields only; no evaluation excerpts or free-form notes.
 GRANT SELECT (id, accuracy, tone, completeness, overall, created_at)
     ON TABLE public.qa_scores TO shobh_control_room_reader;

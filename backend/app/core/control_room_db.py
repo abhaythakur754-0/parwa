@@ -99,6 +99,16 @@ _REQUIRED_PRIVILEGES = (
     "has_column_privilege(current_user, 'public.qa_report_card', 'officer_verdict', 'SELECT')",
     "has_column_privilege(current_user, 'public.qa_report_card', 'officer_score', 'SELECT')",
     "has_column_privilege(current_user, 'public.qa_report_card', 'created_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.api_providers', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.api_providers', 'name', 'SELECT')",
+    "has_column_privilege(current_user, 'public.api_providers', 'provider_type', 'SELECT')",
+    "has_column_privilege(current_user, 'public.api_providers', 'is_active', 'SELECT')",
+    "has_column_privilege(current_user, 'public.api_providers', 'created_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.service_configs', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.service_configs', 'provider_id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.service_configs', 'company_id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.service_configs', 'is_active', 'SELECT')",
+    "has_column_privilege(current_user, 'public.service_configs', 'created_at', 'SELECT')",
 )
 _READER_VERIFICATION_SQL = f"""SELECT
     current_user,
@@ -145,6 +155,8 @@ _READER_VERIFICATION_SQL = f"""SELECT
                   OR (c.relname = 'audit_trail' AND a.attname IN ('id', 'company_id', 'actor_id', 'actor_type', 'action', 'resource_type', 'resource_id', 'created_at'))
                   OR (c.relname = 'transactions' AND a.attname IN ('id', 'amount', 'currency', 'status', 'transaction_type', 'created_at'))
                   OR (c.relname = 'qa_report_card' AND a.attname IN ('id', 'company_id', 'conversation_id', 'channel', 'overall_pass', 'score', 'flagged', 'flag_reasons_json', 'officer_status', 'officer_verdict', 'officer_score', 'created_at'))
+                  OR (c.relname = 'api_providers' AND a.attname IN ('id', 'name', 'provider_type', 'is_active', 'created_at'))
+                  OR (c.relname = 'service_configs' AND a.attname IN ('id', 'provider_id', 'company_id', 'is_active', 'created_at'))
               )
           )
     )
