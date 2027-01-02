@@ -1,11 +1,33 @@
 # SHOBH Control Room — Detailed Implementation Map
 
-**Status:** Architecture and source-code review baseline  
+**Status:** Implementation in progress — owner-only telemetry, Command Center and filtered Live Operations are in place; broader modules remain.
 **Repository:** `abhaythakur754-0/parwa`  
 **Branch:** `main`  
-**Reviewed main commit:** `8825b6fe352e0ace15e0245e7fbc5b59ede72b70`  
-**Date:** 1 January 2027  
+**Reviewed main commit:** `51467231832cdfc1822f653fefe58c3157d7ffa4`
+**Date:** 2 January 2027  
 **Purpose:** A private, owner-only operations console for observing, diagnosing, controlling and safely recovering the whole SHOBH platform.
+
+## Current implementation status — 2 January 2027
+
+### Implemented in the current main line
+
+- Owner-only backend routes for the Control Room overview, recent operation records and individual run timelines.
+- A durable operation-run / operation-event ledger. Pipeline attempts have distinct run and trace IDs; event metadata is allowlisted and excludes customer prompts, completions, message bodies, credentials and raw tool inputs.
+- Command Center metrics derived from companies, active users, tickets and recorded pipeline runs, with source and observation time. Ticket/run activity uses an explicit seven-day window; unavailable values are not represented as zero.
+- A filterable Live Operations view for company, ticket, status, channel, agent, pipeline, provider and time range, with 15-second visible-page refresh and manual pause/resume controls.
+- Run investigation with recorded stage events and separate ticket, delivery and CRM outcomes. A completed run is not proof of customer delivery.
+- A separate read-only platform-wide PostgreSQL connection. Production access requires dedicated reader/login roles and verification of role attributes, grants and read-only transaction mode. SQLite remains available for local/CI tests.
+
+### Production setup and verification boundaries
+
+- The PostgreSQL roles are provisioned by `backend/scripts/setup_control_room_reader.sql`. This script is not automatically run by an application migration and must be applied by a database administrator after review.
+- Set `SHOBH_CONTROL_ROOM_DATABASE_URL` to the dedicated `shobh_control_room_login` connection in the backend secret store. Do not reuse the tenant application's `DATABASE_URL`.
+- Until the reader role is configured and verified, platform-wide metrics must show unavailable, not zero.
+- Passing GitHub CI validates the checks that ran; it does not prove production reader credentials are provisioned or that live production database queries work.
+
+### Not implemented yet
+
+Agent runtime health/heartbeat and control actions, QA/evaluation analytics, provider/model availability and cost telemetry, full company/account profiles, integration/channel health checks, infrastructure and queue probes, durable incidents and recovery workflows, usage/cost analytics, security/audit history and global platform configuration remain roadmap work. They must use real sources and explicit evidence/freshness labels, not mock cards.
 
 ---
 
@@ -59,7 +81,7 @@ Every data card should expose: source, time window, last updated time, sample co
 
 ### Current main-branch facts
 
-- The current `main` commit is `8825b6f`.
+- The current `main` commit at this status snapshot is `5146723`.
 - The previous private observability prototype, PR #38 from `feature/private-ai-ops-dashboard`, is still open and unmerged. It is not part of `main`. Treat it as a reference/prototype, not as an already-installed Control Room.
 - Existing tenant dashboard pages such as `/dashboard/qa`, integrations, tickets, agents and Jarvis are not owner-only pages.
 - `/dashboard/monitoring` currently redirects to tickets. A finished monitoring dashboard is not already present.
@@ -75,7 +97,7 @@ The proposed private UI entry point is:
 - **Frontend API proxy namespace:** `/api/internal/control-room/*`
 - **Backend owner API namespace:** `/api/admin/control-room/*`
 
-These are proposed new routes, not claims that these routes already exist.
+The owner overview, run list, run detail and backend API routes exist. Broader section routes and a shared navigation shell remain to be implemented.
 
 Recommended navigation:
 

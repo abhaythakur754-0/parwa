@@ -66,6 +66,8 @@ GRANT SELECT (id, is_active)
     ON TABLE public.users TO shobh_control_room_reader;
 GRANT SELECT (id, status, created_at)
     ON TABLE public.tickets TO shobh_control_room_reader;
+GRANT SELECT (id, company_id, agent_name, agent_role, domain, status, superglue_tool_status, approval_required, created_at)
+    ON TABLE public.ai_agent_assignments TO shobh_control_room_reader;
 
 -- These ledger tables contain identifiers and redacted operational metadata,
 -- not customer message bodies or credentials.

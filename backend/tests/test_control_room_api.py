@@ -206,7 +206,8 @@ def test_operations_filters_company_status_and_provider_in_memory():
                     id="run-acme", trace_id="trace-acme",
                     company_id="11111111-1111-4111-8111-111111111111",
                     ticket_id="ticket-acme", channel="email", pipeline_version="v2",
-                    status="failed", started_at=datetime(2027, 1, 2, tzinfo=timezone.utc),
+                    status="failed", selected_agent_id="agent-123",
+                    started_at=datetime(2027, 1, 2, tzinfo=timezone.utc),
                 ),
                 PlatformOperationRun(
                     id="run-other", trace_id="trace-other",
@@ -227,7 +228,7 @@ def test_operations_filters_company_status_and_provider_in_memory():
             payload = list_control_room_operations(
                 Response(), SimpleNamespace(), db,
                 page=1, per_page=25, status="failed", company="Acme",
-                ticket_id="ticket-acme", channel="email", agent_id=None,
+                ticket_id="ticket-acme", channel="email", agent_id="agent-123",
                 pipeline_version="v2", provider="groq", from_ts=None, to_ts=None,
             )
 
@@ -235,6 +236,7 @@ def test_operations_filters_company_status_and_provider_in_memory():
         assert payload["total"] == 1
         assert [item["run_id"] for item in payload["items"]] == ["run-acme"]
         assert payload["items"][0]["company_name"] == "Acme Support"
+        assert payload["items"][0]["selected_agent_id"] == "agent-123"
         assert payload["data_source"] == "platform_operation_runs + platform_operation_events"
     finally:
         engine.dispose()
@@ -315,6 +317,16 @@ def test_postgres_reader_connection_is_restricted_and_verified():
     assert f"SET ROLE {control_room_db.READER_ROLE}" in statements
     assert "SET TRANSACTION READ ONLY" in statements
     assert "SET default_transaction_read_only = on" in statements
+
+
+def test_postgres_reader_rejects_non_dedicated_login():
+    row = list(_valid_reader_row())
+    row[1] = "postgres"
+    connection = FakeConnection(tuple(row))
+    with pytest.raises(RuntimeError, match="least-privilege verification"):
+        control_room_db._validate_reader_connection(connection)
+    assert connection.commits == 0
+    assert connection.rollbacks == 1
 
 
 def test_postgres_reader_rejects_login_that_can_bypass_rls():
@@ -403,3 +415,95 @@ def test_postgres_reader_rejects_unlisted_customer_data_grants():
     with pytest.raises(RuntimeError, match="least-privilege verification"):
         control_room_db._validate_reader_connection(connection)
     assert connection.rollbacks == 1
+
+
+
+def test_agent_inventory_reports_only_recorded_execution_metrics():
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from database.base import Base
+    from database.models.control_room import PlatformOperationRun
+    from database.models.core import Company, User
+    from database.models.tickets import Customer, Ticket
+    from database.models.variant_engine import AIAgentAssignment
+    from app.api.control_room import list_control_room_agents
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(
+        bind=engine,
+        tables=[
+            Company.__table__, User.__table__, Customer.__table__, Ticket.__table__,
+            AIAgentAssignment.__table__, PlatformOperationRun.__table__,
+        ],
+    )
+    now = datetime.now(timezone.utc)
+    try:
+        with Session(engine) as db:
+            db.add(Company(
+                id="company-agent", name="Agent Company", industry="software",
+                subscription_tier="growth", subscription_status="active",
+            ))
+            db.flush()
+            db.add(AIAgentAssignment(
+                id="agent-123", company_id="company-agent", agent_name="Support Agent",
+                agent_role="Support", domain="general", status="active",
+                superglue_tool_status="active", approval_required=True,
+            ))
+            db.add_all([
+                Ticket(
+                    id="ticket-agent-1", company_id="company-agent", channel="email",
+                    status="resolved", created_at=now.replace(tzinfo=None),
+                ),
+                Ticket(
+                    id="ticket-agent-2", company_id="company-agent", channel="email",
+                    status="open", created_at=now.replace(tzinfo=None),
+                ),
+                PlatformOperationRun(
+                    id="run-agent-completed", trace_id="trace-agent-completed",
+                    company_id="company-agent", ticket_id="ticket-agent-1",
+                    selected_agent_id="agent-123", channel="email", pipeline_version="v2",
+                    status="completed", duration_ms=120, started_at=now,
+                ),
+                PlatformOperationRun(
+                    id="run-agent-failed", trace_id="trace-agent-failed",
+                    company_id="company-agent", ticket_id="ticket-agent-2",
+                    selected_agent_id="agent-123", channel="email", pipeline_version="v2",
+                    status="failed", duration_ms=80, started_at=now - timedelta(days=1),
+                ),
+            ])
+            db.commit()
+
+            payload = list_control_room_agents(
+                Response(), SimpleNamespace(), db,
+                page=1, per_page=50, company=None, status=None,
+            )
+
+        assert payload["telemetry_status"] == "available"
+        assert payload["summary"] == {"total": 1, "active": 1}
+        assert payload["total"] == 1
+        agent = payload["items"][0]
+        assert agent["agent_id"] == "agent-123"
+        assert agent["role"] == "Support"
+        assert agent["tool_status"] == "active"
+        assert agent["approval_required"] is True
+        assert agent["executions_7d"] == {
+            "total": 2,
+            "completed": 1,
+            "failed": 1,
+            "running": 0,
+            "sample_count": 2,
+            "average_latency_ms": 100.0,
+        }
+        assert agent["runtime_health"] == "not_instrumented"
+    finally:
+        engine.dispose()
+
+

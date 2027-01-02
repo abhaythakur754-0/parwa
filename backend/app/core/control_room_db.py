@@ -27,6 +27,7 @@ logger = logging.getLogger("parwa.control_room.database")
 
 CONTROL_ROOM_DATABASE_URL_ENV = "SHOBH_CONTROL_ROOM_DATABASE_URL"
 READER_ROLE = "shobh_control_room_reader"
+LOGIN_ROLE = "shobh_control_room_login"
 _REQUIRED_PRIVILEGES = (
     "has_table_privilege(current_user, 'public.platform_operation_runs', 'SELECT')",
     "has_table_privilege(current_user, 'public.platform_operation_events', 'SELECT')",
@@ -38,6 +39,15 @@ _REQUIRED_PRIVILEGES = (
     "has_column_privilege(current_user, 'public.tickets', 'id', 'SELECT')",
     "has_column_privilege(current_user, 'public.tickets', 'status', 'SELECT')",
     "has_column_privilege(current_user, 'public.tickets', 'created_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.ai_agent_assignments', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.ai_agent_assignments', 'company_id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.ai_agent_assignments', 'agent_name', 'SELECT')",
+    "has_column_privilege(current_user, 'public.ai_agent_assignments', 'agent_role', 'SELECT')",
+    "has_column_privilege(current_user, 'public.ai_agent_assignments', 'domain', 'SELECT')",
+    "has_column_privilege(current_user, 'public.ai_agent_assignments', 'status', 'SELECT')",
+    "has_column_privilege(current_user, 'public.ai_agent_assignments', 'superglue_tool_status', 'SELECT')",
+    "has_column_privilege(current_user, 'public.ai_agent_assignments', 'approval_required', 'SELECT')",
+    "has_column_privilege(current_user, 'public.ai_agent_assignments', 'created_at', 'SELECT')",
 )
 _READER_VERIFICATION_SQL = f"""SELECT
     current_user,
@@ -76,6 +86,7 @@ _READER_VERIFICATION_SQL = f"""SELECT
                   OR (c.relname = 'companies' AND a.attname IN ('id', 'name', 'subscription_status'))
                   OR (c.relname = 'users' AND a.attname IN ('id', 'is_active'))
                   OR (c.relname = 'tickets' AND a.attname IN ('id', 'status', 'created_at'))
+                  OR (c.relname = 'ai_agent_assignments' AND a.attname IN ('id', 'company_id', 'agent_name', 'agent_role', 'domain', 'status', 'superglue_tool_status', 'approval_required', 'created_at'))
               )
           )
     )
@@ -99,7 +110,7 @@ def _reader_row_is_valid(row) -> bool:
     return bool(
         row
         and row[0] == READER_ROLE
-        and row[1] != READER_ROLE
+        and row[1] == LOGIN_ROLE
         and row[2] == "on"
         and row[3] == "on"
         and row[4] is False

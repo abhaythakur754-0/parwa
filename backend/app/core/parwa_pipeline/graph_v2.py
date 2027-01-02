@@ -163,7 +163,7 @@ async def _record_control_room_stage(
             key: state.get(key)
             for key in (
                 "lane", "route_decision", "quality_passed", "quality_score",
-                "delivery_status", "crm_push_status", "loop_count",
+                "delivery_status", "crm_push_status", "loop_count", "verified_agent_id",
             )
             if isinstance(state.get(key), (str, int, float, bool))
         }

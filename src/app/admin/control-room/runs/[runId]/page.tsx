@@ -10,6 +10,7 @@ interface OperationRun {
   trace_id: string;
   company_id: string;
   ticket_id: string;
+  selected_agent_id: string | null;
   channel: string;
   variant_tier: string | null;
   pipeline_version: string;
@@ -142,6 +143,7 @@ export default async function ControlRoomRunPage({
                 <div><p className="text-[10px] uppercase tracking-wider text-[#71717A]">Company ID</p><p className="mt-1 break-all text-sm text-[#E4E4E7]">{payload.run.company_id}</p></div>
                 <div><p className="text-[10px] uppercase tracking-wider text-[#71717A]">Ticket ID</p><p className="mt-1 break-all font-mono text-xs text-[#E4E4E7]">{payload.run.ticket_id}</p></div>
                 <div><p className="text-[10px] uppercase tracking-wider text-[#71717A]">Channel / pipeline</p><p className="mt-1 text-sm text-[#E4E4E7]">{humanize(payload.run.channel)} / {humanize(payload.run.pipeline_version)}</p></div>
+                <div><p className="text-[10px] uppercase tracking-wider text-[#71717A]">Selected agent ID</p><p className="mt-1 break-all font-mono text-xs text-[#E4E4E7]">{payload.run.selected_agent_id || 'Not recorded'}</p></div>
                 <div><p className="text-[10px] uppercase tracking-wider text-[#71717A]">Duration</p><p className="mt-1 text-sm tabular-nums text-[#E4E4E7]">{formatDuration(payload.run.duration_ms)}</p></div>
                 <div><p className="text-[10px] uppercase tracking-wider text-[#71717A]">Started</p><p className="mt-1 text-sm text-[#E4E4E7]">{formatDate(payload.run.started_at)}</p></div>
                 <div><p className="text-[10px] uppercase tracking-wider text-[#71717A]">Completed</p><p className="mt-1 text-sm text-[#E4E4E7]">{formatDate(payload.run.completed_at)}</p></div>

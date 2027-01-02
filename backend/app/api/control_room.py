@@ -7,7 +7,7 @@ from typing import FrozenSet, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -16,6 +16,7 @@ from app.exceptions import AuthorizationError, NotFoundError
 from app.core.control_room_db import get_control_room_db
 from database.models.control_room import PlatformOperationEvent, PlatformOperationRun
 from database.models.core import Company, User
+from database.models.variant_engine import AIAgentAssignment
 from database.models.tickets import Ticket
 
 logger = logging.getLogger("parwa.control_room.api")
@@ -276,6 +277,7 @@ def list_control_room_operations(
             "company_id": run.company_id,
             "company_name": company_name,
             "ticket_id": run.ticket_id,
+            "selected_agent_id": run.selected_agent_id,
             "channel": run.channel,
             "variant_tier": run.variant_tier,
             "pipeline_version": run.pipeline_version,
@@ -290,6 +292,124 @@ def list_control_room_operations(
         "total": int(total),
         "page": page,
         "per_page": per_page,
+    }
+
+
+@router.get("/agents", summary="Owner-only agent inventory and recorded execution metrics")
+def list_control_room_agents(
+    response: Response,
+    user: User = Depends(require_control_room_owner),
+    db: Optional[Session] = Depends(get_control_room_db),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(50, ge=1, le=100),
+    company: Optional[str] = Query(None, max_length=255),
+    status: Optional[str] = Query(None, max_length=50),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(response, None, "agents", "platform_reader_not_configured_or_unavailable")
+
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=7)
+    try:
+        base_query = db.query(
+            AIAgentAssignment.id.label("agent_id"),
+            AIAgentAssignment.company_id,
+            AIAgentAssignment.agent_name,
+            AIAgentAssignment.agent_role,
+            AIAgentAssignment.domain,
+            AIAgentAssignment.status,
+            AIAgentAssignment.superglue_tool_status,
+            AIAgentAssignment.approval_required,
+            AIAgentAssignment.created_at,
+            Company.name.label("company_name"),
+        ).join(Company, Company.id == AIAgentAssignment.company_id)
+        if status:
+            base_query = base_query.filter(AIAgentAssignment.status == status.strip())
+        if company:
+            company_value = company.strip()
+            if company_value:
+                try:
+                    company_id = str(UUID(company_value))
+                except ValueError:
+                    escaped = company_value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    base_query = base_query.filter(Company.name.ilike(f"%{escaped}%", escape="\\"))
+                else:
+                    base_query = base_query.filter(AIAgentAssignment.company_id == company_id)
+
+        execution_stats = db.query(
+            PlatformOperationRun.selected_agent_id.label("agent_id"),
+            func.count(PlatformOperationRun.id).label("execution_count"),
+            func.sum(case((PlatformOperationRun.status == "completed", 1), else_=0)).label("completed_count"),
+            func.sum(case((PlatformOperationRun.status == "failed", 1), else_=0)).label("failed_count"),
+            func.sum(case((PlatformOperationRun.status == "running", 1), else_=0)).label("running_count"),
+            func.avg(PlatformOperationRun.duration_ms).label("average_latency_ms"),
+        ).filter(
+            PlatformOperationRun.selected_agent_id.isnot(None),
+            PlatformOperationRun.started_at >= since,
+        ).group_by(PlatformOperationRun.selected_agent_id).subquery()
+
+        total = base_query.count()
+        summary_row = base_query.with_entities(
+            func.count(AIAgentAssignment.id),
+            func.count(AIAgentAssignment.id).filter(AIAgentAssignment.status == "active"),
+        ).one()
+        rows = base_query.outerjoin(
+            execution_stats, execution_stats.c.agent_id == AIAgentAssignment.id
+        ).add_columns(
+            execution_stats.c.execution_count,
+            execution_stats.c.completed_count,
+            execution_stats.c.failed_count,
+            execution_stats.c.running_count,
+            execution_stats.c.average_latency_ms,
+        ).order_by(
+            Company.name.asc(), AIAgentAssignment.agent_name.asc(), AIAgentAssignment.id.asc()
+        ).offset((page - 1) * per_page).limit(per_page).all()
+    except (SQLAlchemyError, RuntimeError):
+        return _ledger_unavailable(response, db, "agents")
+
+    agents = []
+    for (
+        agent_id, company_id, agent_name, agent_role, domain, agent_status,
+        tool_status, approval_required, created_at, company_name,
+        executions, completed, failed, running, average_latency,
+    ) in rows:
+        agents.append({
+            "agent_id": agent_id,
+            "company_id": company_id,
+            "company_name": company_name,
+            "name": agent_name,
+            "role": agent_role,
+            "domain": domain,
+            "status": agent_status,
+            "tool_status": tool_status,
+            "approval_required": bool(approval_required),
+            "created_at": created_at.isoformat() if created_at else None,
+            "execution_window_days": 7,
+            "executions_7d": {
+                "total": int(executions or 0),
+                "completed": int(completed or 0),
+                "failed": int(failed or 0),
+                "running": int(running or 0),
+                "sample_count": int(executions or 0),
+                "average_latency_ms": float(average_latency) if average_latency is not None else None,
+            },
+            "runtime_health": "not_instrumented",
+        })
+
+    return {
+        "access_scope": "platform_owner",
+        "telemetry_status": "available",
+        "data_source": "ai_agent_assignments + platform_operation_runs",
+        "measurement_type": "durable_and_derived",
+        "window": {"days": 7, "from": since.isoformat(), "to": now.isoformat()},
+        "observed_at": now.isoformat(),
+        "summary": {"total": int(summary_row[0]), "active": int(summary_row[1])},
+        "items": agents,
+        "total": int(total),
+        "page": page,
+        "per_page": per_page,
+        "mutations_enabled": False,
     }
 
 
@@ -327,6 +447,7 @@ def get_control_room_run(
             "trace_id": run.trace_id,
             "company_id": run.company_id,
             "ticket_id": run.ticket_id,
+            "selected_agent_id": run.selected_agent_id,
             "channel": run.channel,
             "variant_tier": run.variant_tier,
             "pipeline_version": run.pipeline_version,

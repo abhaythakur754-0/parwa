@@ -16,7 +16,7 @@ type Overview = {
   ticket_counts: { received_7d: number; open_backlog: number; processing: number; reopened: number; needs_review: number } | null;
 };
 type Operation = {
-  run_id: string; trace_id: string; company_name: string; ticket_id: string; channel: string; pipeline_version: string;
+  run_id: string; trace_id: string; company_name: string; ticket_id: string; selected_agent_id: string | null; channel: string; pipeline_version: string;
   status: string; started_at: string | null; duration_ms: number | null; delivery_status: string | null; crm_push_status: string | null;
 };
 type OperationsResponse = { telemetry_status: 'available' | 'unavailable'; items: Operation[] | null; total: number | null };
@@ -107,7 +107,10 @@ export default async function ControlRoomPage({ searchParams }: { searchParams: 
             <span className="rounded-full border border-[#71717A] px-3 py-2">Platform owner</span>
             <span className="rounded-full border border-[#71717A] px-3 py-2">{humanize(overview.mode)}</span>
           </div>
-          <RefreshControlRoom />
+          <div className="flex flex-wrap items-center gap-3">
+            <Link href="/admin/control-room/agents" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Agent monitoring</Link>
+            <RefreshControlRoom />
+          </div>
         </div>
       </header>
 
@@ -188,10 +191,11 @@ export default async function ControlRoomPage({ searchParams }: { searchParams: 
             {operationsUnavailable ? <p className="p-5 text-sm text-[#A1A1AA]">The operations list is temporarily unavailable. Overview metrics are separate.</p>
               : operations && operations.length ? <div className="overflow-x-auto"><table className="min-w-[980px] w-full text-left">
                 <thead className="border-b border-[#3A3A40] text-[10px] uppercase tracking-[0.15em] text-[#71717A]"><tr>
-                  <th className="px-4 py-3">Company / ticket</th><th className="px-4 py-3">Started</th><th className="px-4 py-3">Pipeline</th><th className="px-4 py-3">Run status</th><th className="px-4 py-3">Duration</th><th className="px-4 py-3">Customer delivery</th><th className="px-4 py-3">CRM sync</th><th className="px-4 py-3">Trace</th>
+                  <th className="px-4 py-3">Company / ticket</th><th className="px-4 py-3">Agent</th><th className="px-4 py-3">Started</th><th className="px-4 py-3">Pipeline</th><th className="px-4 py-3">Run status</th><th className="px-4 py-3">Duration</th><th className="px-4 py-3">Customer delivery</th><th className="px-4 py-3">CRM sync</th><th className="px-4 py-3">Trace</th>
                 </tr></thead>
                 <tbody className="divide-y divide-[#3A3A40]">{operations.map(item => <tr key={item.run_id} className="hover:bg-white/[0.02]">
                   <td className="px-4 py-4"><p className="max-w-[190px] truncate text-sm font-medium">{item.company_name}</p><p className="mt-1 font-mono text-[10px] text-[#71717A]">Ticket {item.ticket_id.slice(0, 12)}</p></td>
+                  <td className="px-4 py-4 font-mono text-[10px] text-[#A1A1AA]">{item.selected_agent_id ? item.selected_agent_id.slice(0, 12) : 'Not recorded'}</td>
                   <td className="px-4 py-4 text-xs text-[#A1A1AA]">{date(item.started_at)}</td><td className="px-4 py-4"><p className="text-xs">{humanize(item.pipeline_version)}</p><p className="mt-1 text-[10px] text-[#71717A]">{humanize(item.channel)}</p></td>
                   <td className="px-4 py-4"><Status value={item.status} /></td><td className="px-4 py-4 text-xs tabular-nums text-[#A1A1AA]">{duration(item.duration_ms)}</td>
                   <td className="px-4 py-4"><Status value={item.delivery_status} /></td><td className="px-4 py-4"><Status value={item.crm_push_status} /></td>

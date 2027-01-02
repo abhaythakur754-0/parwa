@@ -18,6 +18,7 @@ _SAFE_METADATA_KEYS = {
     "node_name", "duration_ms", "lane", "route_decision", "quality_passed",
     "quality_score", "delivery_status", "crm_push_status", "loop_count",
     "provider_name", "model_name", "tool_name", "attempt_number", "error_type",
+    "verified_agent_id",
 }
 
 
@@ -110,13 +111,16 @@ def record_operation_event(
         with _with_tenant(company_id):
             db = SessionLocal()
             try:
-                exists = db.query(PlatformOperationRun.id).filter(
+                operation_run = db.query(PlatformOperationRun).filter(
                     PlatformOperationRun.id == run_id,
                     PlatformOperationRun.company_id == company_id,
                     PlatformOperationRun.trace_id == trace_id,
                 ).first()
-                if not exists:
+                if not operation_run:
                     return False
+                selected_agent_id = safe_values.get("verified_agent_id")
+                if isinstance(selected_agent_id, str) and 0 < len(selected_agent_id) <= 36:
+                    operation_run.selected_agent_id = selected_agent_id
                 db.add(PlatformOperationEvent(
                     id=str(uuid.uuid4()), run_id=run_id, trace_id=trace_id,
                     company_id=company_id, ticket_id=ticket_id,
