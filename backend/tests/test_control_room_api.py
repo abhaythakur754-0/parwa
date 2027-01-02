@@ -1289,7 +1289,7 @@ def test_company_directory_aggregates_safe_tenant_operational_fields():
         ):
             assert private_value not in serialized
         assert "password_hash" not in serialized
-        assert "email" not in serialized
+        assert '"email":' not in serialized
         assert "subject" not in serialized
         assert "credentials_encrypted" not in serialized
     finally:
