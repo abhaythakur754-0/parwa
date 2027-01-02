@@ -61,17 +61,17 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM shobh_control_room_login;
 -- Keep tenant/company/user access column-scoped. The reader cannot SELECT
 -- customer fields, email addresses, credentials, integration settings, or
 -- ticket subjects/messages through these tables.
-GRANT SELECT (id, name, subscription_status)
+GRANT SELECT (id, name, subscription_status, industry, subscription_tier, mode, created_at, is_trial, trial_started_at, trial_ends_at, trial_tickets_used)
     ON TABLE public.companies TO shobh_control_room_reader;
-GRANT SELECT (id, is_active)
+GRANT SELECT (id, company_id, is_active)
     ON TABLE public.users TO shobh_control_room_reader;
-GRANT SELECT (id, status, created_at, channel)
+GRANT SELECT (id, company_id, status, created_at, channel, priority, sla_breached)
     ON TABLE public.tickets TO shobh_control_room_reader;
 GRANT SELECT (id, company_id, agent_name, agent_role, domain, status, superglue_tool_status, approval_required, created_at)
     ON TABLE public.ai_agent_assignments TO shobh_control_room_reader;
 
 -- Legacy agent configuration counters; no live heartbeat or message data.
-GRANT SELECT (id, variant, status, capacity_used, capacity_max, tickets_resolved)
+GRANT SELECT (id, company_id, variant, status, capacity_used, capacity_max, tickets_resolved)
     ON TABLE public.agents TO shobh_control_room_reader;
 
 -- Durable model-usage counters only; no free-form error text or prompts.

@@ -1,9 +1,9 @@
 # SHOBH Control Room — Detailed Implementation Map
 
-**Status:** Implementation in progress — owner-only telemetry, Command Center, filtered Live Operations, agent monitoring, Platform Insights, Quality & Evaluations and read-only Models & AI Providers inventory are in place; live provider health and costs remain outstanding.
+**Status:** Implementation in progress — owner-only telemetry, Command Center, filtered Live Operations, agent monitoring, Platform Insights, Quality & Evaluations, Models & AI Providers, Integrations & Channels and a read-only Companies & Accounts directory are in place; live provider health and costs remain outstanding.
 **Repository:** `abhaythakur754-0/parwa`  
 **Branch:** `main`  
-**Reviewed main commit:** `2050dfbfc72651722238b18ad697bc5f302329b4`
+**Reviewed main commit:** `4ef5420ed7d38d22291c2722c63524dac45afb73`
 **Date:** 2 January 2027  
 **Purpose:** A private, owner-only operations console for observing, diagnosing, controlling and safely recovering the whole SHOBH platform.
 
@@ -21,6 +21,7 @@
 - Quality & Evaluations reads `qa_report_card` summary fields, separates deterministic CLARA outcomes from model-judged officer reviews and excludes customer excerpts, evidence/checklists and officer notes.
 - Models & AI Providers reads the global provider catalogue, safe aggregate tenant configuration counts and stored model-usage samples. Live health, circuit state, token provenance, usage-log completeness and model costs remain explicitly unknown.
 - Integrations & Channels aggregates stored integration status and last-sync fields, the global channel catalogue and ticket intake by channel. The platform reader excludes credentials, settings JSON, webhook secrets and free-form integration errors; live delivery/connection health remains uninstrumented.
+- Companies & Accounts provides a read-only tenant directory with stored plan/subscription/trial state and aggregates for users, ticket backlog/SLA flags, agent counters and integration records. It excludes emails, user names, ticket content, payment identifiers and secrets; account mutations remain disabled.
 - A separate read-only platform-wide PostgreSQL connection. Production access requires dedicated reader/login roles and verification of role attributes, grants and read-only transaction mode. SQLite remains available for local/CI tests.
 
 ### Production setup and verification boundaries
@@ -559,6 +560,13 @@ Do not let the owner manually edit a historical grade. Corrections should create
 ### Screen 08 — Companies & Accounts
 
 **Owner question:** Which companies and users are active, what are their usage and support loads, and is a customer account causing a platform incident?
+
+**Implemented initial owner view**
+
+- `GET /api/admin/control-room/companies` and `/admin/control-room/companies` provide a filtered, paginated tenant directory.
+- Rows include stored company plan/subscription/trial fields plus aggregate counts for total/active users, tickets created in the last 30 days, open backlog, open SLA-breached flags, high-priority open tickets, configured agents and stored integration records.
+- The endpoint does not return user emails/names, customer information, ticket subjects/messages, payment-provider IDs or tenant configuration secrets.
+- The list is read-only. Suspend/reactivate and subscription changes remain disabled until a separate audited owner-action flow supports preview, confirmation, idempotency and post-action verification.
 
 **Existing sources**
 
@@ -1316,3 +1324,10 @@ This is an inventory and recorded-usage view, not a live provider-health dashboa
 The owner-only \`GET /api/admin/control-room/integrations\` endpoint and \`/admin/control-room/integrations\` page aggregate \`Integration\`, \`Channel\` and \`Ticket\` records. The reader grants only integration identifiers/company/type/name/status/timestamps, channel catalogue metadata and ticket channel attribution; it does not read credentials, settings JSON, endpoints, webhook secrets or free-form error text.
 
 The current integration service stores health-check metadata inside the general \`Integration.settings\` JSON. That field is intentionally not queried by the Control Room. A separate normalized, append-only integration health event record is required before reliable test history or live connection health can be presented.
+
+
+### Companies & Accounts incremental delivery
+
+The owner-only \`GET /api/admin/control-room/companies\` endpoint and \`/admin/control-room/companies\` page aggregate \`Company\`, \`User\`, \`Ticket\`, \`Agent\` and \`Integration\` records. The reader is granted only company fields required for account labels/subscription/trial status, user IDs/company/activity flags for counts, ticket status/priority/SLA flag and creation time, agent status/counters, and integration IDs/company IDs for counts.
+
+The endpoint returns no user identity, customer data, ticket content, payment-provider identifiers or configuration secrets. Subscription status and SLA breach values are stored fields, not proof of billing-provider reconciliation or a recalculated future SLA prediction. Mutating account actions are intentionally disabled.

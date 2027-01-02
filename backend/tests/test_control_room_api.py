@@ -1132,3 +1132,234 @@ def test_integration_inventory_marks_missing_platform_reader_as_unavailable():
     assert payload["ticket_activity_by_channel"] is None
 
 
+
+
+def test_company_directory_aggregates_safe_tenant_operational_fields():
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.control_room import list_control_room_companies
+    from database.base import Base
+    from database.models.core import Agent, Company, User
+    from database.models.integration import Integration
+    from database.models.tickets import Customer, Ticket
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine, tables=[
+        Company.__table__, User.__table__, Agent.__table__, Customer.__table__,
+        Ticket.__table__, Integration.__table__,
+    ])
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        with Session(engine) as db:
+            db.add_all([
+                Company(
+                    id="company-account-a", name="Account Alpha", industry="ecommerce",
+                    subscription_tier="growth", subscription_status="active",
+                    mode="production", is_trial=False,
+                    created_at=now - timedelta(days=30),
+                    paddle_customer_id="DO_NOT_RETURN_PADDLE_CUSTOMER",
+                ),
+                Company(
+                    id="company-account-b", name="Account Beta", industry="saas",
+                    subscription_tier="starter", subscription_status="suspended",
+                    mode="shadow", is_trial=True, trial_tickets_used=4,
+                    trial_started_at=now - timedelta(days=2),
+                    trial_ends_at=now + timedelta(days=3),
+                    created_at=now - timedelta(days=1),
+                ),
+            ])
+            db.flush()
+            db.add_all([
+                User(
+                    id="user-account-a1", company_id="company-account-a",
+                    email="DO_NOT_RETURN_EMAIL_A", password_hash="DO_NOT_RETURN_HASH_A",
+                    full_name="DO_NOT_RETURN_NAME_A", role="owner", is_active=True,
+                ),
+                User(
+                    id="user-account-a2", company_id="company-account-a",
+                    email="DO_NOT_RETURN_EMAIL_A2", password_hash="DO_NOT_RETURN_HASH_A2",
+                    full_name="DO_NOT_RETURN_NAME_A2", role="member", is_active=False,
+                ),
+                User(
+                    id="user-account-b1", company_id="company-account-b",
+                    email="DO_NOT_RETURN_EMAIL_B", password_hash="DO_NOT_RETURN_HASH_B",
+                    full_name="DO_NOT_RETURN_NAME_B", role="owner", is_active=True,
+                ),
+            ])
+            db.add_all([
+                Agent(
+                    id="agent-account-a", company_id="company-account-a",
+                    name="DO_NOT_RETURN_AGENT_NAME", variant="support",
+                    status="active", tickets_resolved=17,
+                ),
+                Agent(
+                    id="agent-account-b", company_id="company-account-b",
+                    name="DO_NOT_RETURN_AGENT_NAME_B", variant="sales",
+                    status="inactive", tickets_resolved=3,
+                ),
+            ])
+            db.add_all([
+                Ticket(
+                    id="ticket-account-a-open", company_id="company-account-a",
+                    channel="email", status="open", priority="critical",
+                    sla_breached=True, created_at=now,
+                    subject="DO_NOT_RETURN_TICKET_SUBJECT",
+                    metadata_json='{"private":"DO_NOT_RETURN_TICKET_METADATA"}',
+                ),
+                Ticket(
+                    id="ticket-account-a-old", company_id="company-account-a",
+                    channel="email", status="resolved", priority="low",
+                    sla_breached=False, created_at=now - timedelta(days=60),
+                ),
+                Ticket(
+                    id="ticket-account-b-open", company_id="company-account-b",
+                    channel="chat", status="crm_pending", priority="medium",
+                    sla_breached=False, created_at=now - timedelta(hours=1),
+                ),
+            ])
+            db.add_all([
+                Integration(
+                    id="integration-account-a1", company_id="company-account-a",
+                    integration_type="hubspot", name="HubSpot",
+                    status="active", credentials_encrypted="DO_NOT_RETURN_INTEGRATION_KEY",
+                ),
+                Integration(
+                    id="integration-account-a2", company_id="company-account-a",
+                    integration_type="slack", name="Slack",
+                    status="error", credentials_encrypted="DO_NOT_RETURN_INTEGRATION_KEY_2",
+                ),
+            ])
+            db.commit()
+
+            payload = list_control_room_companies(
+                Response(), SimpleNamespace(), db,
+                page=1, per_page=25, search=None, subscription_status=None,
+            )
+
+        assert payload["telemetry_status"] == "available"
+        assert payload["data_source"] == "companies + users + tickets + agents + integrations"
+        assert payload["summary"] == {
+            "total_companies": 2,
+            "active_subscription_records": 1,
+            "trial_companies": 1,
+        }
+        assert payload["total"] == 2
+        alpha = next(item for item in payload["items"] if item["company_id"] == "company-account-a")
+        beta = next(item for item in payload["items"] if item["company_id"] == "company-account-b")
+
+        assert alpha["subscription_status"] == "active"
+        assert alpha["subscription_tier"] == "growth"
+        assert alpha["users"] == {"total": 2, "active": 1}
+        assert alpha["tickets"] == {
+            "created_30d": 1,
+            "open_backlog": 1,
+            "open_sla_breached": 1,
+            "high_priority_backlog": 1,
+            "window_days": 30,
+        }
+        assert alpha["agents"] == {
+            "configured": 1,
+            "stored_active_status": 1,
+            "tickets_resolved_counter": 17,
+        }
+        assert alpha["integrations"] == {"stored_configuration_count": 2}
+        assert beta["is_trial"] is True
+        assert beta["trial_tickets_used"] == 4
+        assert beta["subscription_status"] == "suspended"
+        assert beta["tickets"]["open_backlog"] == 1
+
+        serialized = json.dumps(payload)
+        for private_value in (
+            "DO_NOT_RETURN_PADDLE_CUSTOMER",
+            "DO_NOT_RETURN_EMAIL_A",
+            "DO_NOT_RETURN_HASH_A",
+            "DO_NOT_RETURN_NAME_A",
+            "DO_NOT_RETURN_AGENT_NAME",
+            "DO_NOT_RETURN_TICKET_SUBJECT",
+            "DO_NOT_RETURN_TICKET_METADATA",
+            "DO_NOT_RETURN_INTEGRATION_KEY",
+        ):
+            assert private_value not in serialized
+        assert "password_hash" not in serialized
+        assert "email" not in serialized
+        assert "subject" not in serialized
+        assert "credentials_encrypted" not in serialized
+    finally:
+        engine.dispose()
+
+
+def test_company_directory_search_and_subscription_filter_are_applied():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.control_room import list_control_room_companies
+    from database.base import Base
+    from database.models.core import Agent, Company, User
+    from database.models.integration import Integration
+    from database.models.tickets import Customer, Ticket
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine, tables=[
+        Company.__table__, User.__table__, Agent.__table__, Customer.__table__,
+        Ticket.__table__, Integration.__table__,
+    ])
+    try:
+        with Session(engine) as db:
+            db.add_all([
+                Company(
+                    id="company-search-a", name="Search Alpha", industry="saas",
+                    subscription_tier="growth", subscription_status="active",
+                ),
+                Company(
+                    id="company-search-b", name="Search Beta", industry="saas",
+                    subscription_tier="starter", subscription_status="suspended",
+                ),
+            ])
+            db.commit()
+            payload = list_control_room_companies(
+                Response(), SimpleNamespace(), db,
+                page=1, per_page=25, search="Search Beta",
+                subscription_status="suspended",
+            )
+
+        assert payload["total"] == 1
+        assert payload["summary"] == {
+            "total_companies": 1,
+            "active_subscription_records": 0,
+            "trial_companies": 0,
+        }
+        assert payload["items"][0]["company_id"] == "company-search-b"
+    finally:
+        engine.dispose()
+
+
+def test_company_directory_marks_missing_reader_as_unavailable():
+    response = Response()
+    payload = _ledger_unavailable(
+        response,
+        None,
+        "companies",
+        "platform_reader_not_configured_or_unavailable",
+    )
+
+    assert response.status_code == 503
+    assert payload["telemetry_status"] == "unavailable"
+    assert payload["data_source"] == "companies + users + tickets + agents + integrations"
+    assert payload["summary"] is None
+    assert payload["items"] is None
+    assert payload["total"] is None
+
+

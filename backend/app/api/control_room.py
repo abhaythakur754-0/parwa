@@ -7,7 +7,7 @@ from typing import FrozenSet, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import case, func
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -82,6 +82,7 @@ def _ledger_unavailable(
         "quality": "qa_report_card + companies",
         "models": "api_providers + service_configs + model_usage_logs",
         "integrations": "integrations + channels + tickets",
+        "companies": "companies + users + tickets + agents + integrations",
     }
     base = {
         "access_scope": "platform_owner",
@@ -105,9 +106,9 @@ def _ledger_unavailable(
             "ticket_counts": None,
             "observed_at": datetime.now(timezone.utc).isoformat(),
         }
-    if operation in ("operations", "agents", "quality", "models", "integrations"):
+    if operation in ("operations", "agents", "quality", "models", "integrations", "companies"):
         payload = {**base, "items": None, "total": None, "page": None, "per_page": None}
-        if operation in ("agents", "quality", "models", "integrations"):
+        if operation in ("agents", "quality", "models", "integrations", "companies"):
             payload["summary"] = None
         if operation == "quality":
             payload["by_channel"] = None
@@ -1030,6 +1031,177 @@ def get_control_room_integrations(
             "The latest integration test outcome is currently stored inside the general "
             "settings JSON field. This endpoint deliberately does not read that field."
         ),
+        "mutations_enabled": False,
+    }
+
+
+
+@router.get("/companies", summary="Owner-only platform company and account overview")
+def list_control_room_companies(
+    response: Response,
+    user: User = Depends(require_control_room_owner),
+    db: Optional[Session] = Depends(get_control_room_db),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(25, ge=1, le=100),
+    search: Optional[str] = Query(None, max_length=255),
+    subscription_status: Optional[str] = Query(None, max_length=50),
+) -> dict:
+    """List tenant-level aggregates without exposing user/customer PII or secrets."""
+    response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(
+            response, None, "companies",
+            "platform_reader_not_configured_or_unavailable",
+        )
+
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=30)
+    since_db = since.replace(tzinfo=None)
+    try:
+        base = db.query(Company)
+        if search:
+            search_value = search.strip()
+            if search_value:
+                escaped = search_value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                pattern = f"%{escaped}%"
+                base = base.filter(or_(
+                    Company.name.ilike(pattern, escape="\\"),
+                    Company.id.ilike(pattern, escape="\\"),
+                ))
+        if subscription_status:
+            status_value = subscription_status.strip()
+            if status_value:
+                base = base.filter(Company.subscription_status == status_value)
+
+        total = base.count()
+        summary_row = base.with_entities(
+            func.count(Company.id),
+            func.sum(case((Company.subscription_status == "active", 1), else_=0)),
+            func.sum(case((Company.is_trial.is_(True), 1), else_=0)),
+        ).one()
+
+        user_stats = db.query(
+            User.company_id.label("company_id"),
+            func.count(User.id).label("user_count"),
+            func.sum(case((User.is_active.is_(True), 1), else_=0)).label("active_user_count"),
+        ).group_by(User.company_id).subquery()
+
+        ticket_stats = db.query(
+            Ticket.company_id.label("company_id"),
+            func.sum(case((Ticket.created_at >= since_db, 1), else_=0)).label("ticket_count_30d"),
+            func.sum(case((Ticket.status.notin_(("resolved", "closed")), 1), else_=0)).label("open_backlog"),
+            func.sum(case((and_(
+                Ticket.status.notin_(("resolved", "closed")),
+                Ticket.sla_breached.is_(True),
+            ), 1), else_=0)).label("open_sla_breached"),
+            func.sum(case((and_(
+                Ticket.status.notin_(("resolved", "closed")),
+                Ticket.priority.in_(("critical", "high")),
+            ), 1), else_=0)).label("high_priority_backlog"),
+        ).group_by(Ticket.company_id).subquery()
+
+        agent_stats = db.query(
+            Agent.company_id.label("company_id"),
+            func.count(Agent.id).label("agent_count"),
+            func.sum(case((Agent.status == "active", 1), else_=0)).label("active_agent_count"),
+            func.sum(Agent.tickets_resolved).label("tickets_resolved_counter"),
+        ).group_by(Agent.company_id).subquery()
+
+        integration_stats = db.query(
+            Integration.company_id.label("company_id"),
+            func.count(Integration.id).label("integration_count"),
+        ).group_by(Integration.company_id).subquery()
+
+        rows = base.outerjoin(
+            user_stats, user_stats.c.company_id == Company.id
+        ).outerjoin(
+            ticket_stats, ticket_stats.c.company_id == Company.id
+        ).outerjoin(
+            agent_stats, agent_stats.c.company_id == Company.id
+        ).outerjoin(
+            integration_stats, integration_stats.c.company_id == Company.id
+        ).add_columns(
+            user_stats.c.user_count,
+            user_stats.c.active_user_count,
+            ticket_stats.c.ticket_count_30d,
+            ticket_stats.c.open_backlog,
+            ticket_stats.c.open_sla_breached,
+            ticket_stats.c.high_priority_backlog,
+            agent_stats.c.agent_count,
+            agent_stats.c.active_agent_count,
+            agent_stats.c.tickets_resolved_counter,
+            integration_stats.c.integration_count,
+        ).order_by(
+            Company.created_at.desc(), Company.name.asc(), Company.id.asc()
+        ).offset((page - 1) * per_page).limit(per_page).all()
+    except (SQLAlchemyError, RuntimeError):
+        return _ledger_unavailable(response, db, "companies")
+
+    items = []
+    for (
+        company, users, active_users, tickets_30d, open_backlog, open_sla_breached,
+        high_priority_backlog, agents, active_agents, resolved_counter, integrations,
+    ) in rows:
+        items.append({
+            "company_id": company.id,
+            "name": company.name,
+            "industry": company.industry,
+            "subscription_tier": company.subscription_tier,
+            "subscription_status": company.subscription_status,
+            "mode": company.mode,
+            "created_at": company.created_at.isoformat() if company.created_at else None,
+            "is_trial": bool(company.is_trial),
+            "trial_started_at": company.trial_started_at.isoformat() if company.trial_started_at else None,
+            "trial_ends_at": company.trial_ends_at.isoformat() if company.trial_ends_at else None,
+            "trial_tickets_used": int(company.trial_tickets_used or 0),
+            "users": {
+                "total": int(users or 0),
+                "active": int(active_users or 0),
+            },
+            "tickets": {
+                "created_30d": int(tickets_30d or 0),
+                "open_backlog": int(open_backlog or 0),
+                "open_sla_breached": int(open_sla_breached or 0),
+                "high_priority_backlog": int(high_priority_backlog or 0),
+                "window_days": 30,
+            },
+            "agents": {
+                "configured": int(agents or 0),
+                "stored_active_status": int(active_agents or 0),
+                "tickets_resolved_counter": int(resolved_counter or 0),
+            },
+            "integrations": {
+                "stored_configuration_count": int(integrations or 0),
+            },
+        })
+
+    return {
+        "access_scope": "platform_owner",
+        "telemetry_status": "available",
+        "data_source": "companies + users + tickets + agents + integrations",
+        "measurement_type": "stored_account_state_and_derived_aggregates",
+        "observed_at": now.isoformat(),
+        "ticket_window": {"days": 30, "from": since.isoformat(), "to": now.isoformat()},
+        "summary": {
+            "total_companies": int(summary_row[0] or 0),
+            "active_subscription_records": int(summary_row[1] or 0),
+            "trial_companies": int(summary_row[2] or 0),
+        },
+        "items": items,
+        "total": int(total),
+        "page": page,
+        "per_page": per_page,
+        "filters": {
+            "search": search,
+            "subscription_status": subscription_status,
+        },
+        "data_notes": {
+            "subscription": "subscription_status is the stored company field; provider billing/reconciliation health is not verified here.",
+            "tickets": "Ticket counts use creation timestamps and stored status/priority/SLA flags. SLA values are recorded flags, not a recalculated live breach prediction.",
+            "agents": "Agent counts and tickets_resolved are stored counters, not live worker heartbeats.",
+            "integrations": "Integration counts are stored configuration rows, not live connectivity checks.",
+        },
+        "privacy_note": "User emails, names, ticket subjects/messages, payment identifiers, secrets and tenant settings are not returned.",
         "mutations_enabled": False,
     }
 

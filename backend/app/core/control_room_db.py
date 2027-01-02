@@ -34,12 +34,24 @@ _REQUIRED_PRIVILEGES = (
     "has_column_privilege(current_user, 'public.companies', 'id', 'SELECT')",
     "has_column_privilege(current_user, 'public.companies', 'name', 'SELECT')",
     "has_column_privilege(current_user, 'public.companies', 'subscription_status', 'SELECT')",
+    "has_column_privilege(current_user, 'public.companies', 'industry', 'SELECT')",
+    "has_column_privilege(current_user, 'public.companies', 'subscription_tier', 'SELECT')",
+    "has_column_privilege(current_user, 'public.companies', 'mode', 'SELECT')",
+    "has_column_privilege(current_user, 'public.companies', 'created_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.companies', 'is_trial', 'SELECT')",
+    "has_column_privilege(current_user, 'public.companies', 'trial_started_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.companies', 'trial_ends_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.companies', 'trial_tickets_used', 'SELECT')",
     "has_column_privilege(current_user, 'public.users', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.users', 'company_id', 'SELECT')",
     "has_column_privilege(current_user, 'public.users', 'is_active', 'SELECT')",
     "has_column_privilege(current_user, 'public.tickets', 'id', 'SELECT')",
     "has_column_privilege(current_user, 'public.tickets', 'status', 'SELECT')",
     "has_column_privilege(current_user, 'public.tickets', 'created_at', 'SELECT')",
     "has_column_privilege(current_user, 'public.tickets', 'channel', 'SELECT')",
+    "has_column_privilege(current_user, 'public.tickets', 'company_id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.tickets', 'priority', 'SELECT')",
+    "has_column_privilege(current_user, 'public.tickets', 'sla_breached', 'SELECT')",
     "has_column_privilege(current_user, 'public.ai_agent_assignments', 'id', 'SELECT')",
     "has_column_privilege(current_user, 'public.ai_agent_assignments', 'company_id', 'SELECT')",
     "has_column_privilege(current_user, 'public.ai_agent_assignments', 'agent_name', 'SELECT')",
@@ -50,6 +62,7 @@ _REQUIRED_PRIVILEGES = (
     "has_column_privilege(current_user, 'public.ai_agent_assignments', 'approval_required', 'SELECT')",
     "has_column_privilege(current_user, 'public.ai_agent_assignments', 'created_at', 'SELECT')",
     "has_column_privilege(current_user, 'public.agents', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.agents', 'company_id', 'SELECT')",
     "has_column_privilege(current_user, 'public.agents', 'variant', 'SELECT')",
     "has_column_privilege(current_user, 'public.agents', 'status', 'SELECT')",
     "has_column_privilege(current_user, 'public.agents', 'capacity_used', 'SELECT')",
@@ -152,11 +165,11 @@ _READER_VERIFICATION_SQL = f"""SELECT
           AND NOT (
               n.nspname = 'public' AND (
                   c.relname IN ('platform_operation_runs', 'platform_operation_events')
-                  OR (c.relname = 'companies' AND a.attname IN ('id', 'name', 'subscription_status'))
-                  OR (c.relname = 'users' AND a.attname IN ('id', 'is_active'))
-                  OR (c.relname = 'tickets' AND a.attname IN ('id', 'status', 'created_at', 'channel'))
+                  OR (c.relname = 'companies' AND a.attname IN ('id', 'name', 'subscription_status', 'industry', 'subscription_tier', 'mode', 'created_at', 'is_trial', 'trial_started_at', 'trial_ends_at', 'trial_tickets_used'))
+                  OR (c.relname = 'users' AND a.attname IN ('id', 'company_id', 'is_active'))
+                  OR (c.relname = 'tickets' AND a.attname IN ('id', 'company_id', 'status', 'created_at', 'channel', 'priority', 'sla_breached'))
                   OR (c.relname = 'ai_agent_assignments' AND a.attname IN ('id', 'company_id', 'agent_name', 'agent_role', 'domain', 'status', 'superglue_tool_status', 'approval_required', 'created_at'))
-                  OR (c.relname = 'agents' AND a.attname IN ('id', 'variant', 'status', 'capacity_used', 'capacity_max', 'tickets_resolved'))
+                  OR (c.relname = 'agents' AND a.attname IN ('id', 'company_id', 'variant', 'status', 'capacity_used', 'capacity_max', 'tickets_resolved'))
                   OR (c.relname = 'model_usage_logs' AND a.attname IN ('id', 'provider_name', 'model_name', 'input_tokens', 'output_tokens', 'latency_ms', 'status', 'created_at'))
                   OR (c.relname = 'qa_scores' AND a.attname IN ('id', 'accuracy', 'tone', 'completeness', 'overall', 'created_at'))
                   OR (c.relname = 'integrations' AND a.attname IN ('id', 'company_id', 'integration_type', 'name', 'status', 'last_sync', 'updated_at'))

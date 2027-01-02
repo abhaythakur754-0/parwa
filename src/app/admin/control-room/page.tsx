@@ -113,6 +113,7 @@ export default async function ControlRoomPage({ searchParams }: { searchParams: 
             <Link href="/admin/control-room/quality" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Quality & evaluations</Link>
             <Link href="/admin/control-room/models" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Models & AI providers</Link>
             <Link href="/admin/control-room/integrations" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Integrations & channels</Link>
+            <Link href="/admin/control-room/companies" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Companies & accounts</Link>
             <RefreshControlRoom />
           </div>
         </div>
