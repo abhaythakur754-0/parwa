@@ -414,3 +414,87 @@ def test_knowledge_document_link_api_enforces_tenant_and_ready_state():
     }]
     assert requirement["status"] == "not_sure"
     assert requirement["connection_verified_by_parwa"] is False
+
+def test_onboarding_builder_rejects_active_integration_without_verification(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    import pytest
+    from fastapi import HTTPException
+    from app.api import onboarding_build
+    from database.models.integration import DBConnection, Integration
+
+    analysis = SimpleNamespace(
+        id="analysis-1",
+        company_id="tenant-a",
+        data_profile={"recommended_agents": [{
+            "name": "Order Specialist",
+            "capabilities": ["order_status"],
+        }]},
+    )
+    unverified_integration = SimpleNamespace(
+        id="integration-1",
+        company_id="tenant-a",
+        integration_type="shopify",
+        name="Store",
+        status="active",
+        settings="{}",
+    )
+
+    class Query:
+        def __init__(self, rows):
+            self.rows = list(rows)
+
+        def filter(self, *_conditions):
+            return self
+
+        def order_by(self, *_columns):
+            return self
+
+        def first(self):
+            return self.rows[0] if self.rows else None
+
+        def all(self):
+            return list(self.rows)
+
+    class FakeDB:
+        def query(self, model):
+            if model is onboarding_build.CRMAnalysisResult:
+                return Query([analysis])
+            if model is Integration:
+                return Query([unverified_integration])
+            if model is DBConnection or model is onboarding_build.AIAgentAssignment:
+                return Query([])
+            raise AssertionError(f"Unexpected query model: {model!r}")
+
+        def add(self, _row):
+            return None
+
+        def commit(self):
+            return None
+
+        def refresh(self, _row):
+            return None
+
+    generated = []
+
+    @asynccontextmanager
+    async def no_lock(_key):
+        yield
+
+    async def generate_tool(**kwargs):
+        generated.append(kwargs)
+        return {"success": False, "error": "synthetic test result"}
+
+    monkeypatch.setattr(onboarding_build, "agent_tool_lock", no_lock)
+    monkeypatch.setattr(onboarding_build, "generate_tool_for_agent", generate_tool)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(onboarding_build.trigger_build(
+            onboarding_build.TriggerBuildRequest(analysis_result_id="analysis-1"),
+            user=SimpleNamespace(company_id="tenant-a"),
+            db=FakeDB(),
+        ))
+
+    assert exc.value.status_code == 409
+    assert generated == []
