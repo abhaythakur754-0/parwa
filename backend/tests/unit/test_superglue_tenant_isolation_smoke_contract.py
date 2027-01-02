@@ -158,3 +158,20 @@ def test_tenant_probe_rejects_cross_namespace_credential_resolution(monkeypatch)
             "https://sg.test/sgapi", "admin-key", "parwa-test",
             "tenant_tenant-a__probe", "tenant-a-secret", "tenant-b-secret",
         )
+
+def test_identity_summary_keeps_only_role_ids_and_reports_write_role():
+    admin = smoke._safe_identity_summary({
+        "userId": "do-not-store-user-id",
+        "orgId": "do-not-store-org-id",
+        "roles": [{"id": "admin", "name": "Admin"}],
+    })
+    assert admin == {
+        "authenticated": True,
+        "role_ids": ["admin"],
+        "systems_write_role_present": True,
+    }
+    assert "orgId" not in admin and "userId" not in admin
+
+    enduser = smoke._safe_identity_summary({"roleIds": ["enduser"]})
+    assert enduser["systems_write_role_present"] is False
+
