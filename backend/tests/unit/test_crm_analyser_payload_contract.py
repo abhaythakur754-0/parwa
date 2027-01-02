@@ -213,13 +213,18 @@ async def test_analyser_does_not_send_customer_tickets_without_api_key(monkeypat
 
 
 
-def test_analyser_unavailable_still_persists_starter_agent_build_context():
+def test_analyser_unavailable_does_not_persist_or_build_from_fallback_context():
     backend_root = Path(__file__).resolve().parents[2]
-    source = (backend_root / "app/api/integrations.py").read_text(encoding="utf-8")
-    assert 'result = {' in source
-    assert '"error": "CRM analyser not configured with a secure HTTPS endpoint and API key"' in source
-    assert 'analysis_record = CRMAnalysisResult(' in source
-    assert '"recommended_agents": recommended_agents' in source
+    integrations_source = (backend_root / "app/api/integrations.py").read_text(encoding="utf-8")
+    builder_source = (backend_root / "app/api/onboarding_build.py").read_text(encoding="utf-8")
+
+    failed_analysis_guard = integrations_source.index("if result.get(\"error\")")
+    analysis_persistence = integrations_source.index("analysis_record = CRMAnalysisResult(")
+    assert "not isinstance(result.get(\"full_result\"), dict)" in integrations_source
+    assert "raise HTTPException(" in integrations_source[failed_analysis_guard:analysis_persistence]
+    assert integrations_source.index("crm_analyser_completed") < analysis_persistence
+    assert 'analysis_profile.get("crm_analyser_completed") is not True' in builder_source
+    assert "crm_analyser_completed": True in integrations_source
 
 
 def test_no_unrelated_provider_recommendations_are_invented_without_analyzer_results():
