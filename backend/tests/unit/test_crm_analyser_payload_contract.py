@@ -224,7 +224,7 @@ def test_analyser_unavailable_does_not_persist_or_build_from_fallback_context():
     assert "raise HTTPException(" in integrations_source[failed_analysis_guard:analysis_persistence]
     assert integrations_source.index("crm_analyser_completed") < analysis_persistence
     assert 'analysis_profile.get("crm_analyser_completed") is not True' in builder_source
-    assert "crm_analyser_completed": True in integrations_source
+    assert '"crm_analyser_completed": True' in integrations_source
 
 
 def test_no_unrelated_provider_recommendations_are_invented_without_analyzer_results():
