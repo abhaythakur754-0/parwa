@@ -15,8 +15,12 @@ from app.api.deps import require_platform_admin
 from app.exceptions import AuthorizationError, NotFoundError
 from app.core.control_room_db import get_control_room_db
 from database.models.control_room import PlatformOperationEvent, PlatformOperationRun
-from database.models.core import Company, User
+from database.models.core import Agent, Company, User
 from database.models.variant_engine import AIAgentAssignment
+from database.models.ai_pipeline import ModelUsageLog
+from database.models.analytics import QAScore
+from database.models.billing import Transaction
+from database.models.integration import AuditTrail, Integration
 from database.models.tickets import Ticket
 
 logger = logging.getLogger("parwa.control_room.api")
@@ -72,6 +76,7 @@ def _ledger_unavailable(
         "overview": "companies, users, tickets, platform_operation_runs",
         "operations": "platform_operation_runs + platform_operation_events",
         "run": "platform_operation_runs + platform_operation_events",
+        "insights": "model_usage_logs, qa_scores, agents, integrations, audit_trail, transactions",
     }
     base = {
         "access_scope": "platform_owner",
@@ -480,3 +485,213 @@ def get_control_room_run(
             "created_at": e.created_at.isoformat() if e.created_at else None,
         } for e in events],
     }
+
+@router.get("/insights", summary="Owner-only durable platform insights")
+def get_control_room_insights(
+    response: Response,
+    days: int = Query(7, ge=1, le=90),
+    user: User = Depends(require_control_room_owner),
+    db: Optional[Session] = Depends(get_control_room_db),
+) -> dict:
+    """Aggregate durable operational models without reading customer content or secrets."""
+    response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(
+            response, None, "insights",
+            "platform_reader_not_configured_or_unavailable",
+        )
+
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    since_naive = since.replace(tzinfo=None)
+    try:
+        usage_sample_count = db.query(func.count(ModelUsageLog.id)).filter(
+            ModelUsageLog.created_at >= since_naive,
+        ).scalar() or 0
+        usage_rows = db.query(
+            ModelUsageLog.provider_name,
+            ModelUsageLog.model_name,
+            ModelUsageLog.status,
+            func.count(ModelUsageLog.id).label("requests"),
+            func.sum(ModelUsageLog.input_tokens).label("input_tokens"),
+            func.sum(ModelUsageLog.output_tokens).label("output_tokens"),
+            func.avg(ModelUsageLog.latency_ms).label("average_latency_ms"),
+        ).filter(
+            ModelUsageLog.created_at >= since_naive,
+        ).group_by(
+            ModelUsageLog.provider_name, ModelUsageLog.model_name, ModelUsageLog.status,
+        ).order_by(
+            func.count(ModelUsageLog.id).desc(),
+        ).limit(50).all()
+
+        qa_row = db.query(
+            func.count(QAScore.id),
+            func.avg(QAScore.accuracy),
+            func.avg(QAScore.tone),
+            func.avg(QAScore.completeness),
+            func.avg(QAScore.overall),
+        ).filter(QAScore.created_at >= since_naive).one()
+
+        agent_rows = db.query(
+            Agent.variant,
+            Agent.status,
+            func.count(Agent.id).label("agents"),
+            func.sum(Agent.capacity_used).label("capacity_used"),
+            func.sum(Agent.capacity_max).label("capacity_max"),
+            func.sum(Agent.tickets_resolved).label("tickets_resolved"),
+        ).group_by(Agent.variant, Agent.status).order_by(
+            Agent.variant, Agent.status,
+        ).all()
+
+        integration_rows = db.query(
+            Integration.integration_type,
+            Integration.status,
+            func.count(Integration.id).label("integrations"),
+            func.max(Integration.last_sync).label("last_sync"),
+            func.max(Integration.updated_at).label("last_updated"),
+        ).group_by(
+            Integration.integration_type, Integration.status,
+        ).order_by(
+            Integration.integration_type, Integration.status,
+        ).all()
+
+        audit_rows = db.query(
+            AuditTrail.id,
+            AuditTrail.company_id,
+            Company.name,
+            AuditTrail.actor_id,
+            AuditTrail.actor_type,
+            AuditTrail.action,
+            AuditTrail.resource_type,
+            AuditTrail.resource_id,
+            AuditTrail.created_at,
+        ).join(
+            Company, Company.id == AuditTrail.company_id,
+        ).order_by(
+            AuditTrail.created_at.desc(),
+        ).limit(25).all()
+
+        transaction_rows = db.query(
+            Transaction.currency,
+            Transaction.status,
+            Transaction.transaction_type,
+            func.count(Transaction.id).label("transactions"),
+            func.sum(Transaction.amount).label("recorded_amount"),
+        ).filter(
+            Transaction.created_at >= since_naive,
+        ).group_by(
+            Transaction.currency,
+            Transaction.status,
+            Transaction.transaction_type,
+        ).order_by(
+            Transaction.currency,
+            Transaction.status,
+            Transaction.transaction_type,
+        ).all()
+    except (SQLAlchemyError, RuntimeError):
+        return _ledger_unavailable(response, db, "insights")
+
+    return {
+        "access_scope": "platform_owner",
+        "telemetry_status": "available",
+        "observed_at": now.isoformat(),
+        "window": {"days": days, "from": since.isoformat(), "to": now.isoformat()},
+        "data_sources": {
+            "model_usage": "model_usage_logs",
+            "quality": "qa_scores",
+            "agents": "agents",
+            "integrations": "integrations",
+            "audit": "audit_trail + companies",
+            "billing": "transactions",
+        },
+        "model_usage": {
+            "measurement": "durable",
+            "items": [{
+                "provider": row.provider_name,
+                "model": row.model_name,
+                "requests": int(row.requests or 0),
+                "status": row.status,
+                "input_tokens": int(row.input_tokens or 0),
+                "output_tokens": int(row.output_tokens or 0),
+                "average_latency_ms": float(row.average_latency_ms) if row.average_latency_ms is not None else None,
+            } for row in usage_rows],
+            "sample_count": int(usage_sample_count),
+            "group_limit": 50,
+            "groups_returned": len(usage_rows),
+            "truncated": len(usage_rows) == 50,
+        },
+        "quality": {
+            "measurement": "durable",
+            "sample_count": int(qa_row[0] or 0),
+            "average_scores": {
+                "accuracy": float(qa_row[1]) if qa_row[1] is not None else None,
+                "tone": float(qa_row[2]) if qa_row[2] is not None else None,
+                "completeness": float(qa_row[3]) if qa_row[3] is not None else None,
+                "overall": float(qa_row[4]) if qa_row[4] is not None else None,
+            },
+            "scoring_method": "not specified by stored qa_scores schema; do not interpret as verified factual accuracy",
+        },
+        "agents": {
+            "measurement": "durable configuration and counters; not a health heartbeat",
+            "items": [{
+                "variant": row.variant,
+                "configured_status": row.status,
+                "agent_count": int(row.agents or 0),
+                "capacity_used": int(row.capacity_used or 0),
+                "capacity_max": int(row.capacity_max or 0),
+                "tickets_resolved_counter": int(row.tickets_resolved or 0),
+            } for row in agent_rows],
+            "health_status": "not_instrumented",
+        },
+        "integrations": {
+            "measurement": "stored configuration status; not a live connection probe",
+            "items": [{
+                "type": row.integration_type,
+                "stored_status": row.status,
+                "count": int(row.integrations or 0),
+                "last_sync_recorded_at": row.last_sync.isoformat() if row.last_sync else None,
+                "last_configuration_update": row.last_updated.isoformat() if row.last_updated else None,
+            } for row in integration_rows],
+        },
+        "audit": {
+            "measurement": "durable",
+            "items": [{
+                "id": row.id,
+                "company_id": row.company_id,
+                "company_name": row.name,
+                "actor_id": row.actor_id,
+                "actor_type": row.actor_type,
+                "action": row.action,
+                "resource_type": row.resource_type,
+                "resource_id": row.resource_id,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            } for row in audit_rows],
+            "sample_count": len(audit_rows),
+            "limit": 25,
+            "note": "Only identifiers and action metadata are read; values, IP addresses and user-agent strings are excluded.",
+        },
+        "billing": {
+            "measurement": "recorded transaction ledger, grouped by currency and status",
+            "items": [{
+                "currency": row.currency,
+                "status": row.status,
+                "transaction_type": row.transaction_type,
+                "transaction_count": int(row.transactions or 0),
+                "recorded_amount": str(row.recorded_amount) if row.recorded_amount is not None else None,
+            } for row in transaction_rows],
+            "revenue_or_margin": "not_calculated; ledger categories and cost basis are insufficient",
+        },
+        "provider_availability": {
+            "status": "not_instrumented",
+            "note": "Usage rows and configured providers do not prove real-time provider availability.",
+        },
+        "ai_costs": {
+            "status": "not_instrumented",
+            "note": "The durable model usage table has no authoritative unit-price or provider-reported cost field.",
+        },
+        "durable_incidents": {
+            "status": "not_instrumented",
+            "note": "The existing incident service stores state in memory/company metadata; no durable platform incident table is registered.",
+        },
+    }
+

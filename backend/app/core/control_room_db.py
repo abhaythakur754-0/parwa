@@ -48,6 +48,45 @@ _REQUIRED_PRIVILEGES = (
     "has_column_privilege(current_user, 'public.ai_agent_assignments', 'superglue_tool_status', 'SELECT')",
     "has_column_privilege(current_user, 'public.ai_agent_assignments', 'approval_required', 'SELECT')",
     "has_column_privilege(current_user, 'public.ai_agent_assignments', 'created_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.agents', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.agents', 'variant', 'SELECT')",
+    "has_column_privilege(current_user, 'public.agents', 'status', 'SELECT')",
+    "has_column_privilege(current_user, 'public.agents', 'capacity_used', 'SELECT')",
+    "has_column_privilege(current_user, 'public.agents', 'capacity_max', 'SELECT')",
+    "has_column_privilege(current_user, 'public.agents', 'tickets_resolved', 'SELECT')",
+    "has_column_privilege(current_user, 'public.model_usage_logs', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.model_usage_logs', 'provider_name', 'SELECT')",
+    "has_column_privilege(current_user, 'public.model_usage_logs', 'model_name', 'SELECT')",
+    "has_column_privilege(current_user, 'public.model_usage_logs', 'input_tokens', 'SELECT')",
+    "has_column_privilege(current_user, 'public.model_usage_logs', 'output_tokens', 'SELECT')",
+    "has_column_privilege(current_user, 'public.model_usage_logs', 'latency_ms', 'SELECT')",
+    "has_column_privilege(current_user, 'public.model_usage_logs', 'status', 'SELECT')",
+    "has_column_privilege(current_user, 'public.model_usage_logs', 'created_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.qa_scores', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.qa_scores', 'accuracy', 'SELECT')",
+    "has_column_privilege(current_user, 'public.qa_scores', 'tone', 'SELECT')",
+    "has_column_privilege(current_user, 'public.qa_scores', 'completeness', 'SELECT')",
+    "has_column_privilege(current_user, 'public.qa_scores', 'overall', 'SELECT')",
+    "has_column_privilege(current_user, 'public.qa_scores', 'created_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.integrations', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.integrations', 'integration_type', 'SELECT')",
+    "has_column_privilege(current_user, 'public.integrations', 'status', 'SELECT')",
+    "has_column_privilege(current_user, 'public.integrations', 'last_sync', 'SELECT')",
+    "has_column_privilege(current_user, 'public.integrations', 'updated_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.audit_trail', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.audit_trail', 'company_id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.audit_trail', 'actor_id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.audit_trail', 'actor_type', 'SELECT')",
+    "has_column_privilege(current_user, 'public.audit_trail', 'action', 'SELECT')",
+    "has_column_privilege(current_user, 'public.audit_trail', 'resource_type', 'SELECT')",
+    "has_column_privilege(current_user, 'public.audit_trail', 'resource_id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.audit_trail', 'created_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.transactions', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.transactions', 'amount', 'SELECT')",
+    "has_column_privilege(current_user, 'public.transactions', 'currency', 'SELECT')",
+    "has_column_privilege(current_user, 'public.transactions', 'status', 'SELECT')",
+    "has_column_privilege(current_user, 'public.transactions', 'transaction_type', 'SELECT')",
+    "has_column_privilege(current_user, 'public.transactions', 'created_at', 'SELECT')",
 )
 _READER_VERIFICATION_SQL = f"""SELECT
     current_user,
@@ -87,6 +126,12 @@ _READER_VERIFICATION_SQL = f"""SELECT
                   OR (c.relname = 'users' AND a.attname IN ('id', 'is_active'))
                   OR (c.relname = 'tickets' AND a.attname IN ('id', 'status', 'created_at'))
                   OR (c.relname = 'ai_agent_assignments' AND a.attname IN ('id', 'company_id', 'agent_name', 'agent_role', 'domain', 'status', 'superglue_tool_status', 'approval_required', 'created_at'))
+                  OR (c.relname = 'agents' AND a.attname IN ('id', 'variant', 'status', 'capacity_used', 'capacity_max', 'tickets_resolved'))
+                  OR (c.relname = 'model_usage_logs' AND a.attname IN ('id', 'provider_name', 'model_name', 'input_tokens', 'output_tokens', 'latency_ms', 'status', 'created_at'))
+                  OR (c.relname = 'qa_scores' AND a.attname IN ('id', 'accuracy', 'tone', 'completeness', 'overall', 'created_at'))
+                  OR (c.relname = 'integrations' AND a.attname IN ('id', 'integration_type', 'status', 'last_sync', 'updated_at'))
+                  OR (c.relname = 'audit_trail' AND a.attname IN ('id', 'company_id', 'actor_id', 'actor_type', 'action', 'resource_type', 'resource_id', 'created_at'))
+                  OR (c.relname = 'transactions' AND a.attname IN ('id', 'amount', 'currency', 'status', 'transaction_type', 'created_at'))
               )
           )
     )

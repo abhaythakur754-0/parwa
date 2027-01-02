@@ -506,4 +506,116 @@ def test_agent_inventory_reports_only_recorded_execution_metrics():
     finally:
         engine.dispose()
 
+def test_insights_returns_only_safe_durable_aggregates():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.control_room import get_control_room_insights
+    from database.base import Base
+    from database.models.ai_pipeline import ModelUsageLog
+    from database.models.analytics import QAScore
+    from database.models.billing import Transaction
+    from database.models.core import Agent, Company, User
+    from database.models.integration import AuditTrail, Integration
+    from database.models.tickets import Customer, Ticket
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    tables = [
+        Company.__table__, User.__table__, Agent.__table__, Customer.__table__,
+        Ticket.__table__, ModelUsageLog.__table__, QAScore.__table__,
+        Integration.__table__, AuditTrail.__table__, Transaction.__table__,
+    ]
+    Base.metadata.create_all(bind=engine, tables=tables)
+    now = datetime.now(timezone.utc)
+    try:
+        with Session(engine) as db:
+            db.add(Company(
+                id="company-insights", name="Insights Co", industry="software",
+                subscription_tier="growth", subscription_status="active",
+            ))
+            db.flush()
+            db.add_all([
+                Agent(
+                    id="agent-insights", company_id="company-insights", name="Support",
+                    variant="standard", status="active", capacity_used=2,
+                    capacity_max=10, tickets_resolved=7,
+                ),
+                ModelUsageLog(
+                    id="usage-insights", company_id="company-insights",
+                    provider_name="groq", model_name="llama-test",
+                    input_tokens=120, output_tokens=80, latency_ms=250,
+                    status="success", created_at=now,
+                    error_message="NEVER RETURN THIS ERROR TEXT",
+                ),
+                QAScore(
+                    id="qa-insights", company_id="company-insights",
+                    accuracy=90, tone=95, completeness=85, overall=90,
+                    created_at=now,
+                ),
+                Integration(
+                    id="integration-insights", company_id="company-insights",
+                    integration_type="crm", name="CRM", status="connected",
+                    credentials_encrypted="NEVER SELECT CREDENTIALS",
+                    settings="NEVER SELECT SETTINGS",
+                    error_message="NEVER SELECT ERROR TEXT",
+                    last_sync=now, updated_at=now,
+                ),
+                AuditTrail(
+                    id="audit-insights", company_id="company-insights",
+                    actor_id="actor-1", actor_type="system", action="settings_change",
+                    resource_type="integration", resource_id="integration-insights",
+                    old_value="NEVER RETURN OLD VALUE", new_value="NEVER RETURN NEW VALUE",
+                    ip_address="192.0.2.10", user_agent="NEVER RETURN USER AGENT",
+                    created_at=now,
+                ),
+                Transaction(
+                    id="transaction-insights", company_id="company-insights",
+                    amount=12.50, currency="USD", status="completed",
+                    transaction_type="charge", description="NEVER RETURN DESCRIPTION",
+                    created_at=now,
+                ),
+            ])
+            db.commit()
+            response = Response()
+            result = get_control_room_insights(
+                response, days=7, user=SimpleNamespace(), db=db,
+            )
+
+        assert response.status_code == 200
+        assert result["telemetry_status"] == "available"
+        assert result["model_usage"]["sample_count"] == 1
+        assert result["model_usage"]["items"][0]["input_tokens"] == 120
+        assert result["model_usage"]["items"][0]["status"] == "success"
+        assert result["quality"]["sample_count"] == 1
+        assert result["quality"]["average_scores"]["overall"] == 90.0
+        assert result["agents"]["health_status"] == "not_instrumented"
+        assert result["agents"]["items"][0]["tickets_resolved_counter"] == 7
+        assert result["integrations"]["items"][0]["stored_status"] == "connected"
+        assert result["audit"]["sample_count"] == 1
+        assert result["billing"]["items"][0]["recorded_amount"] == "12.50"
+        assert result["ai_costs"]["status"] == "not_instrumented"
+        assert result["provider_availability"]["status"] == "not_instrumented"
+        rendered = str(result)
+        for sensitive in (
+            "NEVER RETURN THIS ERROR TEXT",
+            "NEVER SELECT CREDENTIALS",
+            "NEVER SELECT SETTINGS",
+            "NEVER SELECT ERROR TEXT",
+            "NEVER RETURN OLD VALUE",
+            "NEVER RETURN NEW VALUE",
+            "192.0.2.10",
+            "NEVER RETURN USER AGENT",
+            "NEVER RETURN DESCRIPTION",
+        ):
+            assert sensitive not in rendered
+    finally:
+        engine.dispose()
 

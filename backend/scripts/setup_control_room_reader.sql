@@ -69,6 +69,30 @@ GRANT SELECT (id, status, created_at)
 GRANT SELECT (id, company_id, agent_name, agent_role, domain, status, superglue_tool_status, approval_required, created_at)
     ON TABLE public.ai_agent_assignments TO shobh_control_room_reader;
 
+-- Legacy agent configuration counters; no live heartbeat or message data.
+GRANT SELECT (id, variant, status, capacity_used, capacity_max, tickets_resolved)
+    ON TABLE public.agents TO shobh_control_room_reader;
+
+-- Durable model-usage counters only; no free-form error text or prompts.
+GRANT SELECT (id, provider_name, model_name, input_tokens, output_tokens, latency_ms, status, created_at)
+    ON TABLE public.model_usage_logs TO shobh_control_room_reader;
+
+-- Stored QA score fields only; no evaluation excerpts or free-form notes.
+GRANT SELECT (id, accuracy, tone, completeness, overall, created_at)
+    ON TABLE public.qa_scores TO shobh_control_room_reader;
+
+-- Integration inventory state only; no encrypted credentials/settings/error details.
+GRANT SELECT (id, integration_type, status, last_sync, updated_at)
+    ON TABLE public.integrations TO shobh_control_room_reader;
+
+-- Audit identifiers/action metadata only; no old/new values or network metadata.
+GRANT SELECT (id, company_id, actor_id, actor_type, action, resource_type, resource_id, created_at)
+    ON TABLE public.audit_trail TO shobh_control_room_reader;
+
+-- Transaction totals only; no descriptions, customer data or payment-provider IDs.
+GRANT SELECT (id, amount, currency, status, transaction_type, created_at)
+    ON TABLE public.transactions TO shobh_control_room_reader;
+
 -- These ledger tables contain identifiers and redacted operational metadata,
 -- not customer message bodies or credentials.
 GRANT SELECT ON TABLE

@@ -109,6 +109,7 @@ export default async function ControlRoomPage({ searchParams }: { searchParams: 
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <Link href="/admin/control-room/agents" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Agent monitoring</Link>
+            <Link href="/admin/control-room/insights" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Platform insights</Link>
             <RefreshControlRoom />
           </div>
         </div>
