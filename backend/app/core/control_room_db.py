@@ -1,0 +1,217 @@
+"""Read-only, platform-wide database access for the SHOBH Control Room.
+
+PostgreSQL RLS cannot be bypassed by setting the Python tenant-bypass flag.
+Production Control Room reads therefore require a dedicated login that may
+SET ROLE to a narrowly granted BYPASSRLS reader role. That role gets only
+column-level access to company/user/ticket summary fields and full SELECT
+access to the redacted operation ledger tables.
+
+SQLite local/CI databases have no PostgreSQL RLS and continue to use the
+application engine. PostgreSQL never falls back to the tenant application
+session: missing reader configuration is reported as unavailable, not zero.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from typing import Generator, Optional
+
+from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from database.base import _enforce_postgres_sslmode, engine as application_engine
+
+logger = logging.getLogger("parwa.control_room.database")
+
+CONTROL_ROOM_DATABASE_URL_ENV = "SHOBH_CONTROL_ROOM_DATABASE_URL"
+READER_ROLE = "shobh_control_room_reader"
+_REQUIRED_PRIVILEGES = (
+    "has_table_privilege(current_user, 'public.platform_operation_runs', 'SELECT')",
+    "has_table_privilege(current_user, 'public.platform_operation_events', 'SELECT')",
+    "has_column_privilege(current_user, 'public.companies', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.companies', 'name', 'SELECT')",
+    "has_column_privilege(current_user, 'public.companies', 'subscription_status', 'SELECT')",
+    "has_column_privilege(current_user, 'public.users', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.users', 'is_active', 'SELECT')",
+    "has_column_privilege(current_user, 'public.tickets', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.tickets', 'status', 'SELECT')",
+    "has_column_privilege(current_user, 'public.tickets', 'created_at', 'SELECT')",
+)
+_READER_VERIFICATION_SQL = f"""SELECT
+    current_user,
+    session_user,
+    current_setting('default_transaction_read_only'),
+    current_setting('transaction_read_only'),
+    reader.rolcanlogin,
+    reader.rolinherit,
+    reader.rolbypassrls,
+    reader.rolsuper,
+    reader.rolcreatedb,
+    reader.rolcreaterole,
+    reader.rolreplication,
+    login.rolbypassrls,
+    login.rolsuper,
+    login.rolinherit,
+    login.rolcreatedb,
+    login.rolcreaterole,
+    login.rolreplication,
+    (SELECT count(*) = 0 FROM pg_auth_members WHERE member = reader.oid),
+    (SELECT count(*) = 0 FROM pg_auth_members WHERE member = login.oid AND roleid <> reader.oid),
+    {', '.join(_REQUIRED_PRIVILEGES)},
+    NOT EXISTS (
+        SELECT 1
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        JOIN pg_attribute AS a ON a.attrelid = c.oid
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND a.attnum > 0
+          AND NOT a.attisdropped
+          AND has_column_privilege(current_user, c.oid, a.attnum, 'SELECT')
+          AND NOT (
+              n.nspname = 'public' AND (
+                  c.relname IN ('platform_operation_runs', 'platform_operation_events')
+                  OR (c.relname = 'companies' AND a.attname IN ('id', 'name', 'subscription_status'))
+                  OR (c.relname = 'users' AND a.attname IN ('id', 'is_active'))
+                  OR (c.relname = 'tickets' AND a.attname IN ('id', 'status', 'created_at'))
+              )
+          )
+    )
+FROM pg_roles AS reader
+JOIN pg_roles AS login ON login.rolname = session_user
+WHERE reader.rolname = current_user"""
+
+
+_engine_lock = threading.Lock()
+_reader_engine: Optional[Engine] = None
+_reader_engine_url: Optional[str] = None
+
+
+class ControlRoomSession(Session):
+    """Session type that makes every PostgreSQL transaction read-only."""
+
+
+def _reader_row_is_valid(row) -> bool:
+    """Validate the role, transaction mode, membership and exact read grants."""
+    expected_privilege_count = len(_REQUIRED_PRIVILEGES)
+    return bool(
+        row
+        and row[0] == READER_ROLE
+        and row[1] != READER_ROLE
+        and row[2] == "on"
+        and row[3] == "on"
+        and row[4] is False
+        and row[5] is False
+        and row[6] is True
+        and row[7] is False
+        and row[8] is False
+        and row[9] is False
+        and row[10] is False
+        and row[11] is False
+        and row[12] is False
+        and row[13] is False
+        and row[14] is False
+        and row[15] is False
+        and row[16] is False
+        and row[17] is True
+        and row[18] is True
+        and len(row[19:]) == expected_privilege_count + 1
+        and all(value is True for value in row[19:19 + expected_privilege_count])
+        and row[-1] is True
+    )
+
+
+@event.listens_for(ControlRoomSession, "after_begin")
+def _set_control_room_transaction_read_only(session, transaction, connection) -> None:
+    if connection.dialect.name == "postgresql" and not transaction.nested:
+        connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+        row = connection.exec_driver_sql(_READER_VERIFICATION_SQL).fetchone()
+        if not _reader_row_is_valid(row):
+            raise RuntimeError(
+                "Control Room database role failed its per-transaction verification"
+            )
+
+
+def _validate_reader_connection(dbapi_connection) -> None:
+    """Switch to and verify the least-privilege reader role on each connection."""
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute(f"SET ROLE {READER_ROLE}")
+        cursor.execute("SET TRANSACTION READ ONLY")
+        cursor.execute("SET default_transaction_read_only = on")
+        cursor.execute(_READER_VERIFICATION_SQL)
+        if not _reader_row_is_valid(cursor.fetchone()):
+            raise RuntimeError(
+                "Control Room database role failed its least-privilege verification"
+            )
+        dbapi_connection.commit()
+    except Exception:
+        dbapi_connection.rollback()
+        raise
+    finally:
+        cursor.close()
+
+
+def _get_reader_engine() -> Optional[Engine]:
+    """Return the secured reader engine, or None when PostgreSQL is unconfigured."""
+    global _reader_engine, _reader_engine_url
+
+    configured_url = os.getenv(CONTROL_ROOM_DATABASE_URL_ENV, "").strip()
+    if not configured_url:
+        return application_engine if application_engine.dialect.name == "sqlite" else None
+
+    secured_url = _enforce_postgres_sslmode(configured_url)
+    with _engine_lock:
+        if _reader_engine is not None and _reader_engine_url == secured_url:
+            return _reader_engine
+
+        from sqlalchemy.engine import make_url
+        if make_url(secured_url).get_backend_name() != "postgresql":
+            raise RuntimeError(
+                f"{CONTROL_ROOM_DATABASE_URL_ENV} must use PostgreSQL"
+            )
+
+        reader_engine = create_engine(
+            secured_url,
+            pool_pre_ping=True,
+            pool_size=5,
+            max_overflow=2,
+        )
+        event.listen(reader_engine, "connect", _validate_reader_connection)
+
+        previous_engine = _reader_engine
+        _reader_engine = reader_engine
+        _reader_engine_url = secured_url
+        if previous_engine is not None:
+            previous_engine.dispose()
+        return _reader_engine
+
+
+def get_control_room_db() -> Generator[Optional[Session], None, None]:
+    """Yield a verified read-only platform-wide session, or None if unconfigured."""
+    try:
+        selected_engine = _get_reader_engine()
+    except Exception as exc:
+        logger.error(
+            "control_room_reader_engine_unavailable error_type=%s",
+            type(exc).__name__,
+        )
+        yield None
+        return
+
+    if selected_engine is None:
+        yield None
+        return
+
+    db = ControlRoomSession(
+        bind=selected_engine,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+    try:
+        yield db
+    finally:
+        db.rollback()
+        db.close()

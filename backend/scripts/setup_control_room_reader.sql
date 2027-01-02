@@ -1,0 +1,83 @@
+-- Run once as the database owner / postgres administrator in the SHOBH DB.
+BEGIN;
+-- This provisions a dedicated platform-wide *read-only* role. It does not
+-- alter the existing application DATABASE_URL or any production secret.
+-- After running the SQL, set a strong password with:  \password shobh_control_room_login
+-- Then configure SHOBH_CONTROL_ROOM_DATABASE_URL in the backend secret store.
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'shobh_control_room_reader') THEN
+        CREATE ROLE shobh_control_room_reader;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'shobh_control_room_login') THEN
+        CREATE ROLE shobh_control_room_login;
+    END IF;
+END
+$$;
+
+ALTER ROLE shobh_control_room_reader
+    NOLOGIN NOINHERIT BYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+ALTER ROLE shobh_control_room_login
+    LOGIN NOINHERIT NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+
+GRANT shobh_control_room_reader TO shobh_control_room_login;
+DO $$
+BEGIN
+    EXECUTE format(
+        'GRANT CONNECT ON DATABASE %I TO shobh_control_room_login',
+        current_database()
+    );
+END
+$$;
+GRANT USAGE ON SCHEMA public TO shobh_control_room_reader;
+REVOKE CREATE ON SCHEMA public FROM shobh_control_room_reader;
+
+-- These roles must not gain access to other privileged roles through old grants.
+DO $$
+DECLARE
+    reader_oid OID;
+    login_oid OID;
+BEGIN
+    SELECT oid INTO reader_oid FROM pg_roles WHERE rolname = 'shobh_control_room_reader';
+    SELECT oid INTO login_oid FROM pg_roles WHERE rolname = 'shobh_control_room_login';
+    IF EXISTS (SELECT 1 FROM pg_auth_members WHERE member = reader_oid) THEN
+        RAISE EXCEPTION 'shobh_control_room_reader must not be a member of any other role';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_auth_members
+        WHERE member = login_oid AND roleid <> reader_oid
+    ) THEN
+        RAISE EXCEPTION 'shobh_control_room_login must be a member only of the reader role';
+    END IF;
+END
+$$;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM shobh_control_room_reader;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM shobh_control_room_reader;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM shobh_control_room_login;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM shobh_control_room_login;
+
+-- Keep tenant/company/user access column-scoped. The reader cannot SELECT
+-- customer fields, email addresses, credentials, integration settings, or
+-- ticket subjects/messages through these tables.
+GRANT SELECT (id, name, subscription_status)
+    ON TABLE public.companies TO shobh_control_room_reader;
+GRANT SELECT (id, is_active)
+    ON TABLE public.users TO shobh_control_room_reader;
+GRANT SELECT (id, status, created_at)
+    ON TABLE public.tickets TO shobh_control_room_reader;
+
+-- These ledger tables contain identifiers and redacted operational metadata,
+-- not customer message bodies or credentials.
+GRANT SELECT ON TABLE
+    public.platform_operation_runs,
+    public.platform_operation_events
+TO shobh_control_room_reader;
+
+-- Deliberately no write grants, sequence grants, table ownership, or grants
+-- to the tenant-facing application login. The app verifies that no SELECT
+-- privilege exists outside the explicit table/column allowlist and that every
+-- PostgreSQL transaction is read-only before executing a dashboard query.
+--
+-- Do not reuse either role for any other application purpose.
+COMMIT;

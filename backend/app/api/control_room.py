@@ -4,17 +4,19 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import FrozenSet, Optional
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_platform_admin
 from app.exceptions import AuthorizationError, NotFoundError
-from database.base import get_db
+from app.core.control_room_db import get_control_room_db
 from database.models.control_room import PlatformOperationEvent, PlatformOperationRun
 from database.models.core import Company, User
+from database.models.tickets import Ticket
 
 logger = logging.getLogger("parwa.control_room.api")
 OWNER_ALLOWLIST_ENV = "SHOBH_CONTROL_ROOM_OWNER_USER_IDS"
@@ -53,20 +55,28 @@ def _safe_json(value: Optional[str]) -> dict:
         return {}
 
 
-def _ledger_unavailable(response: Response, db: Session, operation: str) -> dict:
+def _ledger_unavailable(
+    response: Response, db: Optional[Session], operation: str, reason: str = "ledger_query_failed"
+) -> dict:
     """Return explicit unknown data rather than silently replacing errors with zero."""
-    try:
-        db.rollback()
-    except Exception:
-        pass
+    if db is not None:
+        try:
+            db.rollback()
+        except Exception:
+            pass
     response.status_code = 503
     response.headers["Cache-Control"] = "no-store"
     logger.warning("control_room_ledger_unavailable operation=%s", operation)
+    source_by_operation = {
+        "overview": "companies, users, tickets, platform_operation_runs",
+        "operations": "platform_operation_runs + platform_operation_events",
+        "run": "platform_operation_runs + platform_operation_events",
+    }
     base = {
         "access_scope": "platform_owner",
         "telemetry_status": "unavailable",
-        "data_source": "platform_operation_runs",
-        "unavailable_reason": "ledger_query_failed",
+        "data_source": source_by_operation.get(operation, "unavailable"),
+        "unavailable_reason": reason,
         "mutations_enabled": False,
     }
     if operation == "overview":
@@ -79,6 +89,9 @@ def _ledger_unavailable(response: Response, db: Session, operation: str) -> dict
             "counts": None,
             "total_runs_7d": None,
             "last_run_at": None,
+            "company_counts": None,
+            "active_users": None,
+            "ticket_counts": None,
             "observed_at": datetime.now(timezone.utc).isoformat(),
         }
     if operation == "operations":
@@ -90,9 +103,11 @@ def _ledger_unavailable(response: Response, db: Session, operation: str) -> dict
 def get_control_room_overview(
     response: Response,
     user: User = Depends(require_control_room_owner),
-    db: Session = Depends(get_db),
+    db: Optional[Session] = Depends(get_control_room_db),
 ) -> dict:
     response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(response, None, "overview", "platform_reader_not_configured_or_unavailable")
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=7)
     try:
@@ -117,7 +132,31 @@ def get_control_room_overview(
             PlatformOperationRun.started_at >= since
         ).scalar() or 0
         last_run_at = db.query(func.max(PlatformOperationRun.started_at)).scalar()
-    except SQLAlchemyError:
+
+        company_row = db.query(
+            func.count(Company.id),
+            func.count(Company.id).filter(Company.subscription_status == "active"),
+        ).one()
+        company_counts = {"total": int(company_row[0]), "active": int(company_row[1])}
+        active_users = db.query(func.count(User.id)).filter(
+            User.is_active.is_(True)
+        ).scalar() or 0
+        ticket_since = since.replace(tzinfo=None)
+        ticket_row = db.query(
+            func.count(Ticket.id).filter(Ticket.created_at >= ticket_since),
+            func.count(Ticket.id).filter(Ticket.status.notin_(("resolved", "closed"))),
+            func.count(Ticket.id).filter(Ticket.status.in_(("processing", "in_progress"))),
+            func.count(Ticket.id).filter(Ticket.status == "reopened"),
+            func.count(Ticket.id).filter(Ticket.status.in_(("awaiting_human", "review_needed"))),
+        ).one()
+        ticket_counts = {
+            "received_7d": int(ticket_row[0]),
+            "open_backlog": int(ticket_row[1]),
+            "processing": int(ticket_row[2]),
+            "reopened": int(ticket_row[3]),
+            "needs_review": int(ticket_row[4]),
+        }
+    except (SQLAlchemyError, RuntimeError):
         return _ledger_unavailable(response, db, "overview")
 
     return {
@@ -127,42 +166,110 @@ def get_control_room_overview(
         "mode": "read_only",
         "phase": "durable_telemetry",
         "implementation_status": "in_progress",
-        "data_source": "platform_operation_runs",
+        "data_source": "companies, users, tickets, platform_operation_runs",
         "window": {"days": 7, "from": since.isoformat(), "to": now.isoformat()},
         "counts": counts,
         "total_runs_7d": int(total_7d),
+        "company_counts": company_counts,
+        "active_users": int(active_users),
+        "ticket_counts": ticket_counts,
         "last_run_at": last_run_at.isoformat() if last_run_at else None,
         "observed_at": now.isoformat(),
         "mutations_enabled": False,
     }
 
 
-@router.get("/operations", summary="Owner-only recent pipeline operations")
+def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+@router.get("/operations", summary="Owner-only filtered pipeline operations")
 def list_control_room_operations(
     response: Response,
     user: User = Depends(require_control_room_owner),
-    db: Session = Depends(get_db),
+    db: Optional[Session] = Depends(get_control_room_db),
     page: int = Query(1, ge=1),
-    per_page: int = Query(20, ge=1, le=100),
+    per_page: int = Query(25, ge=1, le=100),
     status: Optional[str] = Query(None, max_length=24),
+    company: Optional[str] = Query(None, max_length=255),
+    ticket_id: Optional[str] = Query(None, max_length=64),
+    channel: Optional[str] = Query(None, max_length=50),
+    agent_id: Optional[str] = Query(None, max_length=64),
+    pipeline_version: Optional[str] = Query(None, max_length=50),
+    provider: Optional[str] = Query(None, max_length=80),
+    from_ts: Optional[datetime] = Query(None, alias="from"),
+    to_ts: Optional[datetime] = Query(None, alias="to"),
 ) -> dict:
     response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(response, None, "operations", "platform_reader_not_configured_or_unavailable")
+
+    from_ts = _as_utc(from_ts)
+    to_ts = _as_utc(to_ts)
+    if from_ts and to_ts and from_ts > to_ts:
+        raise HTTPException(status_code=422, detail="The start time must be before the end time")
+
     try:
         query = db.query(PlatformOperationRun, Company.name).join(
             Company, Company.id == PlatformOperationRun.company_id
         )
         if status:
-            query = query.filter(PlatformOperationRun.status == status)
+            query = query.filter(PlatformOperationRun.status == status.strip())
+        if company:
+            company_value = company.strip()
+            if company_value:
+                try:
+                    company_id = str(UUID(company_value))
+                except ValueError:
+                    escaped = company_value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    query = query.filter(Company.name.ilike(f"%{escaped}%", escape="\\"))
+                else:
+                    query = query.filter(PlatformOperationRun.company_id == company_id)
+        if ticket_id:
+            query = query.filter(PlatformOperationRun.ticket_id == ticket_id.strip())
+        if channel:
+            query = query.filter(PlatformOperationRun.channel == channel.strip())
+        if agent_id:
+            query = query.filter(PlatformOperationRun.selected_agent_id == agent_id.strip())
+        if pipeline_version:
+            query = query.filter(PlatformOperationRun.pipeline_version == pipeline_version.strip())
+        if provider:
+            provider_runs = db.query(PlatformOperationEvent.run_id).filter(
+                PlatformOperationEvent.provider == provider.strip()
+            )
+            query = query.filter(PlatformOperationRun.id.in_(provider_runs))
+        if from_ts:
+            query = query.filter(PlatformOperationRun.started_at >= from_ts)
+        if to_ts:
+            query = query.filter(PlatformOperationRun.started_at <= to_ts)
+
         total = query.count()
         rows = query.order_by(PlatformOperationRun.started_at.desc()).offset(
             (page - 1) * per_page
         ).limit(per_page).all()
-    except SQLAlchemyError:
+    except (SQLAlchemyError, RuntimeError):
         return _ledger_unavailable(response, db, "operations")
 
     return {
         "access_scope": "platform_owner",
         "telemetry_status": "available",
+        "data_source": "platform_operation_runs + platform_operation_events",
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "filters": {
+            "status": status,
+            "company": company,
+            "ticket_id": ticket_id,
+            "channel": channel,
+            "agent_id": agent_id,
+            "pipeline_version": pipeline_version,
+            "provider": provider,
+            "from": from_ts.isoformat() if from_ts else None,
+            "to": to_ts.isoformat() if to_ts else None,
+        },
         "items": [{
             "run_id": run.id,
             "trace_id": run.trace_id,
@@ -191,9 +298,11 @@ def get_control_room_run(
     run_id: str,
     response: Response,
     user: User = Depends(require_control_room_owner),
-    db: Session = Depends(get_db),
+    db: Optional[Session] = Depends(get_control_room_db),
 ) -> dict:
     response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(response, None, "run", "platform_reader_not_configured_or_unavailable")
     try:
         run = db.query(PlatformOperationRun).filter(
             PlatformOperationRun.id == run_id
@@ -207,7 +316,7 @@ def get_control_room_run(
             PlatformOperationEvent.created_at.asc(),
             PlatformOperationEvent.id.asc(),
         ).all()
-    except SQLAlchemyError:
+    except (SQLAlchemyError, RuntimeError):
         return _ledger_unavailable(response, db, "run")
 
     return {
