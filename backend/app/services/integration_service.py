@@ -447,9 +447,9 @@ class IntegrationService:
 
         Lookup rules:
           - Scope by company_id + integration_type + connected status
-          - Accept only "active"/"verified" rows; "connected" is not tested yet
+          - Require PARWA verification evidence; "active" alone is not proof
           - If multiple rows exist, return the most recently updated
-          - Returns None if no connected integration is found
+          - Returns None if no verified integration is found
           - NEVER expose this via a public API endpoint — internal callers only
 
         Args:
@@ -473,6 +473,13 @@ class IntegrationService:
             .first()
         )
         if not integration:
+            return None
+
+        # Status alone is not evidence: active rows need a successful recorded
+        # health check, while verified rows are accepted by the shared policy.
+        from app.services.integration_requirements import is_integration_verified
+
+        if not is_integration_verified(integration):
             return None
 
         # OAuth tokens live only in the tenant's Superglue service-account
