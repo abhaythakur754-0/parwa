@@ -1587,6 +1587,15 @@ async def api_analyze_integrations(
             "tickets_scanned": 0,
         }
 
+    # A queued, failed, timed-out, or malformed Analyzer response is not a
+    # completed requirements analysis. Do not persist a starter fallback as
+    # if it were the external service's final work order.
+    if result.get("error") or not isinstance(result.get("full_result"), dict):
+        raise HTTPException(
+            status_code=503,
+            detail="CRM Analyser has not returned a final completed result. Retry analysis before selecting integrations.",
+        )
+
     from database.models.integration import Integration
 
     try:
@@ -1802,6 +1811,7 @@ async def api_analyze_integrations(
     data_profile = {
         "total_tickets": result.get("tickets_scanned", 0),
         "recommended_agents": recommended_agents,
+        "crm_analyser_completed": True,
     }
 
     # Persist the future field-level requirements separately from provider recommendations.
@@ -1872,6 +1882,12 @@ async def api_get_stored_analysis(
         return {
             "success": False,
             "message": "No stored analysis found. Run analysis first.",
+        }
+
+    if (result.get("data_profile") or {}).get("crm_analyser_completed") is not True:
+        return {
+            "success": False,
+            "message": "The stored CRM analysis is incomplete. Run the external CRM Analyser again.",
         }
 
     # The saved Analyzer result is reusable, but connection state can change
@@ -1957,6 +1973,11 @@ def api_get_integration_requirements(
     )
     if not analysis:
         return {"requirements": [], "analysis_id": None, "analyzed_at": None}
+    if (analysis.data_profile or {}).get("crm_analyser_completed") is not True:
+        raise HTTPException(
+            status_code=409,
+            detail="CRM Analyser has not completed this analysis. Run the analysis again before answering requirements.",
+        )
 
     requirements = normalize_requirements(analysis.integration_requirements or [], allow_linked_documents=True)
     integrations = db.query(Integration).filter(
@@ -2027,6 +2048,11 @@ def api_answer_integration_requirement(
     )
     if not analysis:
         raise HTTPException(status_code=404, detail="No saved integration analysis was found.")
+    if (analysis.data_profile or {}).get("crm_analyser_completed") is not True:
+        raise HTTPException(
+            status_code=409,
+            detail="CRM Analyser has not completed this analysis. Run the analysis again before answering requirements.",
+        )
 
     requirements = normalize_requirements(analysis.integration_requirements or [], allow_linked_documents=True)
     target = next((item for item in requirements if item["id"] == requirement_id), None)
