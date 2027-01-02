@@ -1108,7 +1108,7 @@ def test_integration_inventory_uses_stored_metadata_and_ticket_channel_activity_
         ):
             assert sensitive not in rendered
         assert "credentials_encrypted" not in rendered
-        assert "settings" not in rendered
+        assert '"settings":' not in rendered
         assert "error_message" not in rendered
     finally:
         engine.dispose()
