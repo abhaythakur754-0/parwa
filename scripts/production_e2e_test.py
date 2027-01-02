@@ -33,6 +33,10 @@ import urllib.request
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from integration_readiness import (  # noqa: E402
+    classify_http_probe_status,
+    write_crm_analyser_report,
+)
 from tool_factory import (  # noqa: E402
     OUT_DIR,
     SUPERGLUE_URL,
@@ -114,12 +118,24 @@ def phase0_health() -> bool:
             headers={"Authorization": f"Bearer {CRM_ANALYSER_API_KEY}"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                alive = r.status == 200
+            with urllib.request.urlopen(req, timeout=20) as response:
+                http_status = response.status
         except urllib.error.HTTPError as e:
-            alive = e.code in (200, 301, 302, 404)
-        crm_analyser_ok = alive
-        print(f"  {'✓' if crm_analyser_ok else '✗'} CRM Analyser      — HTTP server alive (functional analysis proven in Phase 2)")
+            http_status = e.code
+
+        probe = classify_http_probe_status(http_status)
+        crm_analyser_ok = probe["healthy"]
+        if crm_analyser_ok:
+            print(
+                f"  ✓ CRM Analyser      — HTTP server reachable "
+                f"(HTTP {http_status}, {probe['classification']}; "
+                "analysis authorization is checked separately in Phase 2)"
+            )
+        else:
+            print(
+                f"  ✗ CRM Analyser      — HTTP server reachable but returned "
+                f"HTTP {http_status} ({probe['classification']})"
+            )
         ok_all &= crm_analyser_ok
     except Exception as e:
         print(f"  ✗ CRM Analyser — {e}")
@@ -446,10 +462,7 @@ def phase2_crm() -> bool:
             "catalog_passed": catalog_ok,
             "passed": ok,
         }
-        os.makedirs(OUT_DIR, exist_ok=True)
-        report_path = os.path.join(OUT_DIR, f"crm_analyser_live_{int(time.time())}.json")
-        with open(report_path, "w") as report_file:
-            json.dump(crm_report, report_file, indent=2, default=str)
+        write_crm_analyser_report(OUT_DIR, crm_report)
 
         if not ok:
             print(
@@ -464,8 +477,21 @@ def phase2_crm() -> bool:
         record("crm_analyser", crm_report, ok)
         return ok
     except Exception as e:
-        print(f"  ✗ {e}")
-        record("crm_analyser", {"error": str(e)}, False)
+        error_message = str(e)[:300]
+        if CRM_ANALYSER_API_KEY:
+            error_message = error_message.replace(CRM_ANALYSER_API_KEY, "[REDACTED]")
+        failed_report = {
+            "success": False,
+            "passed": False,
+            "stage": "analysis_request_or_response",
+            "error": error_message,
+        }
+        try:
+            write_crm_analyser_report(OUT_DIR, failed_report)
+        except Exception as report_error:
+            print(f"  ! Could not write CRM failure report: {type(report_error).__name__}")
+        print(f"  ✗ {error_message}")
+        record("crm_analyser", failed_report, False)
         return False
 
 
