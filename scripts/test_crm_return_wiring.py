@@ -127,6 +127,13 @@ def seed(company_id, webhook_url):
         id=f"int-{company_id}", company_id=company_id,
         integration_type="generic", status="active",
         credentials_encrypted=json.dumps({"webhook_url": webhook_url}),
+        # Model the same evidence a real successful integration test records.
+        settings=json.dumps({
+            "health_check": {
+                "success": True,
+                "tested_at": "2027-01-02T00:00:00+00:00",
+            }
+        }),
     ))
     db.commit()
     db.close()
