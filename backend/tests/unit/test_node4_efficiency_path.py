@@ -80,6 +80,7 @@ async def test_low_risk_ticket_uses_one_grounded_synthesis_call(
         {"ticket_type": "refund_request", "required_action": "refund"},
         {"required_action": "process"},
         {"connected_databases": [{"name": "orders", "db_type": "postgres"}]},
+        {"external_data_required": True},
         {"force_human_handoff": True},
         {"action_details": {"amount": 25}},
     ],
