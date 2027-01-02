@@ -89,6 +89,29 @@ def _build_conversation_state(state: PipelineV2State):
     )
 
 
+def _can_use_efficient_answer_path(state: PipelineV2State) -> bool:
+    """Use one grounded synthesis call for low-risk information-only tickets.
+
+    Actions, sensitive/high-risk intents, external database work, and complex
+    tickets retain the full reasoning pipeline. This gate is deliberately
+    conservative; expand it only after scenario tests and quality evaluation.
+    """
+    complexity = str(state.get("complexity", "")).strip().lower()
+    ticket_type = str(state.get("ticket_type", "general")).strip().lower()
+    required_action = str(state.get("required_action", "inform")).strip().lower()
+    action_details = state.get("action_details") or {}
+
+    return (
+        complexity in {"simple", "medium"}
+        and ticket_type in {"faq", "general", "product_information"}
+        and required_action in {"", "inform", "provide_info", "none"}
+        and not state.get("connected_databases")
+        and not state.get("external_data_required")
+        and not state.get("force_human_handoff")
+        and not action_details
+    )
+
+
 async def run_llm_techniques(state: PipelineV2State) -> tuple:
     """Run the LLM technique pipeline (BC-013) on the current state.
 
@@ -106,6 +129,11 @@ async def run_llm_techniques(state: PipelineV2State) -> tuple:
     # real power. Trial differs ONLY by the 15-ticket quota now.
     # Simple lane still skips (Node 7 solves those with 0 LLM calls).
     if lane != "FULL":
+        return [], None, 0
+
+    # Low-risk information tickets do not need the separate multi-technique
+    # LLM pipeline; Node 4's efficient path below performs one grounded call.
+    if _can_use_efficient_answer_path(state):
         return [], None, 0
 
     try:
@@ -1440,6 +1468,76 @@ async def node_4_reasoning_engine(state: PipelineV2State) -> dict:
             "duration_ms": 0,
             "result_summary": f"enriched with {len(wiki_patterns)} patterns, {len(wiki_techniques)} techniques",
         })
+
+    # Low-risk information tickets use one grounded answer call. If any
+    # deterministic safety/grounding check fails, fall through to the full
+    # reasoning path rather than weakening the existing safeguards.
+    if _can_use_efficient_answer_path(state) and knowledge_str.strip():
+        few_shot_examples = state.get("few_shot_examples", []) or []
+        efficient_answer = await _synthesize_final_answer(
+            query, [], [], knowledge_str, context_str, ticket_type,
+            few_shot_examples=few_shot_examples,
+        )
+        safe, safety_issue = _safety_net(efficient_answer)
+        numbers_ok, number_issues = _numerical_consistency_check(
+            efficient_answer, knowledge_str
+        )
+        structure_ok, structure_issue = _answer_structure_validator(efficient_answer)
+        answer_score = _zero_shot_validate(efficient_answer, knowledge_str)
+        if (
+            efficient_answer
+            and safe
+            and numbers_ok
+            and structure_ok
+            and answer_score >= 0.70
+        ):
+            logs.extend([
+                {
+                    "node": 4, "technique": "EfficientAnswerPath",
+                    "duration_ms": 0,
+                    "result_summary": "one grounded synthesis call; deterministic checks passed",
+                },
+                {
+                    "node": 4, "technique": "SafetyNet",
+                    "duration_ms": 0, "result_summary": "safe",
+                },
+                {
+                    "node": 4, "technique": "NumericalConsistencyCheck",
+                    "duration_ms": 0, "result_summary": "passed",
+                },
+                {
+                    "node": 4, "technique": "AnswerStructureValidator",
+                    "duration_ms": 0, "result_summary": "passed",
+                },
+            ])
+            return {
+                "sub_problems": [],
+                "sub_solutions": [],
+                "combined_answer": efficient_answer,
+                "reasoning_confidence": answer_score,
+                "force_human_handoff": False,
+                "maker_bridges": {},
+                "maker_confidences": {},
+                "maker_flagged": [],
+                "maker_zsv_removed": [],
+                "maker_bridge_safe": True,
+                "techniques_used": [
+                    "EfficientAnswerPath", "SafetyNet",
+                    "NumericalConsistencyCheck", "AnswerStructureValidator",
+                ],
+                "self_consistency_candidates": [],
+                "query_decompose_hash": "",
+                "technique_log": logs,
+                "node_4_token_usage": 1,
+                "total_token_usage": state.get("total_token_usage", 0) + 1,
+            }
+        logger.info(
+            "Node 4 efficient path rejected; using full reasoning: safe=%s "
+            "safety_issue=%s numbers_ok=%s number_issues=%s structure_ok=%s "
+            "structure_issue=%s answer_score=%.2f",
+            safe, safety_issue, numbers_ok, number_issues,
+            structure_ok, structure_issue, answer_score,
+        )
 
     # ═══════════════════════════════════════════════════════════════
     # ── LAYER 1: DECOMPOSE ────────────────────────────────────────
