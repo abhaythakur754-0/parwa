@@ -150,7 +150,7 @@ def test_analyze_stored_delegates_to_crm_analyzer_service(monkeypatch):
         "company_id": "tenant-a",
         "analyzed_at": "2026-11-30T00:00:00+00:00",
         "connected_integrations": [],
-        "data_profile": {},
+        "data_profile": {"crm_analyser_completed": True},
         "detected_gaps": [],
         "recommendations": [],
         "analysis_summary": "All good",
@@ -183,6 +183,38 @@ def test_analyze_stored_delegates_to_crm_analyzer_service(monkeypatch):
     assert captured == {"db": sentinel_db, "company_id": "tenant-a"}
     assert result["success"] is True
     assert result["analysis_id"] == "analysis-1"
+
+
+def test_analyze_stored_rejects_legacy_incomplete_analysis(monkeypatch):
+    from app.api import integrations
+    from app.services import crm_analyzer_service
+
+    incomplete = {
+        "analysis_id": "legacy-analysis",
+        "company_id": "tenant-a",
+        "data_profile": {},
+        "recommendations": [],
+        "is_stored": True,
+    }
+
+    class StubService:
+        def __init__(self, db):
+            pass
+
+        def get_stored_analysis(self, company_id):
+            assert company_id == "tenant-a"
+            return incomplete
+
+    monkeypatch.setattr(crm_analyzer_service, "CRMAnalyzerService", StubService)
+    result = asyncio.run(
+        integrations.api_get_stored_analysis(
+            user=SimpleNamespace(company_id="tenant-a"),
+            db=MagicMock(),
+        )
+    )
+
+    assert result["success"] is False
+    assert "incomplete" in result["message"].lower()
 
 
 def test_list_webhook_events_filters_by_user_company_id(monkeypatch):
