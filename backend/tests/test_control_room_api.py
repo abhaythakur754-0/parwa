@@ -1290,7 +1290,7 @@ def test_company_directory_aggregates_safe_tenant_operational_fields():
             assert private_value not in serialized
         assert "password_hash" not in serialized
         assert '"email":' not in serialized
-        assert "subject" not in serialized
+        assert '"subject":' not in serialized
         assert "credentials_encrypted" not in serialized
     finally:
         engine.dispose()
@@ -1361,5 +1361,202 @@ def test_company_directory_marks_missing_reader_as_unavailable():
     assert payload["summary"] is None
     assert payload["items"] is None
     assert payload["total"] is None
+
+
+
+
+def test_infrastructure_metrics_aggregate_safe_queue_and_pipeline_fields_only(monkeypatch):
+    import asyncio
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    import app.api.control_room as control_room_api
+    from database.base import Base
+    from database.models.control_room import PlatformOperationRun
+    from database.models.core import Company, User
+    from database.models.jarvis import JarvisMessageQueue
+    from database.models.tickets import Customer, Ticket
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine, tables=[
+        Company.__table__, User.__table__, Customer.__table__, Ticket.__table__,
+        JarvisMessageQueue.__table__, PlatformOperationRun.__table__,
+    ])
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        with Session(engine) as db:
+            db.add(Company(
+                id="company-infra", name="Infrastructure Test",
+                industry="software", subscription_tier="growth",
+            ))
+            db.flush()
+            db.add(Ticket(
+                id="ticket-infra", company_id="company-infra",
+                channel="email", status="open", created_at=now,
+            ))
+            db.add_all([
+                JarvisMessageQueue(
+                    id="queue-pending", company_id="company-infra",
+                    user_id="PRIVATE_USER_ID_PENDING", session_id="PRIVATE_SESSION_PENDING",
+                    message_content="PRIVATE QUEUE MESSAGE PENDING",
+                    status="pending", queued_at=now - timedelta(minutes=5),
+                    retry_count=2, error_message="PRIVATE QUEUE ERROR",
+                ),
+                JarvisMessageQueue(
+                    id="queue-processing", company_id="company-infra",
+                    user_id="PRIVATE_USER_ID_PROCESSING", session_id="PRIVATE_SESSION_PROCESSING",
+                    message_content="PRIVATE QUEUE MESSAGE PROCESSING",
+                    status="processing", queued_at=now - timedelta(minutes=3),
+                    processing_started_at=now - timedelta(minutes=2),
+                    retry_count=1,
+                ),
+                JarvisMessageQueue(
+                    id="queue-completed", company_id="company-infra",
+                    user_id="PRIVATE_USER_ID_COMPLETED", session_id="PRIVATE_SESSION_COMPLETED",
+                    message_content="PRIVATE QUEUE MESSAGE COMPLETED",
+                    response_content="PRIVATE QUEUE RESPONSE",
+                    status="completed", queued_at=now - timedelta(minutes=10),
+                    completed_at=now - timedelta(minutes=9), retry_count=0,
+                ),
+                JarvisMessageQueue(
+                    id="queue-failed", company_id="company-infra",
+                    user_id="PRIVATE_USER_ID_FAILED", session_id="PRIVATE_SESSION_FAILED",
+                    message_content="PRIVATE QUEUE MESSAGE FAILED",
+                    error_message="PRIVATE QUEUE FAILURE TEXT",
+                    status="failed", queued_at=now - timedelta(minutes=8),
+                    retry_count=3,
+                ),
+            ])
+            db.add_all([
+                PlatformOperationRun(
+                    id="infra-run-running", trace_id="infra-trace-running",
+                    company_id="company-infra", ticket_id="ticket-infra",
+                    channel="email", pipeline_version="v2",
+                    status="running", started_at=now - timedelta(minutes=4),
+                ),
+                PlatformOperationRun(
+                    id="infra-run-completed", trace_id="infra-trace-completed",
+                    company_id="company-infra", ticket_id="ticket-infra",
+                    channel="email", pipeline_version="v2",
+                    status="completed", started_at=now - timedelta(days=1),
+                ),
+                PlatformOperationRun(
+                    id="infra-run-failed", trace_id="infra-trace-failed",
+                    company_id="company-infra", ticket_id="ticket-infra",
+                    channel="email", pipeline_version="v2",
+                    status="failed", started_at=now - timedelta(days=9),
+                ),
+            ])
+            db.commit()
+
+            async def redis_healthy():
+                return {"status": "healthy", "latency_ms": 1.25}
+
+            async def celery_healthy():
+                return {
+                    "broker_status": "healthy",
+                    "broker_latency_ms": 2.5,
+                    "worker_status": "healthy",
+                    "worker_count": 3,
+                }
+
+            monkeypatch.setattr(control_room_api, "_probe_control_room_redis", redis_healthy)
+            monkeypatch.setattr(control_room_api, "_probe_control_room_celery", celery_healthy)
+
+            response = Response()
+            payload = asyncio.run(
+                control_room_api.get_control_room_infrastructure(
+                    response, SimpleNamespace(), db,
+                )
+            )
+
+        assert response.status_code == 200
+        assert payload["telemetry_status"] == "available"
+        probes = payload["service_probes"]
+        assert probes["database_reader"]["status"] == "healthy"
+        assert probes["redis"] == {"status": "healthy", "latency_ms": 1.25}
+        assert probes["celery"]["worker_count"] == 3
+
+        queue = payload["queue_metrics"]["data"]["jarvis_message_queue"]
+        assert queue["total"] == 4
+        assert queue["pending"] == 1
+        assert queue["processing"] == 1
+        assert queue["completed"] == 1
+        assert queue["failed"] == 1
+        assert queue["retry_count_total"] == 6
+        assert queue["oldest_pending_age_seconds"] >= 300
+        assert queue["oldest_processing_age_seconds"] >= 120
+
+        pipeline = payload["queue_metrics"]["data"]["ticket_pipeline"]
+        assert pipeline["run_count"] == 2
+        assert pipeline["status_counts"] == {"completed": 1, "running": 1}
+        assert pipeline["currently_running"] == 1
+        assert pipeline["oldest_running_age_seconds"] >= 240
+
+        rendered = json.dumps(payload)
+        for private_value in (
+            "PRIVATE_USER_ID_PENDING",
+            "PRIVATE_SESSION_PENDING",
+            "PRIVATE QUEUE MESSAGE",
+            "PRIVATE QUEUE RESPONSE",
+            "PRIVATE QUEUE ERROR",
+            "PRIVATE QUEUE FAILURE TEXT",
+        ):
+            assert private_value not in rendered
+        for forbidden_field in (
+            '"message_content":',
+            '"response_content":',
+            '"error_message":',
+            '"user_id":',
+            '"session_id":',
+            '"worker_id":',
+        ):
+            assert forbidden_field not in rendered
+        assert payload["limitations"]["uptime_history"].startswith("not_instrumented")
+        assert payload["limitations"]["dead_letter_queue"].startswith("not included")
+    finally:
+        engine.dispose()
+
+
+def test_infrastructure_dashboard_marks_queue_metrics_unknown_without_reader(monkeypatch):
+    import asyncio
+
+    import app.api.control_room as control_room_api
+
+    async def redis_unavailable():
+        return {"status": "unavailable", "latency_ms": 4.2, "error_type": "ConnectionError"}
+
+    async def celery_unavailable():
+        return {
+            "broker_status": "unavailable",
+            "broker_latency_ms": None,
+            "worker_status": "not_checked",
+            "worker_count": None,
+        }
+
+    monkeypatch.setattr(control_room_api, "_probe_control_room_redis", redis_unavailable)
+    monkeypatch.setattr(control_room_api, "_probe_control_room_celery", celery_unavailable)
+
+    response = Response()
+    payload = asyncio.run(
+        control_room_api.get_control_room_infrastructure(
+            response, SimpleNamespace(), None,
+        )
+    )
+
+    assert payload["telemetry_status"] == "partial"
+    assert payload["service_probes"]["database_reader"]["status"] == "unavailable"
+    assert payload["service_probes"]["redis"]["status"] == "unavailable"
+    assert payload["service_probes"]["celery"]["broker_status"] == "unavailable"
+    assert payload["queue_metrics"]["status"] == "unavailable"
+    assert payload["queue_metrics"]["data"] is None
+    assert payload["mutations_enabled"] is False
 
 

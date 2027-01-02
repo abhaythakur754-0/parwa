@@ -31,6 +31,12 @@ LOGIN_ROLE = "shobh_control_room_login"
 _REQUIRED_PRIVILEGES = (
     "has_table_privilege(current_user, 'public.platform_operation_runs', 'SELECT')",
     "has_table_privilege(current_user, 'public.platform_operation_events', 'SELECT')",
+    "has_column_privilege(current_user, 'public.jarvis_message_queue', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.jarvis_message_queue', 'status', 'SELECT')",
+    "has_column_privilege(current_user, 'public.jarvis_message_queue', 'queued_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.jarvis_message_queue', 'processing_started_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.jarvis_message_queue', 'completed_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.jarvis_message_queue', 'retry_count', 'SELECT')",
     "has_column_privilege(current_user, 'public.companies', 'id', 'SELECT')",
     "has_column_privilege(current_user, 'public.companies', 'name', 'SELECT')",
     "has_column_privilege(current_user, 'public.companies', 'subscription_status', 'SELECT')",
@@ -165,6 +171,7 @@ _READER_VERIFICATION_SQL = f"""SELECT
           AND NOT (
               n.nspname = 'public' AND (
                   c.relname IN ('platform_operation_runs', 'platform_operation_events')
+                  OR (c.relname = 'jarvis_message_queue' AND a.attname IN ('id', 'status', 'queued_at', 'processing_started_at', 'completed_at', 'retry_count'))
                   OR (c.relname = 'companies' AND a.attname IN ('id', 'name', 'subscription_status', 'industry', 'subscription_tier', 'mode', 'created_at', 'is_trial', 'trial_started_at', 'trial_ends_at', 'trial_tickets_used'))
                   OR (c.relname = 'users' AND a.attname IN ('id', 'company_id', 'is_active'))
                   OR (c.relname = 'tickets' AND a.attname IN ('id', 'company_id', 'status', 'created_at', 'channel', 'priority', 'sla_breached'))

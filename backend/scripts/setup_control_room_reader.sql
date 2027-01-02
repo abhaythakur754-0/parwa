@@ -112,6 +112,11 @@ GRANT SELECT (id, company_id, actor_id, actor_type, action, resource_type, resou
 GRANT SELECT (id, amount, currency, status, transaction_type, created_at)
     ON TABLE public.transactions TO shobh_control_room_reader;
 
+-- Durable Jarvis queue state only. Message/response bodies, identities,
+-- worker task arguments and error messages remain inaccessible.
+GRANT SELECT (id, status, queued_at, processing_started_at, completed_at, retry_count)
+    ON TABLE public.jarvis_message_queue TO shobh_control_room_reader;
+
 -- These ledger tables contain identifiers and redacted operational metadata,
 -- not customer message bodies or credentials.
 GRANT SELECT ON TABLE

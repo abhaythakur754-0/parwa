@@ -2,12 +2,13 @@
 import json
 import logging
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from typing import FrozenSet, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import and_, case, func, or_, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -21,6 +22,7 @@ from database.models.ai_pipeline import APIProvider, ModelUsageLog, ServiceConfi
 from database.models.analytics import QAScore
 from database.models.billing import Transaction
 from database.models.integration import AuditTrail, Integration
+from database.models.jarvis import JarvisMessageQueue
 from database.models.tickets import Channel, Ticket
 from database.models.qa_score import QAReportCard
 
@@ -1202,6 +1204,231 @@ def list_control_room_companies(
             "integrations": "Integration counts are stored configuration rows, not live connectivity checks.",
         },
         "privacy_note": "User emails, names, ticket subjects/messages, payment identifiers, secrets and tenant settings are not returned.",
+        "mutations_enabled": False,
+    }
+
+
+
+def _age_seconds(value: Optional[datetime], now: datetime) -> Optional[int]:
+    if value is None:
+        return None
+    normalized = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    return max(0, int((now - normalized).total_seconds()))
+
+
+def _collect_infrastructure_queue_metrics(db: Session, now: datetime) -> dict:
+    """Read only queue/run status fields; never load message or error payloads."""
+    pipeline_since = now - timedelta(days=7)
+    queue_rows = db.query(
+        JarvisMessageQueue.status,
+        func.count(JarvisMessageQueue.id).label("entry_count"),
+        func.sum(JarvisMessageQueue.retry_count).label("retry_total"),
+    ).group_by(JarvisMessageQueue.status).order_by(JarvisMessageQueue.status.asc()).all()
+    pending_oldest = db.query(
+        func.min(JarvisMessageQueue.queued_at)
+    ).filter(JarvisMessageQueue.status == "pending").scalar()
+    processing_oldest = db.query(
+        func.min(JarvisMessageQueue.processing_started_at)
+    ).filter(JarvisMessageQueue.status == "processing").scalar()
+
+    queue_counts = {
+        str(status or "unknown"): int(entry_count or 0)
+        for status, entry_count, _retry_total in queue_rows
+    }
+    total_retries = sum(int(row.retry_total or 0) for row in queue_rows)
+
+    pipeline_rows = db.query(
+        PlatformOperationRun.status,
+        func.count(PlatformOperationRun.id).label("run_count"),
+    ).filter(
+        PlatformOperationRun.started_at >= pipeline_since,
+    ).group_by(PlatformOperationRun.status).order_by(PlatformOperationRun.status.asc()).all()
+    pipeline_counts = {
+        str(status or "unknown"): int(run_count or 0)
+        for status, run_count in pipeline_rows
+    }
+    pipeline_running_count, oldest_running_at = db.query(
+        func.count(PlatformOperationRun.id),
+        func.min(PlatformOperationRun.started_at),
+    ).filter(PlatformOperationRun.status == "running").one()
+    last_pipeline_run_at = db.query(
+        func.max(PlatformOperationRun.started_at)
+    ).scalar()
+
+    return {
+        "jarvis_message_queue": {
+            "total": sum(queue_counts.values()),
+            "status_counts": queue_counts,
+            "pending": queue_counts.get("pending", 0),
+            "processing": queue_counts.get("processing", 0),
+            "completed": queue_counts.get("completed", 0),
+            "failed": queue_counts.get("failed", 0),
+            "retry_count_total": total_retries,
+            "oldest_pending_age_seconds": _age_seconds(pending_oldest, now),
+            "oldest_processing_age_seconds": _age_seconds(processing_oldest, now),
+            "measurement": "durable_database_queue_rows",
+        },
+        "ticket_pipeline": {
+            "window_days": 7,
+            "run_count": sum(pipeline_counts.values()),
+            "status_counts": pipeline_counts,
+            "currently_running": int(pipeline_running_count or 0),
+            "oldest_running_age_seconds": _age_seconds(oldest_running_at, now),
+            "last_run_started_at": last_pipeline_run_at.isoformat() if last_pipeline_run_at else None,
+            "measurement": "durable_platform_operation_runs",
+        },
+    }
+
+
+async def _probe_control_room_redis() -> dict:
+    started = time.perf_counter()
+    try:
+        from app.core.redis import get_redis
+
+        client = await get_redis()
+        response = await client.ping()
+        return {
+            "status": "healthy" if response else "unavailable",
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+        }
+    except Exception as exc:
+        latency = round((time.perf_counter() - started) * 1000, 2)
+        logger.warning(
+            "control_room_redis_probe_failed error_type=%s",
+            type(exc).__name__,
+        )
+        return {
+            "status": "unavailable",
+            "latency_ms": latency,
+            "error_type": type(exc).__name__,
+        }
+
+
+async def _probe_control_room_celery() -> dict:
+    try:
+        from app.tasks.celery_health import celery_health_check, get_active_workers
+
+        broker = await celery_health_check()
+        broker_status = "healthy" if broker.get("status") == "healthy" else "unavailable"
+        broker_latency = broker.get("latency_ms")
+        if broker_status != "healthy":
+            return {
+                "broker_status": broker_status,
+                "broker_latency_ms": broker_latency,
+                "worker_status": "not_checked",
+                "worker_count": None,
+            }
+
+        workers = await get_active_workers()
+        worker_status = str(workers.get("status") or "unknown")
+        worker_count = workers.get("worker_count")
+        if worker_status == "unreachable":
+            worker_status = "unavailable"
+            worker_count = None
+        elif worker_status not in ("healthy", "no_workers"):
+            worker_status = "unknown"
+            worker_count = None
+        return {
+            "broker_status": broker_status,
+            "broker_latency_ms": broker_latency,
+            "worker_status": worker_status,
+            "worker_count": int(worker_count) if worker_count is not None else None,
+        }
+    except Exception as exc:
+        logger.warning(
+            "control_room_celery_probe_failed error_type=%s",
+            type(exc).__name__,
+        )
+        return {
+            "broker_status": "unavailable",
+            "broker_latency_ms": None,
+            "worker_status": "unavailable",
+            "worker_count": None,
+            "error_type": type(exc).__name__,
+        }
+
+
+@router.get("/infrastructure", summary="Owner-only infrastructure probes and durable queue metrics")
+async def get_control_room_infrastructure(
+    response: Response,
+    user: User = Depends(require_control_room_owner),
+    db: Optional[Session] = Depends(get_control_room_db),
+) -> dict:
+    """Return live point-in-time probes and durable queue counters, not uptime estimates."""
+    response.headers["Cache-Control"] = "no-store"
+    now = datetime.now(timezone.utc)
+
+    database_probe = {
+        "status": "unavailable",
+        "latency_ms": None,
+        "reason": "platform_reader_not_configured_or_unavailable",
+    }
+    queue_metrics = None
+    queue_unavailable_reason = "platform_reader_not_configured_or_unavailable"
+    if db is not None:
+        database_started = time.perf_counter()
+        try:
+            db.execute(text("SELECT 1"))
+            database_probe = {
+                "status": "healthy",
+                "latency_ms": round((time.perf_counter() - database_started) * 1000, 2),
+            }
+        except (SQLAlchemyError, RuntimeError) as exc:
+            logger.warning(
+                "control_room_database_probe_failed error_type=%s",
+                type(exc).__name__,
+            )
+            database_probe = {
+                "status": "unavailable",
+                "latency_ms": round((time.perf_counter() - database_started) * 1000, 2),
+                "error_type": type(exc).__name__,
+            }
+            try:
+                db.rollback()
+            except Exception:
+                pass
+
+        if database_probe["status"] == "healthy":
+            try:
+                queue_metrics = _collect_infrastructure_queue_metrics(db, now)
+                queue_unavailable_reason = None
+            except (SQLAlchemyError, RuntimeError) as exc:
+                logger.warning(
+                    "control_room_queue_metrics_failed error_type=%s",
+                    type(exc).__name__,
+                )
+                queue_unavailable_reason = "durable_queue_query_unavailable"
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+
+    redis_probe = await _probe_control_room_redis()
+    celery_probe = await _probe_control_room_celery()
+    queue_status = "available" if queue_metrics is not None else "unavailable"
+
+    return {
+        "access_scope": "platform_owner",
+        "telemetry_status": "available" if database_probe["status"] == "healthy" else "partial",
+        "data_source": "database SELECT 1 + Redis PING + Celery broker/worker inspect + jarvis_message_queue + platform_operation_runs",
+        "observed_at": now.isoformat(),
+        "service_probes": {
+            "database_reader": database_probe,
+            "redis": redis_probe,
+            "celery": celery_probe,
+        },
+        "queue_metrics": {
+            "status": queue_status,
+            "data": queue_metrics,
+            "unavailable_reason": queue_unavailable_reason,
+        },
+        "limitations": {
+            "uptime_history": "not_instrumented; probes are point-in-time observations only",
+            "host_resources": "CPU, memory, disk and container restart history are not instrumented here",
+            "dead_letter_queue": "not included until a durable DLQ schema and least-privilege reader grant are verified",
+            "celery_queue_depth": "worker discovery is shown, but per-task queue depth is not claimed from worker count",
+        },
+        "privacy_note": "Message bodies, responses, user/session IDs, error payloads, queue arguments and worker task arguments are not returned.",
         "mutations_enabled": False,
     }
 

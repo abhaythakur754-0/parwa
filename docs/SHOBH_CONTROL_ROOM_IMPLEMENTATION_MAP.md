@@ -1,6 +1,6 @@
 # SHOBH Control Room — Detailed Implementation Map
 
-**Status:** Implementation in progress — owner-only telemetry, Command Center, filtered Live Operations, agent monitoring, Platform Insights, Quality & Evaluations, Models & AI Providers, Integrations & Channels and a read-only Companies & Accounts directory are in place; live provider health and costs remain outstanding.
+**Status:** Implementation in progress — owner-only telemetry, Command Center, filtered Live Operations, agent monitoring, Platform Insights, Quality & Evaluations, Models & AI Providers, Integrations & Channels, Companies & Accounts and Infrastructure & Queues are in place; host-resource history, durable DLQ analytics and live provider health/costs remain outstanding.
 **Repository:** `abhaythakur754-0/parwa`  
 **Branch:** `main`  
 **Reviewed main commit:** `4ef5420ed7d38d22291c2722c63524dac45afb73`
@@ -22,6 +22,7 @@
 - Models & AI Providers reads the global provider catalogue, safe aggregate tenant configuration counts and stored model-usage samples. Live health, circuit state, token provenance, usage-log completeness and model costs remain explicitly unknown.
 - Integrations & Channels aggregates stored integration status and last-sync fields, the global channel catalogue and ticket intake by channel. The platform reader excludes credentials, settings JSON, webhook secrets and free-form integration errors; live delivery/connection health remains uninstrumented.
 - Companies & Accounts provides a read-only tenant directory with stored plan/subscription/trial state and aggregates for users, ticket backlog/SLA flags, agent counters and integration records. It excludes emails, user names, ticket content, payment identifiers and secrets; account mutations remain disabled.
+- Infrastructure & Queues provides point-in-time database/Redis/Celery probes and durable Jarvis queue plus ticket-pipeline counts. It excludes message/response payloads and identities; uptime history, host resources, per-task queue depth from Celery inspection and durable DLQ analytics remain unavailable.
 - A separate read-only platform-wide PostgreSQL connection. Production access requires dedicated reader/login roles and verification of role attributes, grants and read-only transaction mode. SQLite remains available for local/CI tests.
 
 ### Production setup and verification boundaries
@@ -606,6 +607,13 @@ Do not let the owner manually edit a historical grade. Corrections should create
 ### Screen 09 — Infrastructure & Queues
 
 **Owner question:** Are the API, database, Redis, Celery workers, LangGraph, real-time transport and background queues operating?
+
+**Implemented initial owner view**
+
+- `GET /api/admin/control-room/infrastructure` and `/admin/control-room/infrastructure` perform point-in-time database `SELECT 1`, Redis `PING`, Celery broker connection and worker discovery.
+- Durable queue metrics aggregate only `jarvis_message_queue` status, timestamps and retry count, and `platform_operation_runs` status/start timestamps.
+- The platform reader receives only six Jarvis queue metadata columns; message bodies, responses, user/session IDs, worker IDs, queue payloads and error strings are excluded.
+- Historical uptime, CPU/memory/disk, container restart history, Redis/Celery per-task queue depth and durable DLQ health remain unavailable and are not represented as zero.
 
 **Existing sources**
 
@@ -1331,3 +1339,10 @@ The current integration service stores health-check metadata inside the general 
 The owner-only \`GET /api/admin/control-room/companies\` endpoint and \`/admin/control-room/companies\` page aggregate \`Company\`, \`User\`, \`Ticket\`, \`Agent\` and \`Integration\` records. The reader is granted only company fields required for account labels/subscription/trial status, user IDs/company/activity flags for counts, ticket status/priority/SLA flag and creation time, agent status/counters, and integration IDs/company IDs for counts.
 
 The endpoint returns no user identity, customer data, ticket content, payment-provider identifiers or configuration secrets. Subscription status and SLA breach values are stored fields, not proof of billing-provider reconciliation or a recalculated future SLA prediction. Mutating account actions are intentionally disabled.
+
+
+### Infrastructure & Queues incremental delivery
+
+The owner-only \`GET /api/admin/control-room/infrastructure\` endpoint and \`/admin/control-room/infrastructure\` page perform live point-in-time database, Redis and Celery probes, then aggregate only status/timestamp/retry fields from \`jarvis_message_queue\` and durable status/start fields from \`platform_operation_runs\`.
+
+The dedicated reader is granted only \`id\`, \`status\`, \`queued_at\`, \`processing_started_at\`, \`completed_at\` and \`retry_count\` from the Jarvis queue. No queue content, response, user/session ID, worker ID or error payload is accessible. These probes do not create uptime history; host resource metrics and a durable, reader-safe DLQ remain future work.
