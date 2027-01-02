@@ -126,10 +126,12 @@ def test_analyser_recommendations_are_kept_and_parwa_joins_status_after_analysis
 def test_agent_builder_uses_agent_capabilities_not_integration_names():
     backend_root = Path(__file__).resolve().parents[2]
     source = (backend_root / "app/api/onboarding_build.py").read_text(encoding="utf-8")
-    assert '(analysis.data_profile or {}).get("recommended_agents")' in source
+    assert 'analysis_profile.get("crm_analyser_completed") is not True' in source
+    assert 'analysis_profile.get("recommended_agents")' in source
     assert 'for name, capabilities in STARTER_AGENT_PACK.items()' in source
     assert 'available_names' not in source
     assert 'Integration.status.in_(["verified", "active"])' in source
+    assert "is_integration_verified(item)" in source
 
 
 def test_ticket_reply_tool_requires_ticket_id_and_response_body():
