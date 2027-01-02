@@ -36,22 +36,54 @@ def _parse_owner_user_ids(raw_value: str | None) -> FrozenSet[str]:
     return frozenset(value.strip() for value in (raw_value or "").split(",") if value.strip())
 
 
+def _control_room_requires_explicit_owner_allowlist() -> bool:
+    """Fail closed for production-like or unrecognized environments."""
+    configured_environment = os.getenv("ENVIRONMENT")
+    if configured_environment is not None:
+        normalized = configured_environment.strip().lower()
+        return normalized not in {"development", "dev", "test", "testing", "local"}
+
+    try:
+        from app.config import get_settings
+
+        normalized = str(getattr(get_settings(), "ENVIRONMENT", "production")).strip().lower()
+        return normalized not in {"development", "dev", "test", "testing", "local"}
+    except Exception as exc:
+        logger.error(
+            "control_room_environment_detection_failed error_type=%s",
+            type(exc).__name__,
+        )
+        return True
+
+
 def _is_allowlisted_platform_owner(
-    user_id: str, is_platform_admin: bool, role: str, owner_user_ids: FrozenSet[str]
+    user_id: str,
+    is_platform_admin: bool,
+    role: str,
+    owner_user_ids: FrozenSet[str],
+    require_explicit_allowlist: bool = False,
 ) -> bool:
     if not is_platform_admin or role != "owner" or not user_id:
+        return False
+    if require_explicit_allowlist and not owner_user_ids:
         return False
     return not owner_user_ids or user_id in owner_user_ids
 
 
 def require_control_room_owner(user: User = Depends(require_platform_admin)) -> User:
     allowlist = _parse_owner_user_ids(os.getenv(OWNER_ALLOWLIST_ENV, ""))
+    require_explicit_allowlist = _control_room_requires_explicit_owner_allowlist()
     if not _is_allowlisted_platform_owner(
         str(getattr(user, "id", "")),
         bool(getattr(user, "is_platform_admin", False)),
         str(getattr(user, "role", "")),
         allowlist,
+        require_explicit_allowlist=require_explicit_allowlist,
     ):
+        if require_explicit_allowlist and not allowlist:
+            logger.error(
+                "control_room_owner_access_denied reason=production_owner_allowlist_missing"
+            )
         raise AuthorizationError(message="Insufficient permissions", details=None)
     return user
 

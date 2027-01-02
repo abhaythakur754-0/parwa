@@ -50,10 +50,10 @@ Set these keys in the backend service's secret/configuration manager:
 | Key | Required | Meaning |
 |---|---:|---|
 | SHOBH_CONTROL_ROOM_DATABASE_URL | Yes for production PostgreSQL | Dedicated connection URL for shobh_control_room_login; never reuse the tenant application credential. |
-| SHOBH_CONTROL_ROOM_OWNER_USER_IDS | Strongly recommended | Comma-separated exact user IDs allowed to open the owner console. |
-| DATABASE_URL | Existing backend requirement | Normal application database connection; must not be replaced by the reader URL. |
+| SHOBH_CONTROL_ROOM_OWNER_USER_IDS | Required in production | Comma-separated exact user IDs allowed to open the owner console. An empty or missing value denies every Control Room request in production. |
+| ENVIRONMENT | Required | Set to `production` so the explicit owner allowlist is mandatory. |\n| DATABASE_URL | Existing backend requirement | Normal application database connection; must not be replaced by the reader URL. |
 
-The owner check also requires the account to have is_platform_admin = true and role owner. An empty owner allowlist permits every account satisfying those other checks; production should use an explicit allowlist.
+The owner check also requires the account to have is_platform_admin = true and role owner. In production (and any unrecognized environment), the owner allowlist must be non-empty and contain the exact account ID. A missing or empty allowlist fails closed; only local/development/test environments retain the optional allowlist behavior.
 
 For Render-hosted services, prefer the database's internal connection URL when the app and database are in the same workspace and region. External database clients must use TLS as required by the database provider. Confirm the workspace, region, project-environment isolation and current service configuration before wiring credentials.
 

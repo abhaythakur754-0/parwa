@@ -122,6 +122,7 @@ from app.services.crm_history_backfill import (  # noqa: E402
     get_backfill_state,
     run_backfill_batch,
 )
+from app.services.integration_service import IntegrationService  # noqa: E402
 from app.services import pipeline_dispatcher as pd_mod  # noqa: E402
 from app.services.auto_retry_service import retry_tickets_for_integration  # noqa: E402
 from app.services.escalation_ask import build_escalation_ask  # noqa: E402
@@ -133,12 +134,27 @@ COMPANY = "33333333-3333-3333-3333-333333333333"
 db = SessionLocal()
 db.add(Company(id=COMPANY, name="Phase23 Co", industry="ecommerce",
                subscription_tier="parwa", subscription_status="active"))
-db.add(Integration(id=str(uuid.uuid4()), company_id=COMPANY,
-                   integration_type="zendesk", name="Mock Zendesk",
-                   status="active",
-                   credentials_encrypted=json.dumps(
-                       {"subdomain": "mock", "email": "a@b.c", "api_key": "tok"}),
-                   settings="{}"))
+mock_zendesk = Integration(
+    id=str(uuid.uuid4()),
+    company_id=COMPANY,
+    integration_type="zendesk",
+    name="Mock Zendesk",
+    status="active",
+    credentials_encrypted=json.dumps(
+        {"subdomain": "mock", "email": "a@b.c", "api_key": "tok"}
+    ),
+    settings="{}",
+)
+# Active connections are not trusted without recorded verification evidence.
+# This local authenticated mock carries the successful check evidence that
+# the application requires before it will load and use a provider credential.
+IntegrationService.record_test_result(
+    mock_zendesk,
+    success=True,
+    message="Local authenticated Zendesk mock verified for integration test",
+    tested_at="2027-01-02T00:00:00+00:00",
+)
+db.add(mock_zendesk)
 db.commit()
 
 PASS, FAIL = "✅ PASS", "❌ FAIL"
@@ -168,7 +184,7 @@ print("\n══════════ PHASE 2 — learn from CRM history ═�
 s1 = run_backfill_batch(db, COMPANY, batch_size=3)
 check("P2-1a batch1 learned page1 (3 tickets)",
       s1["status"] == "done" and s1["fetched"] == 3 and s1["learned"] == 3,
-      f"status={s1['status']} fetched={s1['fetched']} learned={s1['learned']}")
+      f"status={s1['status']} fetched={s1['fetched']} learned={s1['learned']} error={s1.get('error')}")
 check("P2-1b has_more + cursor persisted on the CRM row",
       s1["has_more"] is True and
       (get_backfill_state(db, COMPANY)["state"] or {}).get("cursor") == "2")
@@ -193,9 +209,12 @@ check("P2-4 re-run dedupes everything (idempotent)",
       s3["learned"] == 0 and s3["duplicates_skipped"] == 3)
 
 state = get_backfill_state(db, COMPANY)
+state_payload = state.get("state") or {}
+patterns_learned = int(state_payload.get("patterns_learned", 0) or 0)
+batches_done = int(state_payload.get("batches_done", 0) or 0)
 check("P2-4b cumulative counters correct",
-      state["state"]["patterns_learned"] == 4 and state["state"]["batches_done"] == 3,
-      f"learned={state['state']['patterns_learned']} batches={state['state']['batches_done']}")
+      patterns_learned == 4 and batches_done == 3,
+      f"learned={patterns_learned} batches={batches_done} error={state_payload.get('error')}")
 
 print("\n══════════ PHASE 2 — through the real API ══════════")
 
