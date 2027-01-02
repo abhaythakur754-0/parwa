@@ -63,6 +63,54 @@ def test_oauth_integrations_do_not_return_local_metadata_as_credentials():
 
 
 
+def test_unverified_active_integration_credentials_are_not_exposed_to_agent_pipeline(monkeypatch):
+    row = SimpleNamespace(
+        company_id="tenant-1",
+        integration_type="hubspot",
+        status="active",
+        settings="{}",
+        credentials_encrypted="encrypted-provider-token",
+    )
+    service = IntegrationService(_DB(row))
+    monkeypatch.setattr(service, "_load_credentials", lambda _row: {"api_key": "provider-secret"})
+
+    assert service.get_credential_config("tenant-1", "hubspot") is None
+
+
+def test_successfully_tested_active_integration_credentials_remain_available(monkeypatch):
+    row = SimpleNamespace(
+        company_id="tenant-1",
+        integration_type="hubspot",
+        status="active",
+        settings=json.dumps({
+            "health_check": {
+                "success": True,
+                "tested_at": "2027-01-02T00:00:00+00:00",
+            },
+        }),
+        credentials_encrypted="encrypted-provider-token",
+    )
+    service = IntegrationService(_DB(row))
+    monkeypatch.setattr(service, "_load_credentials", lambda _row: {"api_key": "provider-secret"})
+
+    assert service.get_credential_config("tenant-1", "hubspot") == {"api_key": "provider-secret"}
+
+
+def test_explicitly_verified_integration_credentials_remain_available(monkeypatch):
+    row = SimpleNamespace(
+        company_id="tenant-1",
+        integration_type="hubspot",
+        status="verified",
+        settings="{}",
+        credentials_encrypted="encrypted-provider-token",
+    )
+    service = IntegrationService(_DB(row))
+    monkeypatch.setattr(service, "_load_credentials", lambda _row: {"api_key": "provider-secret"})
+
+    assert service.get_credential_config("tenant-1", "hubspot") == {"api_key": "provider-secret"}
+
+
+
 def test_legacy_plaintext_credentials_are_reencrypted_on_read(monkeypatch):
     row = SimpleNamespace(
         credentials_encrypted=json.dumps({"api_key": "legacy-secret"}),
