@@ -363,6 +363,7 @@ def test_knowledge_document_link_api_enforces_tenant_and_ready_state():
             company_id="tenant-a",
             analyzed_at=now,
             created_at=now,
+            data_profile={"crm_analyser_completed": True},
             integration_requirements=[{
                 "id": "refund-policy",
                 "title": "Refund policy",
