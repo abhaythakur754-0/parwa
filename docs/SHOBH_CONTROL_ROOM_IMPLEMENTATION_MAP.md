@@ -1268,3 +1268,11 @@ The first vertical slice should be:
 This slice proves the most important architecture before we expand into every screen. It also ensures the Control Room is connected to real SHOBH operations, rather than being a polished mock dashboard.
 
 **Source-of-truth rule:** This implementation map is the blueprint. Before each implementation task, fetch the current relevant files from `main` again, because source code may change after this review. Update this document whenever a source, route, data contract, action or status changes.
+
+### Platform Insights incremental delivery
+
+Commit `b6d34c87fd4766e5ac7739370b36e732fa5e2673` adds the read-only `/admin/control-room/insights` page and `GET /api/admin/control-room/insights` endpoint without replacing the Agent Monitoring changes already on `main`.
+
+The endpoint aggregates existing durable records from `model_usage_logs`, `qa_scores`, `agents`, `integrations`, `audit_trail` and `transactions`. Model usage is grouped by provider/model/status and the total request sample count is independently counted for the selected window. The reader role receives only the exact columns required by these aggregates and audit metadata; the existing agent-assignment grants remain intact.
+
+Provider availability, true agent health, live integration tests, authoritative model costs and durable platform incidents are explicitly marked not instrumented. Transaction amounts are grouped by currency/status/type and are not presented as revenue or margin. The endpoint is read-only and does not invoke external provider actions.
