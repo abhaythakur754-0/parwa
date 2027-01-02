@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -618,4 +619,209 @@ def test_insights_returns_only_safe_durable_aggregates():
             assert sensitive not in rendered
     finally:
         engine.dispose()
+
+
+
+def test_quality_dashboard_separates_deterministic_and_model_judged_results():
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from database.base import Base
+    from database.models.core import Company
+    from database.models.qa_score import QAReportCard
+    from app.api.control_room import get_control_room_quality
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine, tables=[Company.__table__, QAReportCard.__table__])
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        with Session(engine) as db:
+            db.add_all([
+                Company(
+                    id="company-quality-a", name="Quality A", industry="software",
+                    subscription_tier="growth",
+                ),
+                Company(
+                    id="company-quality-b", name="Quality B", industry="software",
+                    subscription_tier="growth",
+                ),
+            ])
+            db.flush()
+            db.add_all([
+                QAReportCard(
+                    id="qa-pass", company_id="company-quality-a", conversation_id="conv-1",
+                    channel="chat", overall_pass=True, score=90, flagged=False,
+                    flag_reasons_json="[]", officer_status="none", created_at=now,
+                ),
+                QAReportCard(
+                    id="qa-pending", company_id="company-quality-a", conversation_id="conv-2",
+                    channel="email", overall_pass=False, score=65, flagged=True,
+                    flag_reasons_json='["logic_check", "repeat_question"]',
+                    officer_status="pending", created_at=now - timedelta(hours=1),
+                    question_excerpt="PRIVATE CUSTOMER QUESTION",
+                ),
+                QAReportCard(
+                    id="qa-reviewed", company_id="company-quality-b", conversation_id="conv-3",
+                    channel="email", overall_pass=False, score=70, flagged=True,
+                    flag_reasons_json='["angry_wording", "PRIVATE CUSTOMER TEXT"]',
+                    officer_status="reviewed", officer_verdict="fail", officer_score=55,
+                    officer_notes="PRIVATE REVIEW NOTE", created_at=now - timedelta(days=1),
+                    question_excerpt="PRIVATE CUSTOMER QUESTION",
+                ),
+                QAReportCard(
+                    id="qa-old", company_id="company-quality-b", conversation_id="conv-old",
+                    channel="chat", overall_pass=True, score=100, flagged=False,
+                    flag_reasons_json="[]", officer_status="none",
+                    created_at=now - timedelta(days=60),
+                ),
+            ])
+            db.commit()
+
+            payload = get_control_room_quality(
+                Response(), SimpleNamespace(), db,
+                days=30, company=None, channel=None, page=1, per_page=25,
+            )
+
+        assert payload["telemetry_status"] == "available"
+        assert payload["data_source"] == "qa_report_card + companies"
+        summary = payload["summary"]
+        assert summary["graded_total"] == 3
+        assert summary["scored_samples"] == 3
+        assert summary["average_deterministic_score"] == 75.0
+        assert summary["deterministic_pass"] == 1
+        assert summary["deterministic_fail"] == 2
+        assert summary["deterministic_sample_count"] == 3
+        assert summary["deterministic_pass_rate_pct"] == 33.3
+        assert summary["flagged_count"] == 2
+        assert summary["flagged_rate_pct"] == 66.7
+        assert summary["officer_review"]["reviewed"] == 1
+        assert summary["officer_review"]["pending"] == 1
+        assert summary["officer_review"]["average_model_judged_score"] == 55.0
+        assert summary["officer_review"]["verdicts"] == {
+            "confirm": 0, "correct": 0, "fail": 1,
+        }
+        assert payload["by_channel"] == [
+            {"channel": "email", "count": 2},
+            {"channel": "chat", "count": 1},
+        ]
+        assert payload["top_flag_reasons"] == [
+            {"reason": "angry_wording", "count": 1},
+            {"reason": "logic_check", "count": 1},
+            {"reason": "repeat_question", "count": 1},
+        ]
+        assert payload["total"] == 2
+        assert {row["record_id"] for row in payload["items"]} == {"qa-pending", "qa-reviewed"}
+        serialized = json.dumps(payload)
+        assert "PRIVATE CUSTOMER" not in serialized
+        assert "PRIVATE REVIEW NOTE" not in serialized
+        assert "PRIVATE CUSTOMER TEXT" not in serialized
+        assert "question_excerpt" not in serialized
+        assert "officer_notes" not in serialized
+        assert "evidence_json" not in serialized
+        assert "checklist_json" not in serialized
+    finally:
+        engine.dispose()
+
+
+def test_quality_dashboard_company_and_channel_filters_are_applied():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from database.base import Base
+    from database.models.core import Company
+    from database.models.qa_score import QAReportCard
+    from app.api.control_room import get_control_room_quality
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine, tables=[Company.__table__, QAReportCard.__table__])
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        with Session(engine) as db:
+            db.add(Company(
+                id="company-filter", name="Filtered Company", industry="software",
+                subscription_tier="growth",
+            ))
+            db.flush()
+            db.add_all([
+                QAReportCard(
+                    id="qa-filter-email", company_id="company-filter", channel="email",
+                    overall_pass=False, score=60, flagged=True,
+                    flag_reasons_json='["logic_check"]', officer_status="pending",
+                    created_at=now,
+                ),
+                QAReportCard(
+                    id="qa-filter-chat", company_id="company-filter", channel="chat",
+                    overall_pass=True, score=90, flagged=False,
+                    flag_reasons_json="[]", officer_status="none", created_at=now,
+                ),
+            ])
+            db.commit()
+
+            payload = get_control_room_quality(
+                Response(), SimpleNamespace(), db,
+                days=30, company="Filtered Company", channel="email", page=1, per_page=25,
+            )
+
+        assert payload["summary"]["graded_total"] == 1
+        assert payload["summary"]["average_deterministic_score"] == 60.0
+        assert payload["total"] == 1
+        assert [row["record_id"] for row in payload["items"]] == ["qa-filter-email"]
+    finally:
+        engine.dispose()
+
+
+def test_quality_dashboard_marks_missing_platform_reader_as_unavailable():
+    response = Response()
+    payload = _ledger_unavailable(
+        response,
+        None,
+        "quality",
+        "platform_reader_not_configured_or_unavailable",
+    )
+
+    assert response.status_code == 503
+    assert payload["telemetry_status"] == "unavailable"
+    assert payload["items"] is None
+    assert payload["summary"] is None
+    assert payload["total"] is None
+
+
+def test_quality_flag_reason_filter_never_returns_free_form_values():
+    from app.api.control_room import _quality_flag_reasons
+
+    reasons = _quality_flag_reasons(
+        '["logic_check", "repeat_question", "CUSTOMER TEXT", "logic_check"]'
+    )
+
+    assert reasons == ["logic_check", "repeat_question"]
+
+
+
+def test_agent_inventory_marks_missing_platform_reader_as_unavailable():
+    response = Response()
+    payload = _ledger_unavailable(
+        response,
+        None,
+        "agents",
+        "platform_reader_not_configured_or_unavailable",
+    )
+
+    assert response.status_code == 503
+    assert payload["telemetry_status"] == "unavailable"
+    assert payload["items"] is None
+    assert payload["summary"] is None
+    assert payload["total"] is None
+    assert payload["data_source"] == "ai_agent_assignments + platform_operation_runs"
 

@@ -63,6 +63,7 @@ import database.models.shadow_mode  # noqa: F401
 import database.models.superglue_action_safety  # noqa: F401
 import database.models.voice_channel  # noqa: F401
 import database.models.control_room  # noqa: F401
+import database.models.qa_score  # noqa: F401
 
 from database.base import Base, _enforce_postgres_sslmode
 

@@ -22,6 +22,7 @@ from database.models.analytics import QAScore
 from database.models.billing import Transaction
 from database.models.integration import AuditTrail, Integration
 from database.models.tickets import Ticket
+from database.models.qa_score import QAReportCard
 
 logger = logging.getLogger("parwa.control_room.api")
 OWNER_ALLOWLIST_ENV = "SHOBH_CONTROL_ROOM_OWNER_USER_IDS"
@@ -75,8 +76,10 @@ def _ledger_unavailable(
     source_by_operation = {
         "overview": "companies, users, tickets, platform_operation_runs",
         "operations": "platform_operation_runs + platform_operation_events",
+        "agents": "ai_agent_assignments + platform_operation_runs",
         "run": "platform_operation_runs + platform_operation_events",
         "insights": "model_usage_logs, qa_scores, agents, integrations, audit_trail, transactions",
+        "quality": "qa_report_card + companies",
     }
     base = {
         "access_scope": "platform_owner",
@@ -100,8 +103,14 @@ def _ledger_unavailable(
             "ticket_counts": None,
             "observed_at": datetime.now(timezone.utc).isoformat(),
         }
-    if operation == "operations":
-        return {**base, "items": None, "total": None, "page": None, "per_page": None}
+    if operation in ("operations", "agents", "quality"):
+        payload = {**base, "items": None, "total": None, "page": None, "per_page": None}
+        if operation in ("agents", "quality"):
+            payload["summary"] = None
+        if operation == "quality":
+            payload["by_channel"] = None
+            payload["top_flag_reasons"] = None
+        return payload
     return {**base, "run": None, "events": None}
 
 
@@ -485,6 +494,215 @@ def get_control_room_run(
             "created_at": e.created_at.isoformat() if e.created_at else None,
         } for e in events],
     }
+
+_QUALITY_FLAG_REASON_ALLOWLIST = frozenset({
+    "structure_check", "logic_check", "brand_check", "tone_check",
+    "delivery_check", "repeat_question", "angry_wording",
+})
+
+
+def _quality_flag_reasons(value: Optional[str]) -> list[str]:
+    """Return fixed, reviewed reason codes without exposing free-form QA content."""
+    try:
+        parsed = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return sorted({
+        reason for reason in parsed
+        if isinstance(reason, str) and reason in _QUALITY_FLAG_REASON_ALLOWLIST
+    })
+
+
+@router.get("/quality", summary="Owner-only aggregate AI quality and evaluation metrics")
+def get_control_room_quality(
+    response: Response,
+    user: User = Depends(require_control_room_owner),
+    db: Optional[Session] = Depends(get_control_room_db),
+    days: int = Query(30, ge=1, le=365),
+    company: Optional[str] = Query(None, max_length=255),
+    channel: Optional[str] = Query(None, max_length=20),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(25, ge=1, le=100),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(
+            response, None, "quality",
+            "platform_reader_not_configured_or_unavailable",
+        )
+
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    since_db = since.replace(tzinfo=None)
+    try:
+        base = db.query(QAReportCard).join(
+            Company, Company.id == QAReportCard.company_id
+        ).filter(QAReportCard.created_at >= since_db)
+
+        if company:
+            company_value = company.strip()
+            if company_value:
+                try:
+                    company_id = str(UUID(company_value))
+                except ValueError:
+                    escaped = company_value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    base = base.filter(Company.name.ilike(f"%{escaped}%", escape="\\"))
+                else:
+                    base = base.filter(QAReportCard.company_id == company_id)
+        if channel:
+            base = base.filter(QAReportCard.channel == channel.strip())
+
+        aggregate = base.with_entities(
+            func.count(QAReportCard.id).label("graded_total"),
+            func.count(QAReportCard.score).label("scored_samples"),
+            func.avg(QAReportCard.score).label("average_score"),
+            func.sum(case((QAReportCard.overall_pass.is_(True), 1), else_=0)).label("deterministic_pass"),
+            func.sum(case((QAReportCard.overall_pass.is_(False), 1), else_=0)).label("deterministic_fail"),
+            func.sum(case((QAReportCard.flagged.is_(True), 1), else_=0)).label("flagged_count"),
+            func.sum(case((QAReportCard.officer_status == "reviewed", 1), else_=0)).label("officer_reviewed"),
+            func.sum(case((QAReportCard.officer_status == "pending", 1), else_=0)).label("officer_pending"),
+            func.sum(case((QAReportCard.officer_status == "capped", 1), else_=0)).label("officer_capped"),
+            func.sum(case((QAReportCard.officer_status == "error", 1), else_=0)).label("officer_error"),
+            func.sum(case((QAReportCard.officer_verdict == "confirm", 1), else_=0)).label("verdict_confirm"),
+            func.sum(case((QAReportCard.officer_verdict == "correct", 1), else_=0)).label("verdict_correct"),
+            func.sum(case((QAReportCard.officer_verdict == "fail", 1), else_=0)).label("verdict_fail"),
+            func.count(QAReportCard.officer_score).label("officer_score_samples"),
+            func.avg(QAReportCard.officer_score).label("average_officer_score"),
+        ).one()
+
+        graded_total = int(aggregate.graded_total or 0)
+        scored_samples = int(aggregate.scored_samples or 0)
+        deterministic_pass = int(aggregate.deterministic_pass or 0)
+        deterministic_fail = int(aggregate.deterministic_fail or 0)
+        flagged_count = int(aggregate.flagged_count or 0)
+        officer_score_samples = int(aggregate.officer_score_samples or 0)
+
+        channels = base.with_entities(
+            QAReportCard.channel, func.count(QAReportCard.id)
+        ).group_by(QAReportCard.channel).order_by(
+            func.count(QAReportCard.id).desc(), QAReportCard.channel.asc()
+        ).all()
+
+        reason_rows = base.filter(QAReportCard.flagged.is_(True)).with_entities(
+            QAReportCard.flag_reasons_json
+        ).all()
+        reason_counts: dict[str, int] = {}
+        for (raw_reasons,) in reason_rows:
+            for reason in _quality_flag_reasons(raw_reasons):
+                reason_counts[reason] = reason_counts.get(reason, 0) + 1
+
+        flagged_query = base.filter(QAReportCard.flagged.is_(True))
+        flagged_total = int(flagged_query.count())
+        recent_rows = flagged_query.with_entities(
+            QAReportCard.id,
+            QAReportCard.company_id,
+            Company.name,
+            QAReportCard.conversation_id,
+            QAReportCard.channel,
+            QAReportCard.score,
+            QAReportCard.overall_pass,
+            QAReportCard.flag_reasons_json,
+            QAReportCard.officer_status,
+            QAReportCard.officer_verdict,
+            QAReportCard.officer_score,
+            QAReportCard.created_at,
+        ).order_by(
+            QAReportCard.created_at.desc(), QAReportCard.id.asc()
+        ).offset((page - 1) * per_page).limit(per_page).all()
+    except (SQLAlchemyError, RuntimeError):
+        return _ledger_unavailable(response, db, "quality")
+
+    pass_fail_samples = deterministic_pass + deterministic_fail
+    return {
+        "access_scope": "platform_owner",
+        "telemetry_status": "available",
+        "data_source": "qa_report_card + companies",
+        "measurement_type": "durable_and_derived",
+        "window": {"days": days, "from": since.isoformat(), "to": now.isoformat()},
+        "observed_at": now.isoformat(),
+        "summary": {
+            "graded_total": graded_total,
+            "scored_samples": scored_samples,
+            "average_deterministic_score": (
+                float(aggregate.average_score)
+                if aggregate.average_score is not None else None
+            ),
+            "deterministic_pass": deterministic_pass,
+            "deterministic_fail": deterministic_fail,
+            "deterministic_sample_count": pass_fail_samples,
+            "deterministic_pass_rate_pct": (
+                round(deterministic_pass * 100 / pass_fail_samples, 1)
+                if pass_fail_samples else None
+            ),
+            "flagged_count": flagged_count,
+            "flagged_rate_pct": (
+                round(flagged_count * 100 / graded_total, 1)
+                if graded_total else None
+            ),
+            "officer_review": {
+                "reviewed": int(aggregate.officer_reviewed or 0),
+                "pending": int(aggregate.officer_pending or 0),
+                "capped": int(aggregate.officer_capped or 0),
+                "error": int(aggregate.officer_error or 0),
+                "verdicts": {
+                    "confirm": int(aggregate.verdict_confirm or 0),
+                    "correct": int(aggregate.verdict_correct or 0),
+                    "fail": int(aggregate.verdict_fail or 0),
+                },
+                "score_samples": officer_score_samples,
+                "average_model_judged_score": (
+                    float(aggregate.average_officer_score)
+                    if aggregate.average_officer_score is not None else None
+                ),
+            },
+        },
+        "by_channel": [
+            {"channel": channel_name or "unknown", "count": int(count)}
+            for channel_name, count in channels
+        ],
+        "top_flag_reasons": [
+            {"reason": reason, "count": count}
+            for reason, count in sorted(
+                reason_counts.items(), key=lambda item: (-item[1], item[0])
+            )[:10]
+        ],
+        "items": [{
+            "record_id": record_id,
+            "company_id": company_id,
+            "company_name": company_name,
+            "conversation_id": conversation_id,
+            "channel": channel_name,
+            "deterministic_score": score,
+            "deterministic_pass": overall_pass,
+            "flag_reasons": _quality_flag_reasons(flag_reasons_json),
+            "officer_status": officer_status,
+            "officer_verdict": officer_verdict,
+            "officer_score": officer_score,
+            "created_at": created_at.isoformat() if created_at else None,
+        } for (
+            record_id, company_id, company_name, conversation_id, channel_name, score,
+            overall_pass, flag_reasons_json, officer_status, officer_verdict, officer_score,
+            created_at,
+        ) in recent_rows],
+        "total": flagged_total,
+        "page": page,
+        "per_page": per_page,
+        "mutations_enabled": False,
+        "privacy_note": (
+            "Customer excerpts, evidence payloads, checklists and officer notes are not "
+            "exposed by this platform-wide view."
+        ),
+        "quality_note": (
+            "CLARA results are deterministic rule/check outcomes, not proof of factual "
+            "accuracy. Officer scores and verdicts are model-judged and are not ground truth. "
+            "The report-card schema does not attribute these records to an agent, model or "
+            "pipeline version, so those breakdowns are not available here."
+        ),
+    }
+
+
 
 @router.get("/insights", summary="Owner-only durable platform insights")
 def get_control_room_insights(

@@ -1,9 +1,9 @@
 # SHOBH Control Room — Detailed Implementation Map
 
-**Status:** Implementation in progress — owner-only telemetry, Command Center and filtered Live Operations are in place; broader modules remain.
+**Status:** Implementation in progress — owner-only telemetry, Command Center, filtered Live Operations, agent monitoring and Platform Insights are in place; Quality & Evaluations is being added as a separate read-only view.
 **Repository:** `abhaythakur754-0/parwa`  
 **Branch:** `main`  
-**Reviewed main commit:** `51467231832cdfc1822f653fefe58c3157d7ffa4`
+**Reviewed main commit:** `ea7162d2835b494caaa5585857f3458cdc5dc1ae`
 **Date:** 2 January 2027  
 **Purpose:** A private, owner-only operations console for observing, diagnosing, controlling and safely recovering the whole SHOBH platform.
 
@@ -16,18 +16,21 @@
 - Command Center metrics derived from companies, active users, tickets and recorded pipeline runs, with source and observation time. Ticket/run activity uses an explicit seven-day window; unavailable values are not represented as zero.
 - A filterable Live Operations view for company, ticket, status, channel, agent, pipeline, provider and time range, with 15-second visible-page refresh and manual pause/resume controls.
 - Run investigation with recorded stage events and separate ticket, delivery and CRM outcomes. A completed run is not proof of customer delivery.
+- Agent Monitoring reads actual `ai_agent_assignments` records and durable pipeline executions attributed to the selected agent. Runtime health is explicitly not instrumented, and mutation controls remain disabled.
+- Platform Insights aggregates existing durable usage, legacy QA scores, configured agents, integrations, audit metadata and transaction totals without claiming live provider availability, costs or incident health.
+- Quality & Evaluations reads `qa_report_card` summary fields, separates deterministic CLARA outcomes from model-judged officer reviews and excludes customer excerpts, evidence/checklists and officer notes.
 - A separate read-only platform-wide PostgreSQL connection. Production access requires dedicated reader/login roles and verification of role attributes, grants and read-only transaction mode. SQLite remains available for local/CI tests.
 
 ### Production setup and verification boundaries
 
-- The PostgreSQL roles are provisioned by `backend/scripts/setup_control_room_reader.sql`. This script is not automatically run by an application migration and must be applied by a database administrator after review.
+- Apply Alembic migration `060_qa_report_card` before running the updated `backend/scripts/setup_control_room_reader.sql` grant script. The script provisions reader/login roles; it is not automatically run by application startup and must be applied by a database administrator after review.
 - Set `SHOBH_CONTROL_ROOM_DATABASE_URL` to the dedicated `shobh_control_room_login` connection in the backend secret store. Do not reuse the tenant application's `DATABASE_URL`.
 - Until the reader role is configured and verified, platform-wide metrics must show unavailable, not zero.
 - Passing GitHub CI validates the checks that ran; it does not prove production reader credentials are provisioned or that live production database queries work.
 
 ### Not implemented yet
 
-Agent runtime health/heartbeat and control actions, QA/evaluation analytics, provider/model availability and cost telemetry, full company/account profiles, integration/channel health checks, infrastructure and queue probes, durable incidents and recovery workflows, usage/cost analytics, security/audit history and global platform configuration remain roadmap work. They must use real sources and explicit evidence/freshness labels, not mock cards.
+Agent runtime health/heartbeat and control actions, provider/model availability and cost telemetry, full company/account profiles, integration/channel health checks, infrastructure and queue probes, durable incidents and recovery workflows, usage/cost analytics, security/audit history and global platform configuration remain roadmap work. They must use real sources and explicit evidence/freshness labels, not mock cards.
 
 ---
 
@@ -1276,3 +1279,10 @@ Commit `b6d34c87fd4766e5ac7739370b36e732fa5e2673` adds the read-only `/admin/con
 The endpoint aggregates existing durable records from `model_usage_logs`, `qa_scores`, `agents`, `integrations`, `audit_trail` and `transactions`. Model usage is grouped by provider/model/status and the total request sample count is independently counted for the selected window. The reader role receives only the exact columns required by these aggregates and audit metadata; the existing agent-assignment grants remain intact.
 
 Provider availability, true agent health, live integration tests, authoritative model costs and durable platform incidents are explicitly marked not instrumented. Transaction amounts are grouped by currency/status/type and are not presented as revenue or margin. The endpoint is read-only and does not invoke external provider actions.
+
+
+### Quality & Evaluations incremental delivery
+
+The owner-only \`GET /api/admin/control-room/quality\` endpoint and \`/admin/control-room/quality\` page use the separately stored \`qa_report_card\` model, not the legacy \`qa_scores\` table used by Platform Insights. Alembic migration \`060_qa_report_card\` creates the missing table and tenant RLS policies. The platform reader is granted only the IDs, company/channel, deterministic score/pass, flagged status, approved flag-reason JSON, officer status/verdict/score and timestamp columns.
+
+The endpoint reports deterministic CLARA checks separately from the LLM officer's model-judged review. It allowlists fixed reason codes and does not select customer excerpts, evidence payloads, checklists or free-form officer notes. These metrics do not establish factual accuracy. The setup SQL must be applied only after migration 060 has been applied.

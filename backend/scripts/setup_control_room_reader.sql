@@ -1,5 +1,6 @@
 -- Run once as the database owner / postgres administrator in the SHOBH DB.
 BEGIN;
+-- Requires Alembic migration 060_qa_report_card to be applied first.
 -- This provisions a dedicated platform-wide *read-only* role. It does not
 -- alter the existing application DATABASE_URL or any production secret.
 -- After running the SQL, set a strong password with:  \password shobh_control_room_login
@@ -80,6 +81,11 @@ GRANT SELECT (id, provider_name, model_name, input_tokens, output_tokens, latenc
 -- Stored QA score fields only; no evaluation excerpts or free-form notes.
 GRANT SELECT (id, accuracy, tone, completeness, overall, created_at)
     ON TABLE public.qa_scores TO shobh_control_room_reader;
+
+-- Detailed quality records: intentionally exclude customer excerpts,
+-- evidence/checklists and free-form officer notes.
+GRANT SELECT (id, company_id, conversation_id, channel, overall_pass, score, flagged, flag_reasons_json, officer_status, officer_verdict, officer_score, created_at)
+    ON TABLE public.qa_report_card TO shobh_control_room_reader;
 
 -- Integration inventory state only; no encrypted credentials/settings/error details.
 GRANT SELECT (id, integration_type, status, last_sync, updated_at)

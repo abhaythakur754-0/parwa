@@ -11,8 +11,7 @@ type Agent = {
   company_id: string;
   company_name: string;
   name: string;
-  variant: string;
-  status: string;
+  status: string | null;
   role: string | null;
   domain: string | null;
   tool_status: string | null;
@@ -109,7 +108,7 @@ export default async function ControlRoomAgentsPage({ searchParams }: { searchPa
               <article className="rounded-xl border border-[#3A3A40] bg-[#303036] p-4">
                 <p className="text-xs font-semibold uppercase tracking-wider text-[#A1A1AA]">Configured agents</p>
                 <p className="mt-2 text-3xl font-semibold tabular-nums">{total == null ? '—' : total.toLocaleString('en-US')}</p>
-                <p className="mt-1 text-xs text-[#71717A]">Source: agents table</p>
+                <p className="mt-1 text-xs text-[#71717A]">Source: ai_agent_assignments table</p>
               </article>
               <article className="rounded-xl border border-[#3A3A40] bg-[#303036] p-4">
                 <p className="text-xs font-semibold uppercase tracking-wider text-[#A1A1AA]">Stored active status</p>
@@ -124,9 +123,7 @@ export default async function ControlRoomAgentsPage({ searchParams }: { searchPa
                   <input name="company" defaultValue={company} placeholder="Filter company" className="mt-1 w-full rounded-md border border-[#3A3A40] bg-[#2C2C31] px-3 py-2 text-sm" />
                 </label>
                 <label className="min-w-[180px] text-xs text-[#A1A1AA]">Stored agent status
-                  <select name="status" defaultValue={status} className="mt-1 w-full rounded-md border border-[#3A3A40] bg-[#2C2C31] px-3 py-2 text-sm">
-                    <option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="paused">Paused</option><option value="completed">Completed</option>
-                  </select>
+                  <input name="status" defaultValue={status} placeholder="Filter stored status" className="mt-1 w-full rounded-md border border-[#3A3A40] bg-[#2C2C31] px-3 py-2 text-sm" />
                 </label>
                 <button type="submit" className="rounded-md border border-[#A1A1AA] px-4 py-2 text-xs font-semibold hover:bg-[#3A3A40]">Apply</button>
                 <Link href="/admin/control-room/agents" className="rounded-md border border-[#3A3A40] px-4 py-2 text-xs text-[#A1A1AA] hover:bg-[#3A3A40]">Clear</Link>
