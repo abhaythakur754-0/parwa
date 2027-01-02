@@ -186,11 +186,17 @@ async def trigger_build(
     failed = 0
 
     # Tools are generated against this tenant's VERIFIED data sources only.
+    from app.services.integration_requirements import is_integration_verified
     from database.models.integration import Integration, DBConnection
-    connected_integrations = db.query(Integration).filter(
-        Integration.company_id == tenant_id,
-        Integration.status.in_(["verified", "active"]),
-    ).all()
+
+    connected_integrations = [
+        item
+        for item in db.query(Integration).filter(
+            Integration.company_id == tenant_id,
+            Integration.status.in_(["verified", "active"]),
+        ).all()
+        if is_integration_verified(item)
+    ]
 
     # These two platform agents are required infrastructure for a human-grade
     # ticket lifecycle: customer-facing CRM replies and private escalations.
