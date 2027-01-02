@@ -99,6 +99,31 @@ def request_json(
     return result if isinstance(result, dict) else {"data": result}
 
 
+def _safe_identity_summary(payload: dict) -> dict:
+    """Keep only role IDs from the authenticated identity response."""
+    role_ids = payload.get("roleIds")
+    if not isinstance(role_ids, list):
+        roles = payload.get("roles")
+        role_ids = [
+            role.get("id")
+            for role in roles
+            if isinstance(role, dict) and isinstance(role.get("id"), str)
+        ] if isinstance(roles, list) else []
+    safe_role_ids = sorted({
+        str(role_id).strip()[:80]
+        for role_id in role_ids
+        if isinstance(role_id, str) and role_id.strip()
+    })
+    write_role_present = any(
+        role_id.lower() in {"admin", "member"} for role_id in safe_role_ids
+    )
+    return {
+        "authenticated": True,
+        "role_ids": safe_role_ids,
+        "systems_write_role_present": write_role_present,
+    }
+
+
 def _list_items(payload: dict, collection: str) -> list[dict]:
     value = payload.get("data", payload)
     if isinstance(value, dict):
@@ -256,6 +281,26 @@ def run() -> dict:
         "customer_data_used": False,
         "builder_agent_used": False,
     }
+
+    # Read the authenticated identity and only retain role IDs. This is a
+    # diagnostic for 403s; it never grants permissions or changes access.
+    try:
+        identity = request_json(
+            base, token, session, "GET", "/v1/me",
+            allowed=(200,), include_error_detail=True,
+        )
+        result["auth_identity"] = _safe_identity_summary(identity)
+    except ProbeError as exc:
+        result["auth_identity"] = {
+            "authenticated": False,
+            "error": f"GET /v1/me: HTTP {exc.status}",
+        }
+    except Exception as exc:
+        result["auth_identity"] = {
+            "authenticated": False,
+            "error": f"GET /v1/me: {type(exc).__name__}",
+        }
+
     failure = None
     try:
         for system_id, label, secret in (
