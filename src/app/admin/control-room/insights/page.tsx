@@ -140,7 +140,7 @@ export default async function ControlRoomInsightsPage() {
             <table className="min-w-[700px] w-full text-left text-sm">
               <thead className="border-b border-[#3A3A40] text-[10px] uppercase tracking-wider text-[#71717A]"><tr><th className="px-4 py-3">Type</th><th className="px-4 py-3">Stored status</th><th className="px-4 py-3">Count</th><th className="px-4 py-3">Last sync recorded</th><th className="px-4 py-3">Last config update</th></tr></thead>
               <tbody className="divide-y divide-[#3A3A40]">{(data.integrations?.items || []).map((a,i)=><tr key={a.type+'-'+a.stored_status+'-'+i}>
-                <td className="px-4 py-3">{title(a.type)}</td><td className="px-4 py-3">{title(a.stored_status)}</td><td className="px-4 py-3 tabular-nums">{number(a.count)}</td><td className="px-4 py-3 text-xs text-[#A1A1AA]">{date(a.last_successful_sync_recorded_at)}</td><td className="px-4 py-3 text-xs text-[#A1A1AA]">{date(a.last_configuration_update)}</td>
+                <td className="px-4 py-3">{title(a.type)}</td><td className="px-4 py-3">{title(a.stored_status)}</td><td className="px-4 py-3 tabular-nums">{number(a.count)}</td><td className="px-4 py-3 text-xs text-[#A1A1AA]">{date(a.last_sync_recorded_at)}</td><td className="px-4 py-3 text-xs text-[#A1A1AA]">{date(a.last_configuration_update)}</td>
               </tr>)}</tbody>
             </table>
             {!data.integrations?.items.length ? <p className="p-5 text-sm text-[#A1A1AA]">No integration configuration rows were recorded.</p> : null}
