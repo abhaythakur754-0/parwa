@@ -1611,7 +1611,7 @@ def test_control_room_audit_returns_action_metadata_only():
                 AuditTrail(id="audit-2",company_id="audit-company",actor_id="actor-2",actor_type="system",action="ticket_update",resource_type="ticket",resource_id="resource-2",old_value="DO_NOT_RETURN_OLD_VALUE_2",created_at=now-timedelta(days=2)),
             ])
             db.commit()
-            payload=get_control_room_audit(Response(),SimpleNamespace(),db,page=1,per_page=25,days=30)
+            payload=get_control_room_audit(Response(),SimpleNamespace(),db,page=1,per_page=25,days=30,action=None,actor_type=None,resource_type=None)
         assert payload["telemetry_status"]=="available"
         assert payload["summary"]=={"events":2,"distinct_actors":2,"companies_with_events":1}
         assert payload["items"][0]["action"]=="settings_change"
@@ -1667,7 +1667,7 @@ def test_control_room_incidents_only_returns_redacted_failure_metadata():
             db.flush()
             db.add(PlatformOperationEvent(id="incident-event",run_id="incident-failed",trace_id="incident-trace-1",company_id="incident-company",ticket_id="incident-ticket",event_type="stage_failed",component_type="pipeline",component_name="delivery",stage_name="deliver",attempt_number=1,status="failed",error_code="DELIVERY_TIMEOUT",redacted_error_summary="External delivery confirmation timed out",safe_metadata_json='{"note":"DO_NOT_RETURN_RAW_EVENT_METADATA"}',created_at=now))
             db.commit()
-            payload=get_control_room_incidents(Response(),SimpleNamespace(),db,page=1,per_page=25,status="all",days=30)
+            payload=get_control_room_incidents(Response(),SimpleNamespace(),db,page=1,per_page=25,status="all",company=None,error_code=None,days=30)
         assert payload["telemetry_status"]=="available"
         assert payload["summary"]["failed"]==1
         assert payload["summary"]["total_exceptions"]==1

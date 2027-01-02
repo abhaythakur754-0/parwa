@@ -1,6 +1,6 @@
 # SHOBH Control Room — Detailed Implementation Map
 
-**Status:** Implementation in progress — owner-only telemetry, Command Center, filtered Live Operations, agent monitoring, Platform Insights, Quality & Evaluations, Models & AI Providers, Integrations & Channels, Companies & Accounts and Infrastructure & Queues are in place; host-resource history, durable DLQ analytics and live provider health/costs remain outstanding.
+**Status:** All 13 owner-console areas have an initial read-only delivery on main. Production acceptance is still gated on the live PostgreSQL reader, explicit owner allowlisting, live end-to-end ticket verification and the remaining durable health/audit/recovery/configuration work.
 **Repository:** `abhaythakur754-0/parwa`  
 **Branch:** `main`  
 **Reviewed main commit:** `cd6bee2dc1192876a32c13a0944865c2cdc0ff0d`
@@ -27,6 +27,7 @@
 - Security & Audit reads existing tenant audit metadata without before/after values or network metadata. It explicitly does not claim a platform-scope immutable owner-action log or audit every Control Room read.
 - Usage & Cost aggregates stored daily ticket/voice metering, recorded model usage samples and billing-ledger totals by currency/status/type. Provider cost, margin and cost per ticket remain unknown until verified rate-card and provider-reported usage coverage exist.
 - A separate read-only platform-wide PostgreSQL connection. Production access requires dedicated reader/login roles and verification of role attributes, grants and read-only transaction mode. SQLite remains available for local/CI tests.
+- Production database, environment, CI, deployment and go/no-go instructions are documented in docs/SHOBH_CONTROL_ROOM_PRODUCTION_READINESS.md.
 
 ### Production setup and verification boundaries
 
@@ -35,9 +36,21 @@
 - Until the reader role is configured and verified, platform-wide metrics must show unavailable, not zero.
 - Passing GitHub CI validates the checks that ran; it does not prove production reader credentials are provisioned or that live production database queries work.
 
-### Not implemented yet
+### Remaining production capability work
 
-Agent runtime health/heartbeat and control actions, live provider health/failover state and cost telemetry, full company/account profiles, integration/channel health checks, infrastructure and queue probes, durable incidents and recovery workflows, usage/cost analytics, security/audit history and global platform configuration remain roadmap work. They must use real sources and explicit evidence/freshness labels, not mock cards.
+Initial read-only pages now exist for all 13 areas, but several deeper capabilities are intentionally not claimed as complete:
+
+- Durable provider health/circuit transitions, per-worker identity/heartbeat, full LLM-call instrumentation and verified model-cost rate cards.
+- Live integration/channel health probes and append-only health-test history.
+- Full company detail, account changes and subscription/billing operations with audited safeguards.
+- Historical infrastructure/host metrics and durable per-queue task lifecycle visibility.
+- A unified incident model spanning provider, queue, integration and ticket pipeline failures.
+- Safe graph replay/recovery only after idempotency and external side effects can be proven and verified.
+- A platform-scope immutable audit ledger that records Control Room reads, exports, rejected access and privileged actions.
+- Versioned platform/tenant configuration with validate, preview, apply, verify and rollback.
+- Live Render/PostgreSQL verification for the actual deployed workspace and production secrets.
+
+All of these must use real sources and explicit evidence/freshness labels; no mock cards or fabricated states are acceptable.
 
 ---
 
@@ -1291,19 +1304,19 @@ Until the work above is complete, do not claim:
 
 ---
 
-## 14. First implementation slice
+## 14. Foundational delivery status
 
-The first vertical slice should be:
+The original first vertical slice has been delivered as a read-only foundation:
 
-1. Private owner shell and secured overview endpoint.
-2. Durable operation-run and operation-event records.
-3. Instrument one complete synthetic ticket through the current V2 graph.
-4. Show its timeline, model calls, retrieval, quality, tool/action result and delivery/CRM state.
-5. Add Quality detail for that same run, including skipped/heuristic/LLM-judged labels.
-6. Add one safe recovery action for an eligible synthetic failed run.
-7. Verify the recovery and display its audit trail.
+1. Private owner shell and secured overview endpoint — implemented.
+2. Durable operation-run and operation-event records — migration, writer and tests implemented.
+3. Pipeline telemetry — instrumented into the actual V2 pipeline path; live production write coverage still requires an end-to-end synthetic ticket check.
+4. Run timeline — implemented with separate ticket, delivery and CRM outcomes.
+5. Quality detail — initial read-only Quality & Evaluations dashboard implemented, with deterministic and model-judged outcomes kept distinct.
+6. Safe recovery action — deliberately not implemented; the existing DLQ marker endpoint does not re-execute the graph.
+7. Recovery verification/audit trail — blocked until a verified idempotent recovery service and platform-scope audit trail exist.
 
-This slice proves the most important architecture before we expand into every screen. It also ensures the Control Room is connected to real SHOBH operations, rather than being a polished mock dashboard.
+This is a live operational console, not a mock dashboard. It is not yet a full self-healing control plane. The next production gate is the dedicated PostgreSQL reader and a real synthetic-ticket end-to-end verification, followed by the remaining durable health, audit, recovery and configuration capabilities.
 
 **Source-of-truth rule:** This implementation map is the blueprint. Before each implementation task, fetch the current relevant files from `main` again, because source code may change after this review. Update this document whenever a source, route, data contract, action or status changes.
 
