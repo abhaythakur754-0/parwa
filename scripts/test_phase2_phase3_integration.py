@@ -229,7 +229,15 @@ class _FakeUser:
 
 
 def _override_get_db():
-    yield db
+    # Mirror the production dependency: each HTTP request gets an independent
+    # session. The backfill worker commits through its own session, so reusing
+    # the setup session here would keep a stale Integration row in the identity
+    # map and make the status poll miss committed background progress.
+    request_db = SessionLocal()
+    try:
+        yield request_db
+    finally:
+        request_db.close()
 
 
 app.dependency_overrides[get_db] = _override_get_db
