@@ -19,7 +19,7 @@ The Control Room does not enable production mutations. Retry/replay, tenant susp
 
 ### 2.1 Apply database migrations
 
-Apply the repository's Alembic migrations through the current head before provisioning the Control Room reader. In particular, backend/scripts/setup_control_room_reader.sql documents that migration 060_qa_report_card must already have been applied.
+Apply the repository's Alembic migrations through the current head before provisioning the Control Room reader. The reader setup SQL specifically requires migration 060_qa_report_card first; the current Control Room query-performance migration 061_control_room_query_indexes must also be applied so the time-window and failure-code queries have their supporting indexes.
 
 Verify the expected tables exist:
 
@@ -106,6 +106,7 @@ The following are hard release requirements for the live Control Room:
 - CI and deployment are green for the same commit.
 - A synthetic end-to-end ticket produces an inspectable durable timeline.
 - No production recovery or configuration action can execute without an idempotency/impact/audit/verification workflow.
+- The Control Room's date-window and incident error-code filters have their supporting indexes from migration 061.
 
 ## 5. Known limitations — not to be mislabeled as production capabilities
 

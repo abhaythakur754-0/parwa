@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 import uuid
 
 from sqlalchemy import (
-    Boolean, Column, DateTime, Integer, Numeric, String, Text, ForeignKey
+    Boolean, Column, DateTime, Index, Integer, Numeric, String, Text, ForeignKey
 )
 from sqlalchemy.orm import relationship
 
@@ -161,6 +161,7 @@ class PromptTemplate(Base):
 
 class ModelUsageLog(Base):
     __tablename__ = "model_usage_logs"
+    __table_args__ = (Index("ix_model_usage_logs_created_at", "created_at"),)
 
     id = Column(String(36), primary_key=True, default=_uuid)
     company_id = Column(

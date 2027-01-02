@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import uuid
 
 from sqlalchemy import (
-    Boolean, Column, DateTime, Integer, String, Text, ForeignKey, UniqueConstraint
+    Boolean, Column, DateTime, Index, Integer, String, Text, ForeignKey, UniqueConstraint
 )
 
 from database.base import Base
@@ -181,6 +181,7 @@ class ErrorLog(Base):
 
 class AuditTrail(Base):
     __tablename__ = "audit_trail"
+    __table_args__ = (Index("ix_audit_trail_created_at", "created_at"),)
 
     id = Column(String(36), primary_key=True, default=_uuid)
     company_id = Column(

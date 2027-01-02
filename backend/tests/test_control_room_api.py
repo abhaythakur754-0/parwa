@@ -1836,4 +1836,21 @@ def test_control_room_configuration_reports_partial_when_safe_sources_fail(monke
     assert payload["configuration_change_control"]["status"] == "not_implemented"
     assert "DO_NOT_RETURN_SETTINGS_ERROR" not in json.dumps(payload)
 
+def test_control_room_date_window_query_indexes_are_declared_in_model_metadata():
+    from database.models.ai_pipeline import ModelUsageLog
+    from database.models.billing import Transaction
+    from database.models.billing_extended import UsageRecord
+    from database.models.control_room import PlatformOperationEvent
+    from database.models.integration import AuditTrail
+
+    expected = (
+        (UsageRecord, "ix_usage_records_record_date", ("record_date",)),
+        (ModelUsageLog, "ix_model_usage_logs_created_at", ("created_at",)),
+        (Transaction, "ix_transactions_created_at", ("created_at",)),
+        (AuditTrail, "ix_audit_trail_created_at", ("created_at",)),
+        (PlatformOperationEvent, "ix_platform_operation_events_error_code", ("error_code",)),
+    )
+    for model, index_name, columns in expected:
+        indexes = {index.name: tuple(column.name for column in index.columns) for index in model.__table__.indexes}
+        assert indexes.get(index_name) == columns
 

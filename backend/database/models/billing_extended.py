@@ -135,6 +135,7 @@ class UsageRecord(Base):
     # Unique constraint: one record per company per day
     __table_args__ = (
         Index("uq_usage_records_company_date", "company_id", "record_date", unique=True),
+        Index("ix_usage_records_record_date", "record_date"),
     )
 
     # Relationships

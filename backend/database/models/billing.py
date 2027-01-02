@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import uuid
 
 from sqlalchemy import (
-    Boolean, Column, Date, DateTime, Integer, Numeric, String, Text, ForeignKey, UniqueConstraint
+    Boolean, Column, Date, DateTime, Index, Integer, Numeric, String, Text, ForeignKey, UniqueConstraint
 )
 
 from database.base import Base
@@ -82,6 +82,7 @@ class Transaction(Base):
     __tablename__ = "transactions"
     __table_args__ = (
         UniqueConstraint("paddle_transaction_id", name="uq_transactions_provider_transaction_id"),
+        Index("ix_transactions_created_at", "created_at"),
     )
 
     id = Column(String(36), primary_key=True, default=_uuid)

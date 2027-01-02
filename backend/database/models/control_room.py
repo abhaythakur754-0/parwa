@@ -73,4 +73,5 @@ class PlatformOperationEvent(Base):
     __table_args__ = (
         Index("ix_platform_operation_events_run_created", "run_id", "created_at"),
         Index("ix_platform_operation_events_company_created", "company_id", "created_at"),
+        Index("ix_platform_operation_events_error_code", "error_code"),
     )
