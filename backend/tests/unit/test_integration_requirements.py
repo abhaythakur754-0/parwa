@@ -415,6 +415,44 @@ def test_knowledge_document_link_api_enforces_tenant_and_ready_state():
     assert requirement["status"] == "not_sure"
     assert requirement["connection_verified_by_parwa"] is False
 
+def test_onboarding_builder_requires_completed_external_analyser_result():
+    import asyncio
+    import pytest
+    from fastapi import HTTPException
+    from app.api import onboarding_build
+
+    analysis = SimpleNamespace(
+        id="analysis-pending",
+        company_id="tenant-a",
+        data_profile={"recommended_agents": []},
+    )
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def order_by(self, *_columns):
+            return self
+
+        def first(self):
+            return analysis
+
+    class FakeDB:
+        def query(self, model):
+            if model is onboarding_build.CRMAnalysisResult:
+                return Query()
+            raise AssertionError(f"Unexpected query before Analyzer completion: {model!r}")
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(onboarding_build.trigger_build(
+            onboarding_build.TriggerBuildRequest(analysis_result_id="analysis-pending"),
+            user=SimpleNamespace(company_id="tenant-a"),
+            db=FakeDB(),
+        ))
+
+    assert exc.value.status_code == 409
+
+
 def test_onboarding_builder_rejects_active_integration_without_verification(monkeypatch):
     import asyncio
     from contextlib import asynccontextmanager
@@ -427,10 +465,13 @@ def test_onboarding_builder_rejects_active_integration_without_verification(monk
     analysis = SimpleNamespace(
         id="analysis-1",
         company_id="tenant-a",
-        data_profile={"recommended_agents": [{
-            "name": "Order Specialist",
-            "capabilities": ["order_status"],
-        }]},
+        data_profile={
+            "crm_analyser_completed": True,
+            "recommended_agents": [{
+                "name": "Order Specialist",
+                "capabilities": ["order_status"],
+            }],
+        },
     )
     unverified_integration = SimpleNamespace(
         id="integration-1",
