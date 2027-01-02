@@ -3,7 +3,7 @@
 **Status:** Implementation in progress — owner-only telemetry, Command Center, filtered Live Operations, agent monitoring, Platform Insights, Quality & Evaluations, Models & AI Providers, Integrations & Channels, Companies & Accounts and Infrastructure & Queues are in place; host-resource history, durable DLQ analytics and live provider health/costs remain outstanding.
 **Repository:** `abhaythakur754-0/parwa`  
 **Branch:** `main`  
-**Reviewed main commit:** `5de71479e8eb8d1a23d3071c814aa993cd3a82a0`
+**Reviewed main commit:** `cd6bee2dc1192876a32c13a0944865c2cdc0ff0d`
 **Date:** 2 January 2027  
 **Purpose:** A private, owner-only operations console for observing, diagnosing, controlling and safely recovering the whole SHOBH platform.
 
@@ -23,6 +23,9 @@
 - Integrations & Channels aggregates stored integration status and last-sync fields, the global channel catalogue and ticket intake by channel. The platform reader excludes credentials, settings JSON, webhook secrets and free-form integration errors; live delivery/connection health remains uninstrumented.
 - Companies & Accounts provides a read-only tenant directory with stored plan/subscription/trial state and aggregates for users, ticket backlog/SLA flags, agent counters and integration records. It excludes emails, user names, ticket content, payment identifiers and secrets; account mutations remain disabled.
 - Infrastructure & Queues provides point-in-time database/Redis/Celery probes and durable Jarvis queue plus ticket-pipeline counts. It excludes message/response payloads and identities; uptime history, host resources, per-task queue depth from Celery inspection and durable DLQ analytics remain unavailable.
+- Incidents & Recovery lists failed, degraded and escalated pipeline runs with redacted event summaries. Retry/replay is disabled because the legacy DLQ retry route only marks an entry and does not re-execute the graph.
+- Security & Audit reads existing tenant audit metadata without before/after values or network metadata. It explicitly does not claim a platform-scope immutable owner-action log or audit every Control Room read.
+- Usage & Cost aggregates stored daily ticket/voice metering, recorded model usage samples and billing-ledger totals by currency/status/type. Provider cost, margin and cost per ticket remain unknown until verified rate-card and provider-reported usage coverage exist.
 - A separate read-only platform-wide PostgreSQL connection. Production access requires dedicated reader/login roles and verification of role attributes, grants and read-only transaction mode. SQLite remains available for local/CI tests.
 
 ### Production setup and verification boundaries
@@ -1350,3 +1353,21 @@ The dedicated reader is granted only \`id\`, \`status\`, \`queued_at\`, \`proces
 ### Production-hardening follow-up — Companies & Accounts
 
 The Companies endpoint selects only the approved company columns rather than hydrating the full \`Company\` ORM entity. This is required for PostgreSQL deployments using the Control Room's column-scoped platform reader: billing-provider identifiers and unrelated tenant fields remain inaccessible. The owner UI honours the API's page/per-page contract and provides bounded 25/50/100-row pagination, preserving active search and subscription filters.
+
+### Incidents & Recovery incremental delivery
+
+The owner-only \`GET /api/admin/control-room/incidents\` endpoint and \`/admin/control-room/incidents\` page list failed, degraded and escalated durable pipeline attempts. They show run/trace/ticket identifiers, delivery and CRM outcomes, and only the redacted failure metadata already recorded in \`platform_operation_events\`. Raw exceptions, event payloads, customer content and state snapshots are not exposed. The page links to the existing run timeline; no retry/replay control is exposed because the legacy DLQ marker endpoint is not graph re-execution.
+
+### Security & Audit incremental delivery
+
+The owner-only \`GET /api/admin/control-room/audit\` endpoint and \`/admin/control-room/audit\` page read the existing tenant \`audit_trail\` metadata. They show actor IDs/types, action/resource identifiers, company and timestamp, while omitting before/after values, IP addresses and user-agent strings. This is not a platform-scope immutable owner-action log and does not yet record every Control Room read/export or rejected cross-tenant access.
+
+### Usage & Cost incremental delivery
+
+The owner-only \`GET /api/admin/control-room/usage\` endpoint and \`/admin/control-room/usage\` page aggregate \`usage_records\`, recorded \`model_usage_logs\` and transaction totals by currency/status/type. The dedicated reader receives only daily ticket/voice meter fields and the model-usage company identifier in addition to previously approved columns. No prompts, completions, error messages, payment IDs or credentials are read. Model/provider cost, platform margin and cost per ticket remain unknown because there is no verified effective-dated model rate card or proven provider-reported usage coverage; transaction totals are not presented as platform cost or revenue margin.
+
+### Platform Configuration initial inventory
+
+The owner-only GET /api/admin/control-room/configuration endpoint and /admin/control-room/configuration page show safe validated Settings fields, boolean secret/provider-key presence, Smart Router candidate registry metadata and current worker-process provider-pool counters. Secret values, URLs, endpoints, raw provider errors and prompts are never returned.
+
+The view keeps three sources separate: validated application Settings, the static Smart Router candidate registry, and volatile per-worker provider-pool counters. These are not collapsed into an “effective route” because the current code has multiple routing/failover layers and process-local state. Editing is disabled: durable configuration versions, deployment-aware preview/apply/verify/rollback and a platform-scope audit record are not implemented. Production environment secrets remain in the deployment secret manager.

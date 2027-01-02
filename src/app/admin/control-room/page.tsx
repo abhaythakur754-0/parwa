@@ -115,6 +115,10 @@ export default async function ControlRoomPage({ searchParams }: { searchParams: 
             <Link href="/admin/control-room/integrations" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Integrations & channels</Link>
             <Link href="/admin/control-room/companies" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Companies & accounts</Link>
             <Link href="/admin/control-room/infrastructure" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Infrastructure & queues</Link>
+            <Link href="/admin/control-room/configuration" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Platform configuration</Link>
+            <Link href="/admin/control-room/incidents" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Incidents & recovery</Link>
+            <Link href="/admin/control-room/usage" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Usage & cost</Link>
+            <Link href="/admin/control-room/audit" className="rounded-md border border-[#71717A] px-3 py-2 text-xs font-semibold text-[#E4E4E7] hover:bg-[#3A3A40]">Security & audit</Link>
             <RefreshControlRoom />
           </div>
         </div>

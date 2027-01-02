@@ -75,6 +75,7 @@ _REQUIRED_PRIVILEGES = (
     "has_column_privilege(current_user, 'public.agents', 'capacity_max', 'SELECT')",
     "has_column_privilege(current_user, 'public.agents', 'tickets_resolved', 'SELECT')",
     "has_column_privilege(current_user, 'public.model_usage_logs', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.model_usage_logs', 'company_id', 'SELECT')",
     "has_column_privilege(current_user, 'public.model_usage_logs', 'provider_name', 'SELECT')",
     "has_column_privilege(current_user, 'public.model_usage_logs', 'model_name', 'SELECT')",
     "has_column_privilege(current_user, 'public.model_usage_logs', 'input_tokens', 'SELECT')",
@@ -82,6 +83,11 @@ _REQUIRED_PRIVILEGES = (
     "has_column_privilege(current_user, 'public.model_usage_logs', 'latency_ms', 'SELECT')",
     "has_column_privilege(current_user, 'public.model_usage_logs', 'status', 'SELECT')",
     "has_column_privilege(current_user, 'public.model_usage_logs', 'created_at', 'SELECT')",
+    "has_column_privilege(current_user, 'public.usage_records', 'id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.usage_records', 'company_id', 'SELECT')",
+    "has_column_privilege(current_user, 'public.usage_records', 'record_date', 'SELECT')",
+    "has_column_privilege(current_user, 'public.usage_records', 'tickets_used', 'SELECT')",
+    "has_column_privilege(current_user, 'public.usage_records', 'voice_minutes_used', 'SELECT')",
     "has_column_privilege(current_user, 'public.qa_scores', 'id', 'SELECT')",
     "has_column_privilege(current_user, 'public.qa_scores', 'accuracy', 'SELECT')",
     "has_column_privilege(current_user, 'public.qa_scores', 'tone', 'SELECT')",
@@ -177,7 +183,8 @@ _READER_VERIFICATION_SQL = f"""SELECT
                   OR (c.relname = 'tickets' AND a.attname IN ('id', 'company_id', 'status', 'created_at', 'channel', 'priority', 'sla_breached'))
                   OR (c.relname = 'ai_agent_assignments' AND a.attname IN ('id', 'company_id', 'agent_name', 'agent_role', 'domain', 'status', 'superglue_tool_status', 'approval_required', 'created_at'))
                   OR (c.relname = 'agents' AND a.attname IN ('id', 'company_id', 'variant', 'status', 'capacity_used', 'capacity_max', 'tickets_resolved'))
-                  OR (c.relname = 'model_usage_logs' AND a.attname IN ('id', 'provider_name', 'model_name', 'input_tokens', 'output_tokens', 'latency_ms', 'status', 'created_at'))
+                  OR (c.relname = 'model_usage_logs' AND a.attname IN ('id', 'company_id', 'provider_name', 'model_name', 'input_tokens', 'output_tokens', 'latency_ms', 'status', 'created_at'))
+                  OR (c.relname = 'usage_records' AND a.attname IN ('id', 'company_id', 'record_date', 'tickets_used', 'voice_minutes_used'))
                   OR (c.relname = 'qa_scores' AND a.attname IN ('id', 'accuracy', 'tone', 'completeness', 'overall', 'created_at'))
                   OR (c.relname = 'integrations' AND a.attname IN ('id', 'company_id', 'integration_type', 'name', 'status', 'last_sync', 'updated_at'))
                   OR (c.relname = 'channels' AND a.attname IN ('id', 'name', 'channel_type', 'is_active', 'created_at'))

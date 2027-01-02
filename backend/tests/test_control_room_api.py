@@ -1587,4 +1587,253 @@ def test_company_directory_uses_explicit_reader_column_allowlist():
     ):
         assert required in source
 
+def test_control_room_audit_returns_action_metadata_only():
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.control_room import get_control_room_audit
+    from database.base import Base
+    from database.models.core import Company, User
+    from database.models.integration import AuditTrail
+
+    engine=create_engine("sqlite:///:memory:",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine,tables=[Company.__table__,User.__table__,AuditTrail.__table__])
+    now=datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        with Session(engine) as db:
+            db.add(Company(id="audit-company",name="Audit Tenant",industry="software",subscription_tier="growth"))
+            db.flush()
+            db.add_all([
+                AuditTrail(id="audit-1",company_id="audit-company",actor_id="actor-1",actor_type="user",action="settings_change",resource_type="company",resource_id="resource-1",old_value="DO_NOT_RETURN_OLD_VALUE",new_value="DO_NOT_RETURN_NEW_VALUE",ip_address="DO_NOT_RETURN_IP",user_agent="DO_NOT_RETURN_USER_AGENT",created_at=now),
+                AuditTrail(id="audit-2",company_id="audit-company",actor_id="actor-2",actor_type="system",action="ticket_update",resource_type="ticket",resource_id="resource-2",old_value="DO_NOT_RETURN_OLD_VALUE_2",created_at=now-timedelta(days=2)),
+            ])
+            db.commit()
+            payload=get_control_room_audit(Response(),SimpleNamespace(),db,page=1,per_page=25,days=30)
+        assert payload["telemetry_status"]=="available"
+        assert payload["summary"]=={"events":2,"distinct_actors":2,"companies_with_events":1}
+        assert payload["items"][0]["action"]=="settings_change"
+        assert payload["items"][0]["actor_id"]=="actor-1"
+        rendered=json.dumps(payload)
+        for private in ("DO_NOT_RETURN_OLD_VALUE","DO_NOT_RETURN_NEW_VALUE","DO_NOT_RETURN_IP","DO_NOT_RETURN_USER_AGENT"):
+            assert private not in rendered
+        for forbidden in ('"old_value":','"new_value":','"ip_address":','"user_agent":'):
+            assert forbidden not in rendered
+        assert "platform-scope immutable audit ledger" in payload["coverage_note"]
+    finally:
+        engine.dispose()
+
+
+def test_control_room_audit_missing_reader_returns_unknown_not_empty():
+    response=Response()
+    payload=_ledger_unavailable(response,None,"audit","platform_reader_not_configured_or_unavailable")
+    assert response.status_code==503
+    assert payload["summary"] is None
+    assert payload["items"] is None
+    assert payload["data_source"]=="audit_trail + companies"
+
+
+def test_control_room_incidents_only_returns_redacted_failure_metadata():
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.control_room import get_control_room_incidents
+    from database.base import Base
+    from database.models.control_room import PlatformOperationEvent,PlatformOperationRun
+    from database.models.core import Company,User
+    from database.models.tickets import Customer,Ticket
+
+    engine=create_engine("sqlite:///:memory:",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine,tables=[
+        Company.__table__,User.__table__,Customer.__table__,Ticket.__table__,
+        PlatformOperationRun.__table__,PlatformOperationEvent.__table__,
+    ])
+    now=datetime.now(timezone.utc)
+    try:
+        with Session(engine) as db:
+            db.add(Company(id="incident-company",name="Incident Tenant",industry="software",subscription_tier="growth"))
+            db.flush()
+            db.add(Ticket(id="incident-ticket",company_id="incident-company",channel="email",status="open",created_at=now.replace(tzinfo=None)))
+            db.flush()
+            db.add_all([
+                PlatformOperationRun(id="incident-failed",trace_id="incident-trace-1",company_id="incident-company",ticket_id="incident-ticket",channel="email",pipeline_version="v2",status="failed",started_at=now-timedelta(minutes=3)),
+                PlatformOperationRun(id="incident-complete",trace_id="incident-trace-2",company_id="incident-company",ticket_id="incident-ticket",channel="email",pipeline_version="v2",status="completed",started_at=now-timedelta(minutes=2)),
+            ])
+            db.flush()
+            db.add(PlatformOperationEvent(id="incident-event",run_id="incident-failed",trace_id="incident-trace-1",company_id="incident-company",ticket_id="incident-ticket",event_type="stage_failed",component_type="pipeline",component_name="delivery",stage_name="deliver",attempt_number=1,status="failed",error_code="DELIVERY_TIMEOUT",redacted_error_summary="External delivery confirmation timed out",safe_metadata_json='{"note":"DO_NOT_RETURN_RAW_EVENT_METADATA"}',created_at=now))
+            db.commit()
+            payload=get_control_room_incidents(Response(),SimpleNamespace(),db,page=1,per_page=25,status="all",days=30)
+        assert payload["telemetry_status"]=="available"
+        assert payload["summary"]["failed"]==1
+        assert payload["summary"]["total_exceptions"]==1
+        assert payload["total"]==1
+        item=payload["items"][0]
+        assert item["run_id"]=="incident-failed"
+        assert item["latest_redacted_failure"]["error_code"]=="DELIVERY_TIMEOUT"
+        assert "DO_NOT_RETURN_RAW_EVENT_METADATA" not in json.dumps(payload)
+        assert payload["mutations_enabled"] is False
+        assert "retry marker" in payload["recovery_note"]
+    finally:
+        engine.dispose()
+
+
+def test_control_room_incidents_marks_missing_reader_as_unknown():
+    response=Response()
+    payload=_ledger_unavailable(response,None,"incidents","platform_reader_not_configured_or_unavailable")
+    assert response.status_code==503
+    assert payload["summary"] is None
+    assert payload["items"] is None
+    assert payload["data_source"]=="platform_operation_runs + platform_operation_events"
+
+
+def test_control_room_usage_aggregates_daily_usage_model_samples_and_transaction_groups():
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.control_room import get_control_room_usage
+    from database.base import Base
+    from database.models.ai_pipeline import ModelUsageLog
+    from database.models.billing import Transaction
+    from database.models.billing_extended import UsageRecord
+    from database.models.core import Agent, Company, User
+    from database.models.tickets import Customer, Ticket
+
+    engine=create_engine("sqlite:///:memory:",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine,tables=[
+        Company.__table__,User.__table__,Agent.__table__,Customer.__table__,Ticket.__table__,
+        UsageRecord.__table__,ModelUsageLog.__table__,Transaction.__table__,
+    ])
+    now=datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        with Session(engine) as db:
+            db.add_all([
+                Company(id="usage-company-a",name="Usage Alpha",industry="software",subscription_tier="growth"),
+                Company(id="usage-company-b",name="Usage Beta",industry="commerce",subscription_tier="starter"),
+            ])
+            db.flush()
+            db.add_all([
+                UsageRecord(id="usage-a-today",company_id="usage-company-a",record_date=now.date(),record_month=now.strftime("%Y-%m"),tickets_used=15,voice_minutes_used=Decimal("4.50")),
+                UsageRecord(id="usage-a-yesterday",company_id="usage-company-a",record_date=now.date()-timedelta(days=1),record_month=now.strftime("%Y-%m"),tickets_used=10,voice_minutes_used=Decimal("2.00")),
+                UsageRecord(id="usage-b-today",company_id="usage-company-b",record_date=now.date(),record_month=now.strftime("%Y-%m"),tickets_used=7,voice_minutes_used=Decimal("0.00")),
+                UsageRecord(id="usage-b-old",company_id="usage-company-b",record_date=now.date()-timedelta(days=60),record_month="2026-11",tickets_used=100,voice_minutes_used=Decimal("8.00")),
+            ])
+            db.add_all([
+                ModelUsageLog(id="model-usage-1",company_id="usage-company-a",provider_name="Groq",model_name="llama-test",input_tokens=100,output_tokens=25,latency_ms=250,status="success",created_at=now),
+                ModelUsageLog(id="model-usage-2",company_id="usage-company-b",provider_name="Groq",model_name="llama-test",input_tokens=60,output_tokens=15,latency_ms=350,status="timeout",created_at=now-timedelta(days=1)),
+            ])
+            db.add_all([
+                Transaction(id="usage-transaction-1",company_id="usage-company-a",amount=Decimal("12.00"),currency="USD",status="completed",transaction_type="subscription",created_at=now),
+                Transaction(id="usage-transaction-2",company_id="usage-company-b",amount=Decimal("5.00"),currency="EUR",status="pending",transaction_type="overage",created_at=now),
+            ])
+            db.commit()
+            payload=get_control_room_usage(Response(),SimpleNamespace(),db,page=1,per_page=25,days=30)
+        assert payload["telemetry_status"]=="available"
+        assert payload["summary"]["tickets_used"]==32
+        assert Decimal(payload["summary"]["voice_minutes_used"]) == Decimal("6.5")
+        assert payload["summary"]["recorded_model_calls"]==2
+        assert payload["summary"]["stored_input_tokens"]==160
+        assert payload["summary"]["stored_output_tokens"]==40
+        assert payload["summary"]["transaction_records"]==2
+        assert len(payload["companies"])==2
+        assert payload["cost_coverage"]["status"]=="unknown"
+        assert payload["transactions_by_currency_status_type"][0]["recorded_amount"] in ("5.00","5")
+        assert "DO_NOT_RETURN" not in json.dumps(payload)
+    finally:
+        engine.dispose()
+
+
+def test_control_room_usage_marks_missing_reader_as_unknown():
+    response=Response()
+    payload=_ledger_unavailable(response,None,"usage","platform_reader_not_configured_or_unavailable")
+    assert response.status_code==503
+    assert payload["summary"] is None
+    assert payload["items"] is None
+    assert payload["data_source"]=="usage_records + model_usage_logs + transactions"
+
+def test_control_room_configuration_redacts_secrets_and_separates_runtime_sources(monkeypatch):
+    from types import SimpleNamespace
+
+    import app.config as config_module
+    from app.core.parwa_pipeline import llm_client
+
+    sentinel_values = {
+        "SECRET_KEY": "SECRET_KEY_SENTINEL",
+        "JWT_SECRET_KEY": "JWT_SECRET_SENTINEL",
+        "DATA_ENCRYPTION_KEY": "DATA_ENCRYPTION_SENTINEL",
+        "MCP_AUTH_TOKEN": "MCP_AUTH_SENTINEL",
+        "SUPERGLUE_AUTH_TOKEN": "SUPERGLUE_AUTH_SENTINEL",
+        "DATABASE_URL": "postgresql://user:DATABASE_SENTINEL@db.invalid/app",
+        "REDIS_URL": "redis://:REDIS_SENTINEL@redis.invalid/0",
+        "GROQ_API_KEY": "GROQ_KEY_SENTINEL",
+        "MISTRAL_API_KEY": "MISTRAL_KEY_SENTINEL",
+        "NVIDIA_API_KEY": "NVIDIA_KEY_SENTINEL",
+        "GOOGLE_AI_API_KEY": "GOOGLE_KEY_SENTINEL",
+        "CEREBRAS_API_KEY": "CEREBRAS_KEY_SENTINEL",
+        "AI21_API_KEY": "AI21_KEY_SENTINEL",
+    }
+    settings = SimpleNamespace(
+        ENVIRONMENT="production", APP_VERSION="test-build", DEBUG=False,
+        LLM_PRIMARY_PROVIDER="google", LLM_FALLBACK_PROVIDER="groq",
+        AI_LIGHT_MODEL="declared-light", AI_MEDIUM_MODEL="declared-medium",
+        AI_HEAVY_MODEL="declared-heavy", AI_FAILOVER_MODEL="declared-failover",
+        QA_ENABLED=True, QA_OFFICER_MODEL="", QA_OFFICER_ESCALATION_MODEL="",
+        QA_OFFICER_DAILY_CAP=500, GHOSTWRITER_ENABLED=True, GHOSTWRITER_MODEL="",
+        GHOSTWRITER_DAILY_CAP=50, STORAGE_BACKEND="local", RAZORPAY_TEST_MODE="true",
+        **sentinel_values,
+    )
+    monkeypatch.setattr(config_module, "get_settings", lambda: settings)
+
+    class FakePool:
+        def get_status(self):
+            return {"groq": {
+                "available": True, "cooldown_seconds_left": 0,
+                "total_calls": 12, "successes": 10, "failures": 2,
+                "last_error": "POOL_ERROR_SENTINEL",
+            }}
+
+    monkeypatch.setattr(llm_client, "get_provider_pool", lambda: FakePool())
+
+    from app.api.control_room import get_control_room_configuration
+    payload = get_control_room_configuration(Response(), SimpleNamespace())
+    rendered = json.dumps(payload)
+
+    assert payload["telemetry_status"] == "available"
+    assert payload["application"]["declared_settings"]["llm_primary_provider"] == "google"
+    assert payload["application"]["secret_presence"]["jwt_signing_key"] is True
+    assert payload["application"]["provider_credential_presence"]["groq"] is True
+    assert payload["model_registry"]["candidate_count"] >= 1
+    assert payload["provider_pool"]["scope"] == "this_backend_worker_process_only"
+    assert payload["provider_pool"]["providers"][0]["recorded_calls"] == 12
+    assert "last_error" not in rendered
+    assert payload["configuration_change_control"]["status"] == "not_implemented"
+    assert payload["mutations_enabled"] is False
+    for secret in (*sentinel_values.values(), "POOL_ERROR_SENTINEL", "DATABASE_SENTINEL", "REDIS_SENTINEL"):
+        assert secret not in rendered
+
+
+def test_control_room_configuration_reports_partial_when_safe_sources_fail(monkeypatch):
+    import app.config as config_module
+
+    def raise_settings_error():
+        raise RuntimeError("DO_NOT_RETURN_SETTINGS_ERROR")
+
+    monkeypatch.setattr(config_module, "get_settings", raise_settings_error)
+    from app.api.control_room import get_control_room_configuration
+    payload = get_control_room_configuration(Response(), SimpleNamespace())
+
+    assert payload["telemetry_status"] == "partial"
+    assert payload["application"]["status"] == "unavailable"
+    assert payload["application"]["declared_settings"] is None
+    assert payload["configuration_change_control"]["status"] == "not_implemented"
+    assert "DO_NOT_RETURN_SETTINGS_ERROR" not in json.dumps(payload)
+
 

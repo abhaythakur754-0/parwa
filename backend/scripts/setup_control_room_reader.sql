@@ -75,8 +75,12 @@ GRANT SELECT (id, company_id, variant, status, capacity_used, capacity_max, tick
     ON TABLE public.agents TO shobh_control_room_reader;
 
 -- Durable model-usage counters only; no free-form error text or prompts.
-GRANT SELECT (id, provider_name, model_name, input_tokens, output_tokens, latency_ms, status, created_at)
+GRANT SELECT (id, company_id, provider_name, model_name, input_tokens, output_tokens, latency_ms, status, created_at)
     ON TABLE public.model_usage_logs TO shobh_control_room_reader;
+
+-- Daily tenant usage totals only; no user or customer content.
+GRANT SELECT (id, company_id, record_date, tickets_used, voice_minutes_used)
+    ON TABLE public.usage_records TO shobh_control_room_reader;
 
 -- Global provider catalogue metadata only; no descriptions, endpoints or field schemas.
 GRANT SELECT (id, name, provider_type, is_active, created_at)

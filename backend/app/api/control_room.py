@@ -21,6 +21,7 @@ from database.models.variant_engine import AIAgentAssignment
 from database.models.ai_pipeline import APIProvider, ModelUsageLog, ServiceConfig
 from database.models.analytics import QAScore
 from database.models.billing import Transaction
+from database.models.billing_extended import UsageRecord
 from database.models.integration import AuditTrail, Integration
 from database.models.jarvis import JarvisMessageQueue
 from database.models.tickets import Channel, Ticket
@@ -85,6 +86,9 @@ def _ledger_unavailable(
         "models": "api_providers + service_configs + model_usage_logs",
         "integrations": "integrations + channels + tickets",
         "companies": "companies + users + tickets + agents + integrations",
+        "incidents": "platform_operation_runs + platform_operation_events",
+        "audit": "audit_trail + companies",
+        "usage": "usage_records + model_usage_logs + transactions",
     }
     base = {
         "access_scope": "platform_owner",
@@ -108,9 +112,9 @@ def _ledger_unavailable(
             "ticket_counts": None,
             "observed_at": datetime.now(timezone.utc).isoformat(),
         }
-    if operation in ("operations", "agents", "quality", "models", "integrations", "companies"):
+    if operation in ("operations", "agents", "quality", "models", "integrations", "companies", "incidents", "audit", "usage"):
         payload = {**base, "items": None, "total": None, "page": None, "per_page": None}
-        if operation in ("agents", "quality", "models", "integrations", "companies"):
+        if operation in ("agents", "quality", "models", "integrations", "companies", "incidents", "audit", "usage"):
             payload["summary"] = None
         if operation == "quality":
             payload["by_channel"] = None
@@ -1449,6 +1453,622 @@ async def get_control_room_infrastructure(
         "mutations_enabled": False,
     }
 
+
+
+
+
+@router.get("/incidents", summary="Owner-only pipeline incident and failure investigation")
+def get_control_room_incidents(
+    response: Response,
+    user: User = Depends(require_control_room_owner),
+    db: Optional[Session] = Depends(get_control_room_db),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(25, ge=1, le=100),
+    status: str = Query("all", max_length=24),
+    company: Optional[str] = Query(None, max_length=255),
+    error_code: Optional[str] = Query(None, max_length=80),
+    days: int = Query(30, ge=1, le=365),
+) -> dict:
+    """List durable failed/degraded/escalated pipeline attempts with redacted failure metadata."""
+    response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(
+            response, None, "incidents",
+            "platform_reader_not_configured_or_unavailable",
+        )
+
+    allowed_statuses = {"all", "failed", "degraded", "escalated"}
+    status_value = (status or "all").strip().lower()
+    if status_value not in allowed_statuses:
+        raise HTTPException(status_code=422, detail="Unsupported incident status")
+
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    since_db = since.replace(tzinfo=None)
+    try:
+        base = db.query(
+            PlatformOperationRun,
+            Company.name.label("company_name"),
+        ).join(
+            Company, Company.id == PlatformOperationRun.company_id
+        ).filter(
+            PlatformOperationRun.status.in_(("failed", "degraded", "escalated")),
+            PlatformOperationRun.started_at >= since_db,
+        )
+        if status_value != "all":
+            base = base.filter(PlatformOperationRun.status == status_value)
+        if company and company.strip():
+            search_value = company.strip()
+            escaped = search_value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            base = base.filter(or_(
+                Company.id == search_value,
+                Company.name.ilike(f"%{escaped}%", escape="\\"),
+            ))
+        if error_code and error_code.strip():
+            failed_runs = db.query(PlatformOperationEvent.run_id).filter(
+                PlatformOperationEvent.error_code == error_code.strip()
+            )
+            base = base.filter(PlatformOperationRun.id.in_(failed_runs))
+
+        total = base.count()
+        rows = base.order_by(
+            PlatformOperationRun.started_at.desc(),
+            PlatformOperationRun.id.asc(),
+        ).offset((page - 1) * per_page).limit(per_page).all()
+
+        summary_rows = db.query(
+            PlatformOperationRun.status,
+            func.count(PlatformOperationRun.id),
+        ).filter(
+            PlatformOperationRun.status.in_(("failed", "degraded", "escalated")),
+            PlatformOperationRun.started_at >= since_db,
+        ).group_by(PlatformOperationRun.status).all()
+
+        run_ids = [run.id for run, _company_name in rows]
+        event_by_run: dict[str, dict] = {}
+        if run_ids:
+            event_rows = db.query(
+                PlatformOperationEvent.run_id,
+                PlatformOperationEvent.event_type,
+                PlatformOperationEvent.component_name,
+                PlatformOperationEvent.stage_name,
+                PlatformOperationEvent.error_code,
+                PlatformOperationEvent.redacted_error_summary,
+                PlatformOperationEvent.created_at,
+            ).filter(
+                PlatformOperationEvent.run_id.in_(run_ids),
+                PlatformOperationEvent.error_code.isnot(None),
+            ).order_by(
+                PlatformOperationEvent.created_at.desc(),
+                PlatformOperationEvent.id.asc(),
+            ).all()
+            for event in event_rows:
+                event_by_run.setdefault(event.run_id, {
+                    "event_type": event.event_type,
+                    "component": event.component_name,
+                    "stage": event.stage_name,
+                    "error_code": event.error_code,
+                    "redacted_summary": event.redacted_error_summary,
+                    "recorded_at": event.created_at.isoformat() if event.created_at else None,
+                })
+    except (SQLAlchemyError, RuntimeError):
+        return _ledger_unavailable(response, db, "incidents")
+
+    status_counts = {str(name): int(count or 0) for name, count in summary_rows}
+    items = []
+    for run, company_name in rows:
+        items.append({
+            "run_id": run.id,
+            "trace_id": run.trace_id,
+            "company_id": run.company_id,
+            "company_name": company_name,
+            "ticket_id": run.ticket_id,
+            "channel": run.channel,
+            "pipeline_version": run.pipeline_version,
+            "status": run.status,
+            "started_at": run.started_at.isoformat() if run.started_at else None,
+            "completed_at": run.completed_at.isoformat() if run.completed_at else None,
+            "duration_ms": run.duration_ms,
+            "delivery_status": run.delivery_status,
+            "crm_push_status": run.crm_push_status,
+            "latest_redacted_failure": event_by_run.get(run.id),
+        })
+
+    return {
+        "access_scope": "platform_owner",
+        "telemetry_status": "available",
+        "data_source": "platform_operation_runs + platform_operation_events",
+        "measurement_type": "durable_pipeline_exception_records",
+        "observed_at": now.isoformat(),
+        "window": {"days": days, "from": since.isoformat(), "to": now.isoformat()},
+        "summary": {
+            "failed": status_counts.get("failed", 0),
+            "degraded": status_counts.get("degraded", 0),
+            "escalated": status_counts.get("escalated", 0),
+            "total_exceptions": sum(status_counts.values()),
+        },
+        "items": items,
+        "total": int(total),
+        "page": page,
+        "per_page": per_page,
+        "filters": {
+            "status": status_value,
+            "company": company.strip() if company else None,
+            "error_code": error_code.strip() if error_code else None,
+        },
+        "recovery_note": (
+            "This screen is read-only. The legacy DLQ retry endpoint is a retry marker, "
+            "not graph re-execution. No replay action is exposed until idempotency, "
+            "downstream side effects and post-replay delivery/CRM verification are proven."
+        ),
+        "coverage_note": (
+            "This view lists failed, degraded and escalated records in the durable ticket "
+            "pipeline ledger. It is not a complete incident-management system and does not "
+            "claim to include every provider outage, queue failure or external integration incident."
+        ),
+        "privacy_note": (
+            "Only redacted error codes/summaries and operational identifiers are returned. "
+            "Customer messages, prompts, tool inputs and raw exception payloads are excluded."
+        ),
+        "mutations_enabled": False,
+    }
+
+
+@router.get("/audit", summary="Owner-only tenant audit-trail investigation")
+def get_control_room_audit(
+    response: Response,
+    user: User = Depends(require_control_room_owner),
+    db: Optional[Session] = Depends(get_control_room_db),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(50, ge=1, le=100),
+    days: int = Query(30, ge=1, le=365),
+    action: Optional[str] = Query(None, max_length=100),
+    actor_type: Optional[str] = Query(None, max_length=50),
+    resource_type: Optional[str] = Query(None, max_length=100),
+) -> dict:
+    """Read audit action metadata; never query before/after values or network details."""
+    response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(
+            response, None, "audit",
+            "platform_reader_not_configured_or_unavailable",
+        )
+
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    since_db = since.replace(tzinfo=None)
+    try:
+        base = db.query(
+            AuditTrail.id.label("event_id"),
+            AuditTrail.company_id.label("company_id"),
+            Company.name.label("company_name"),
+            AuditTrail.actor_id.label("actor_id"),
+            AuditTrail.actor_type.label("actor_type"),
+            AuditTrail.action.label("action"),
+            AuditTrail.resource_type.label("resource_type"),
+            AuditTrail.resource_id.label("resource_id"),
+            AuditTrail.created_at.label("created_at"),
+        ).join(
+            Company, Company.id == AuditTrail.company_id
+        ).filter(AuditTrail.created_at >= since_db)
+
+        if action and action.strip():
+            base = base.filter(AuditTrail.action == action.strip())
+        if actor_type and actor_type.strip():
+            base = base.filter(AuditTrail.actor_type == actor_type.strip())
+        if resource_type and resource_type.strip():
+            base = base.filter(AuditTrail.resource_type == resource_type.strip())
+
+        total = base.count()
+        rows = base.order_by(
+            AuditTrail.created_at.desc(),
+            AuditTrail.id.asc(),
+        ).offset((page - 1) * per_page).limit(per_page).all()
+
+        action_rows = db.query(
+            AuditTrail.action,
+            func.count(AuditTrail.id),
+        ).filter(
+            AuditTrail.created_at >= since_db,
+        ).group_by(AuditTrail.action).order_by(
+            func.count(AuditTrail.id).desc(),
+            AuditTrail.action.asc(),
+        ).limit(12).all()
+        summary_row = db.query(
+            func.count(AuditTrail.id),
+            func.count(func.distinct(AuditTrail.actor_id)),
+            func.count(func.distinct(AuditTrail.company_id)),
+        ).filter(AuditTrail.created_at >= since_db).one()
+    except (SQLAlchemyError, RuntimeError):
+        return _ledger_unavailable(response, db, "audit")
+
+    items = [{
+        "event_id": row.event_id,
+        "company_id": row.company_id,
+        "company_name": row.company_name,
+        "actor_id": row.actor_id,
+        "actor_type": row.actor_type,
+        "action": row.action,
+        "resource_type": row.resource_type,
+        "resource_id": row.resource_id,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    } for row in rows]
+
+    return {
+        "access_scope": "platform_owner",
+        "telemetry_status": "available",
+        "data_source": "audit_trail",
+        "measurement_type": "stored_tenant_audit_metadata",
+        "observed_at": now.isoformat(),
+        "window": {"days": days, "from": since.isoformat(), "to": now.isoformat()},
+        "summary": {
+            "events": int(summary_row[0] or 0),
+            "distinct_actors": int(summary_row[1] or 0),
+            "companies_with_events": int(summary_row[2] or 0),
+        },
+        "action_counts": [
+            {"action": str(name or "unknown"), "count": int(count or 0)}
+            for name, count in action_rows
+        ],
+        "items": items,
+        "total": int(total),
+        "page": page,
+        "per_page": per_page,
+        "coverage_note": (
+            "These are existing tenant-scoped audit_trail entries. Platform-wide owner actions, "
+            "Control Room reads/exports and failed cross-company access attempts are not yet "
+            "written to a separate platform-scope immutable audit ledger."
+        ),
+        "privacy_note": (
+            "Actor IDs are shown without user names/emails. Audit old_value/new_value, IP "
+            "addresses and user-agent strings are not selected or returned."
+        ),
+        "mutations_enabled": False,
+    }
+
+
+@router.get("/usage", summary="Owner-only metered usage and verified cost coverage")
+def get_control_room_usage(
+    response: Response,
+    user: User = Depends(require_control_room_owner),
+    db: Optional[Session] = Depends(get_control_room_db),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(25, ge=1, le=100),
+    days: int = Query(30, ge=1, le=365),
+) -> dict:
+    """Aggregate daily metering and recorded model samples; never infer provider cost."""
+    response.headers["Cache-Control"] = "no-store"
+    if db is None:
+        return _ledger_unavailable(
+            response, None, "usage",
+            "platform_reader_not_configured_or_unavailable",
+        )
+
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    since_db = since.replace(tzinfo=None)
+    since_date = since.date()
+    try:
+        usage_summary = db.query(
+            func.count(UsageRecord.id),
+            func.count(func.distinct(UsageRecord.company_id)),
+            func.sum(UsageRecord.tickets_used),
+            func.sum(UsageRecord.voice_minutes_used),
+        ).filter(UsageRecord.record_date >= since_date).one()
+
+        usage_rows = db.query(
+            UsageRecord.company_id.label("company_id"),
+            Company.name.label("company_name"),
+            func.count(UsageRecord.id).label("daily_record_count"),
+            func.sum(UsageRecord.tickets_used).label("tickets_used"),
+            func.sum(UsageRecord.voice_minutes_used).label("voice_minutes_used"),
+            func.max(UsageRecord.record_date).label("last_record_date"),
+        ).join(
+            Company, Company.id == UsageRecord.company_id
+        ).filter(
+            UsageRecord.record_date >= since_date,
+        ).group_by(
+            UsageRecord.company_id, Company.name,
+        ).order_by(
+            func.sum(UsageRecord.tickets_used).desc(),
+            Company.name.asc(),
+        ).offset((page - 1) * per_page).limit(per_page).all()
+
+        model_summary = db.query(
+            func.count(ModelUsageLog.id),
+            func.count(func.distinct(ModelUsageLog.company_id)),
+            func.sum(ModelUsageLog.input_tokens),
+            func.sum(ModelUsageLog.output_tokens),
+        ).filter(ModelUsageLog.created_at >= since_db).one()
+
+        model_rows = db.query(
+            ModelUsageLog.provider_name,
+            ModelUsageLog.model_name,
+            ModelUsageLog.status,
+            func.count(ModelUsageLog.id).label("recorded_calls"),
+            func.sum(ModelUsageLog.input_tokens).label("input_tokens"),
+            func.sum(ModelUsageLog.output_tokens).label("output_tokens"),
+            func.avg(ModelUsageLog.latency_ms).label("average_latency_ms"),
+            func.max(ModelUsageLog.created_at).label("last_recorded_at"),
+        ).filter(
+            ModelUsageLog.created_at >= since_db,
+        ).group_by(
+            ModelUsageLog.provider_name,
+            ModelUsageLog.model_name,
+            ModelUsageLog.status,
+        ).order_by(
+            ModelUsageLog.provider_name.asc(),
+            ModelUsageLog.model_name.asc(),
+            ModelUsageLog.status.asc(),
+        ).all()
+
+        transaction_rows = db.query(
+            Transaction.currency,
+            Transaction.status,
+            Transaction.transaction_type,
+            func.count(Transaction.id).label("record_count"),
+            func.sum(Transaction.amount).label("recorded_amount"),
+        ).filter(
+            Transaction.created_at >= since_db,
+        ).group_by(
+            Transaction.currency,
+            Transaction.status,
+            Transaction.transaction_type,
+        ).order_by(
+            Transaction.currency.asc(),
+            Transaction.status.asc(),
+            Transaction.transaction_type.asc(),
+        ).all()
+
+    except (SQLAlchemyError, RuntimeError):
+        return _ledger_unavailable(response, db, "usage")
+
+    usage_total = {
+        "daily_record_count": int(usage_summary[0] or 0),
+        "companies_reporting_usage": int(usage_summary[1] or 0),
+        "tickets_used": int(usage_summary[2] or 0),
+        "voice_minutes_used": str(usage_summary[3] or 0),
+    }
+    model_total = {
+        "recorded_calls": int(model_summary[0] or 0),
+        "companies_with_recorded_calls": int(model_summary[1] or 0),
+        "stored_input_tokens": int(model_summary[2] or 0),
+        "stored_output_tokens": int(model_summary[3] or 0),
+    }
+    companies = [{
+        "company_id": row.company_id,
+        "company_name": row.company_name,
+        "daily_record_count": int(row.daily_record_count or 0),
+        "tickets_used": int(row.tickets_used or 0),
+        "voice_minutes_used": str(row.voice_minutes_used or 0),
+        "last_record_date": row.last_record_date.isoformat() if row.last_record_date else None,
+    } for row in usage_rows]
+    models = [{
+        "provider_name": row.provider_name,
+        "model_name": row.model_name,
+        "status": row.status,
+        "recorded_calls": int(row.recorded_calls or 0),
+        "stored_input_tokens": int(row.input_tokens or 0),
+        "stored_output_tokens": int(row.output_tokens or 0),
+        "average_latency_ms": round(float(row.average_latency_ms), 2) if row.average_latency_ms is not None else None,
+        "last_recorded_at": row.last_recorded_at.isoformat() if row.last_recorded_at else None,
+    } for row in model_rows]
+    transactions = [{
+        "currency": row.currency or "unknown",
+        "status": row.status or "unknown",
+        "transaction_type": row.transaction_type or "unknown",
+        "record_count": int(row.record_count or 0),
+        "recorded_amount": str(row.recorded_amount or 0),
+    } for row in transaction_rows]
+
+    return {
+        "access_scope": "platform_owner",
+        "telemetry_status": "available",
+        "data_source": "usage_records + model_usage_logs + transactions",
+        "measurement_type": "stored_metered_usage_and_recorded_billing_ledger",
+        "observed_at": now.isoformat(),
+        "window": {"days": days, "from": since.isoformat(), "to": now.isoformat()},
+        "summary": {
+            "daily_usage_records": usage_total["daily_record_count"],
+            "companies_reporting_usage": usage_total["companies_reporting_usage"],
+            "tickets_used": usage_total["tickets_used"],
+            "voice_minutes_used": usage_total["voice_minutes_used"],
+            "recorded_model_calls": model_total["recorded_calls"],
+            "companies_with_recorded_model_calls": model_total["companies_with_recorded_calls"],
+            "stored_input_tokens": model_total["stored_input_tokens"],
+            "stored_output_tokens": model_total["stored_output_tokens"],
+            "transaction_records": sum(item["record_count"] for item in transactions),
+        },
+        "companies": companies,
+        "company_total": usage_total["companies_reporting_usage"],
+        "page": page,
+        "per_page": per_page,
+        "model_usage": models,
+        "transactions_by_currency_status_type": transactions,
+        "cost_coverage": {
+            "status": "unknown",
+            "note": (
+                "No verified provider/model price history, cache billing units or complete "
+                "provider-reported token provenance is stored. Model cost, platform margin "
+                "and cost per ticket are unknown and are not estimated."
+            ),
+        },
+        "measurement_notes": {
+            "usage_records": "tickets_used and voice_minutes_used are sums of stored daily metering records; they can differ from ticket.created_at counts.",
+            "model_usage_logs": "Rows are recorded samples, not proof every model call was captured. Token provenance is not encoded by the current schema.",
+            "transactions": "Amounts are stored billing transactions grouped by currency/status/type. They are not platform AI cost or a calculation of revenue/margin.",
+        },
+        "privacy_note": "No user identity, customer content, ticket subjects, model prompts/completions, payment IDs or credentials are queried or returned.",
+        "mutations_enabled": False,
+    }
+
+
+
+@router.get("/configuration", summary="Owner-only platform configuration inventory")
+def get_control_room_configuration(
+    response: Response,
+    user: User = Depends(require_control_room_owner),
+) -> dict:
+    """Show safe configuration declarations and process-local routing observations, never secret values."""
+    response.headers["Cache-Control"] = "no-store"
+    now = datetime.now(timezone.utc)
+    settings_status = "unavailable"
+    declared_settings: dict = {}
+    secret_presence: dict = {}
+    provider_credentials: dict = {}
+    settings_error_type = None
+
+    try:
+        from app.config import get_settings
+
+        settings = get_settings()
+        settings_status = "available"
+        safe_fields = (
+            "ENVIRONMENT", "APP_VERSION", "DEBUG",
+            "LLM_PRIMARY_PROVIDER", "LLM_FALLBACK_PROVIDER",
+            "AI_LIGHT_MODEL", "AI_MEDIUM_MODEL", "AI_HEAVY_MODEL", "AI_FAILOVER_MODEL",
+            "QA_ENABLED", "QA_OFFICER_MODEL", "QA_OFFICER_ESCALATION_MODEL", "QA_OFFICER_DAILY_CAP",
+            "GHOSTWRITER_ENABLED", "GHOSTWRITER_MODEL", "GHOSTWRITER_DAILY_CAP",
+            "STORAGE_BACKEND", "RAZORPAY_TEST_MODE",
+        )
+        declared_settings = {
+            name.lower(): getattr(settings, name)
+            for name in safe_fields if hasattr(settings, name)
+        }
+        secret_fields = {
+            "application_signing_key": "SECRET_KEY",
+            "jwt_signing_key": "JWT_SECRET_KEY",
+            "data_encryption_key": "DATA_ENCRYPTION_KEY",
+            "mcp_auth_token": "MCP_AUTH_TOKEN",
+            "superglue_auth_token": "SUPERGLUE_AUTH_TOKEN",
+            "database_url": "DATABASE_URL",
+            "control_room_reader_url": None,
+            "redis_url": "REDIS_URL",
+        }
+        secret_presence = {
+            label: bool(
+                os.getenv("SHOBH_CONTROL_ROOM_DATABASE_URL")
+                if setting_name is None
+                else getattr(settings, setting_name, None)
+            )
+            for label, setting_name in secret_fields.items()
+        }
+        provider_credentials = {
+            "groq": bool(getattr(settings, "GROQ_API_KEY", "")),
+            "mistral": bool(getattr(settings, "MISTRAL_API_KEY", "")),
+            "nvidia": bool(getattr(settings, "NVIDIA_API_KEY", "")),
+            "google": bool(getattr(settings, "GOOGLE_AI_API_KEY", "")),
+            "cerebras": bool(getattr(settings, "CEREBRAS_API_KEY", "")),
+            "ai21": bool(getattr(settings, "AI21_API_KEY", "")),
+        }
+    except Exception as exc:
+        settings_error_type = type(exc).__name__
+        logger.warning(
+            "control_room_configuration_settings_unavailable error_type=%s",
+            settings_error_type,
+        )
+
+    registry_status = "unavailable"
+    model_candidates: list[dict] = []
+    try:
+        from app.core.smart_router import MODEL_REGISTRY
+
+        model_candidates = [{
+            "registry_key": key,
+            "provider": config.provider.value,
+            "model_id": config.model_id,
+            "display_name": config.display_name,
+            "tier": config.tier.value,
+            "priority": int(config.priority),
+            "context_window": int(config.context_window),
+        } for key, config in sorted(
+            MODEL_REGISTRY.items(),
+            key=lambda item: (
+                item[1].tier.value,
+                item[1].priority,
+                item[1].provider.value,
+                item[1].model_id,
+            ),
+        )]
+        registry_status = "available"
+    except Exception as exc:
+        logger.warning(
+            "control_room_configuration_model_registry_unavailable error_type=%s",
+            type(exc).__name__,
+        )
+
+    process_pool_status = "unavailable"
+    process_provider_health: list[dict] = []
+    try:
+        from app.core.parwa_pipeline.llm_client import get_provider_pool
+
+        raw_status = get_provider_pool().get_status()
+        process_provider_health = [{
+            "provider": provider,
+            "available_in_this_process": bool(values.get("available", False)),
+            "cooldown_seconds_left": float(values.get("cooldown_seconds_left", 0) or 0),
+            "recorded_calls": int(values.get("total_calls", 0) or 0),
+            "successes": int(values.get("successes", 0) or 0),
+            "failures": int(values.get("failures", 0) or 0),
+        } for provider, values in sorted(raw_status.items())]
+        process_pool_status = "observed" if process_provider_health else "no_activity_observed"
+    except Exception as exc:
+        logger.warning(
+            "control_room_configuration_provider_pool_unavailable error_type=%s",
+            type(exc).__name__,
+        )
+
+    components_available = sum((
+        settings_status == "available",
+        registry_status == "available",
+    ))
+    telemetry_status = "available" if components_available == 2 else (
+        "partial" if components_available else "unavailable"
+    )
+    return {
+        "access_scope": "platform_owner",
+        "telemetry_status": telemetry_status,
+        "observed_at": now.isoformat(),
+        "data_source": "validated_settings + smart_router.MODEL_REGISTRY + current_worker_provider_pool",
+        "measurement_type": "safe_configuration_inventory_and_worker_process_snapshot",
+        "application": {
+            "status": settings_status,
+            "declared_settings": declared_settings if settings_status == "available" else None,
+            "secret_presence": secret_presence if settings_status == "available" else None,
+            "provider_credential_presence": provider_credentials if settings_status == "available" else None,
+            "error_type": settings_error_type,
+        },
+        "model_registry": {
+            "status": registry_status,
+            "candidate_count": len(model_candidates) if registry_status == "available" else None,
+            "candidates": model_candidates if registry_status == "available" else None,
+        },
+        "provider_pool": {
+            "scope": "this_backend_worker_process_only",
+            "status": process_pool_status,
+            "providers": process_provider_health,
+        },
+        "configuration_change_control": {
+            "status": "not_implemented",
+            "note": (
+                "There is no durable platform configuration-version store or deploy/validate/"
+                "preview/apply/rollback workflow yet. Environment secrets and deployment "
+                "settings must remain in the deployment secret manager."
+            ),
+        },
+        "effective_routing_note": (
+            "Settings values are declared application configuration, the Smart Router "
+            "registry is a candidate catalogue, and provider-pool counters are local to this "
+            "worker. These sources are not treated as one authoritative effective route. "
+            "Per-request chosen provider/model and durable circuit transitions are not yet "
+            "fully correlated across workers."
+        ),
+        "privacy_note": (
+            "Secret values, database/Redis URLs, API keys, tokens, endpoints, prompts, "
+            "completions and raw provider error messages are never returned."
+        ),
+        "mutations_enabled": False,
+    }
 
 
 @router.get("/insights", summary="Owner-only durable platform insights")
